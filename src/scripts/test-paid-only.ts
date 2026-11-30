@@ -217,7 +217,7 @@ console.log("Source — the webhook reads Stripe's word before it writes");
   const settle = read("src/lib/paymentSettlement.ts");
   check("the settle steps get Stripe's word", /await settleEnrollmentPayment\([\s\S]*?\n        outcome,\n/.test(hook) && settle.includes("const plan = settlementPlan(input.outcome);"));
   check("credits are spent only on the plan's word", settle.includes("if (plan.applyCredits) {"));
-  check("invites settle only on the plan's word", settle.includes("if (plan.settleInvites && cohortId) {"));
+  check("invites settle only on the plan's word", settle.includes("if (plan.settleInvites && cohortId) await step(async () => {"));
   check("rows take the plan's status", settle.includes('const to = plan.rowStatus ?? "paid";'));
 }
 

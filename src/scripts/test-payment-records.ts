@@ -81,6 +81,7 @@ import {
   flagInviteId,
 } from "../lib/paymentFlags";
 import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
+import type { SettlementDeps } from "../lib/paymentSettlement";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -592,6 +593,117 @@ async function main() {
 
     const api = read("src/app/api/admin/cohorts/[id]/route.ts");
     check("the admin API hands the page the answer and takes the button's action", api.includes("creditNotRecorded: result.creditNotRecorded === true") && api.includes('action === "record_credit"'));
+  }
+
+  console.log("\n7. A Stripe retry still runs every step when checkout saved no database rows and the credit write threw");
+  {
+    /** A payment whose checkout saved no enrollment rows: the Sheet is all it has. */
+    function payment(creditFailures: number) {
+      const w = {
+        sheetStatus: "pending",
+        creditTries: 0,
+        creditApplied: 0,
+        sheetCredits: 0,
+        invitesSettled: 0,
+        doubleChecks: 0,
+        accountEmails: 0,
+        confirmations: 0,
+        warnings: [] as string[],
+      };
+      const deps: SettlementDeps = {
+        readEnrollmentStatuses: async () => [],
+        flipSheetRows: async ({ from, to }) => {
+          if (!from.includes(w.sheetStatus)) return { moved: [], own: [12], unresolved: [] };
+          w.sheetStatus = to;
+          return { moved: [12], own: [12], unresolved: [] };
+        },
+        applyCredit: async () => {
+          w.creditTries += 1;
+          if (w.creditTries <= creditFailures) throw new Error("Credit write failed: 57014");
+          w.creditApplied = 1;
+        },
+        recordSheetCredit: async () => void (w.sheetCredits += 1),
+        requiresInvite: async () => false,
+        settleInvite: async () => {
+          w.invitesSettled += 1;
+          return { matched: true };
+        },
+        flagDuplicate: async () => {},
+        noteDoublePayments: async () => void (w.doubleChecks += 1),
+        moveEnrollments: async () => [],
+        emailUnmatched: async () => {},
+        notifyAccount: async () => void (w.accountEmails += 1),
+        confirmCohort: async () => void (w.confirmations += 1),
+        log: () => {},
+        warn: (line) => void w.warnings.push(line),
+      };
+      const input: SettlementInput = {
+        sessionId: "cs_live_norows",
+        outcome: "paid",
+        cohortId: "c1",
+        contactEmail: "parent@example.com",
+        sheetRows: [12],
+        enrollmentIds: [],
+        creditBookingIds: ["b1"],
+        perCreditCents: 2000,
+        participantIds: [],
+      };
+      return { w, deliver: () => settleEnrollmentPayment(deps, input) };
+    }
+
+    // Two database failures on one payment: checkout saved no rows, and the
+    // credit write throws on the first delivery.
+    const p = payment(1);
+    const first = await p.deliver().then(
+      () => "answered",
+      (err: Error) => err.message
+    );
+    check("the first delivery fails, so Stripe sends it again", first === "Credit write failed: 57014", first);
+    check("…but its rows were marked, so it is the one that speaks: the account email goes", p.w.sheetStatus === "paid" && p.w.accountEmails === 1);
+    check("…and the steps after the failed one still ran", p.w.invitesSettled === 1 && p.w.confirmations === 1 && p.w.doubleChecks === 1);
+    check("…with one plain line for the log", p.w.warnings.length === 1 && p.w.warnings[0].includes("will be delivered again"));
+
+    const second = await p.deliver();
+    check("the retry records the $20 (it returned before any step: the credit stayed spendable)", p.w.creditApplied === 1 && p.w.sheetCredits === 1, p.w);
+    check("…walks the invites and the confirmation again, which change nothing twice", p.w.invitesSettled === 2 && p.w.confirmations === 2);
+    check("…and sends no second account email", second.stage === "redelivery" && second.spoke === false && p.w.accountEmails === 1);
+    const third = await p.deliver();
+    check("a further retry changes nothing more", third.stage === "redelivery" && p.w.creditApplied === 1 && p.w.accountEmails === 1);
+
+    // Nothing fails: as before.
+    const ok = payment(0);
+    const a = await ok.deliver();
+    const b = await ok.deliver();
+    check("with no failure the first delivery settles and speaks, the second is a redelivery", a.stage === "settled" && a.spoke && b.stage === "redelivery" && ok.w.accountEmails === 1 && ok.w.creditApplied === 1);
+
+    // A payment that has its rows keeps its order: a throw before the claim
+    // stops the delivery there, and the retry does everything.
+    let moved = 0;
+    let tries = 0;
+    let emails = 0;
+    const withRows: SettlementDeps = {
+      readEnrollmentStatuses: async () => [moved ? "paid" : "pending"],
+      flipSheetRows: async () => null,
+      applyCredit: async () => {
+        tries += 1;
+        if (tries === 1) throw new Error("Credit write failed: 57014");
+      },
+      recordSheetCredit: async () => {},
+      requiresInvite: async () => false,
+      settleInvite: async () => ({ matched: true }),
+      flagDuplicate: async () => {},
+      moveEnrollments: async (ids) => (moved ? [] : ((moved = 1), [...ids])),
+      emailUnmatched: async () => {},
+      notifyAccount: async () => void (emails += 1),
+      confirmCohort: async () => {},
+      log: () => {},
+      warn: () => {},
+    };
+    const rowsInput: SettlementInput = { sessionId: "cs_live_rows", outcome: "paid", cohortId: "c1", contactEmail: "p@example.com", sheetRows: [], enrollmentIds: ["e1"], creditBookingIds: ["b1"], perCreditCents: 2000, participantIds: [] };
+    const threw = await settleEnrollmentPayment(withRows, rowsInput).then(() => false, () => true);
+    check("a payment with database rows still stops at the failed credit, before its claim", threw && moved === 0 && emails === 0);
+    const retried = await settleEnrollmentPayment(withRows, rowsInput);
+    check("…and its retry makes the claim and speaks once", retried.stage === "settled" && moved === 1 && emails === 1);
   }
 
   console.log("\nWiring");
