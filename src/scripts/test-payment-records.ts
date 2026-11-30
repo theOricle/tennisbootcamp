@@ -116,6 +116,9 @@ import { adminMarkInviteUnpaid, cohortMembers, paidSeatsIn } from "../lib/cohort
 import { getCohortById } from "../lib/cohortsDb";
 import { inviteRowPlan, paidSeatCount } from "../lib/paidSeats";
 import { enrollmentRowsToFlip } from "../lib/enrollGate";
+import { FullGate } from "../app/enroll/[cohortId]/FullGate";
+import { JOIN_CTA_HREF, JOIN_CTA_LABEL, QUIZ_CTA_LABEL, QUIZ_SIDE_LEAD } from "../lib/mainAction";
+import { SEAT_HELD_HEADING, seatHeldGateLine } from "../lib/seatHolds";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1159,6 +1162,41 @@ async function main() {
     const sheet = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["twins", "Alex Kim", EMAIL, "pending_etransfer", ""], ["twins", "Alex Kim", EMAIL, "pending_etransfer", ""], ["twins", "Mia Kim", EMAIL, "pending_etransfer", ""]] };
     check("the Sheet marks one of the two same-named rows, the earliest", enrollmentRowsToFlip(sheet, { cohortId: "twins", email: EMAIL, from: ["pending_etransfer"], playerName: "Alex Kim", limit: 1 }).join() === "2");
     check("…and both when one child signed up twice", enrollmentRowsToFlip(sheet, { cohortId: "twins", email: EMAIL, from: ["pending_etransfer"], playerName: "Alex Kim" }).join() === "2,3");
+  }
+
+  console.log("\n15. The full or held panel: the quiz is the side line, never a lime button");
+  {
+    const draw = (signedIn: boolean, heldLine: string | null = null) =>
+      renderToStaticMarkup(createElement(FullGate, { eyebrow: "Beginner Adult Bootcamp", signedIn, heldLine }));
+    /** Every link on the panel: its words, where it goes, and whether it is drawn as the lime button. */
+    const links = (html: string) =>
+      [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({
+        text: words(m[2]),
+        href: /href="([^"]*)"/.exec(m[1])?.[1] ?? "",
+        lime: /bg-\[#B4E655\](?!\/)/.test(m[1]),
+      }));
+
+    const out = draw(false);
+    const outLinks = links(out);
+    const quiz = outLinks.find((l) => l.text === QUIZ_CTA_LABEL);
+    check("signed out, the quiz is on the panel by its exact label", Boolean(quiz) && quiz?.href === "/intake", outLinks);
+    check("…and it is not a lime button (it was)", quiz?.lime === false);
+    check("…it is the side line, in the site's one wording", words(out).includes(`${QUIZ_SIDE_LEAD} ${QUIZ_CTA_LABEL}`));
+    const lime = outLinks.filter((l) => l.lime);
+    check("the one lime button is the site's main one, to the groups", lime.length === 1 && lime[0].text === JOIN_CTA_LABEL && lime[0].href === JOIN_CTA_HREF, lime);
+    check("the main button comes first, the side line after it", outLinks.findIndex((l) => l.lime) < outLinks.findIndex((l) => l.text === QUIZ_CTA_LABEL));
+    check("no second button leads to the same list", outLinks.filter((l) => l.href === "/programs").length === 1 && !words(out).includes("Browse Programs"));
+    check("the quiz is said once, not twice", words(out).split("2-minute quiz").length === 2 && !words(out).includes("Not on our list yet"));
+    check("the panel still says the group is full", words(out).includes("This group is full") && words(out).includes("Beginner Adult Bootcamp"));
+
+    const held = draw(false, seatHeldGateLine({ paymentMode: "card" }));
+    check("the held panel reads the same way: its heading, its reason, the main button, the side line", words(held).includes(SEAT_HELD_HEADING) && words(held).includes("Someone else is paying for the last spot in this group.") && links(held).filter((l) => l.lime).length === 1 && links(held).some((l) => l.text === QUIZ_CTA_LABEL && !l.lime));
+
+    const signedIn = links(draw(true));
+    check("signed in, the panel is as it was: the dashboard on the lime, Browse Programs beside it, no quiz", JSON.stringify(signedIn.map((l) => [l.text, l.href, l.lime])) === JSON.stringify([["Open your dashboard", "/dashboard", true], ["Browse Programs", "/programs", false]]), signedIn);
+
+    const page = read("src/app/enroll/[cohortId]/page.tsx");
+    check("the sign-up page draws this panel for a group with no open spot", page.includes("<FullGate") && page.includes('from "./FullGate"') && !page.includes('source="enroll-full"'));
   }
 
   console.log("\nWiring");
