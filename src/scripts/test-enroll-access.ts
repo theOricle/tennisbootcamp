@@ -394,8 +394,9 @@ console.log("Source: enrollment rows carry their owner (H5)");
   const migration = "supabase/migrations/0008_link_enrollments_to_accounts.sql";
   check("migration 0008 exists", existsSync(join(ROOT, migration)), true);
   const sql = read(migration);
-  check("migration only touches unowned rows", /where e\.user_id is null/.test(sql), true);
-  check("migration matches by lowercased contact_email", sql.includes("lower(btrim(e.contact_email)) = lower(u.email)"), true);
+  // Retired by backlog #108: run again it would link a guest's row by its
+  // typed email, so it no longer writes (test-payment-records.ts runs it).
+  check("migration 0008 links nothing by a typed email any more", /^\s*update/im.test(sql.replace(/--.*$/gm, "")), false);
   check("migration carries a -- verify: block", sql.includes("-- verify:"), true);
 }
 
