@@ -1,7 +1,7 @@
 import type { Program, ProgramGroup, TimetableSlot } from "@/types/program";
 import { ageBandsLabel, type AgeBand } from "@/lib/ageBand";
 import { formatClassTime, twelveHourStart } from "@/lib/programCatalog";
-import { LEVEL_MAX, LEVEL_MIN, tierById, type TierId } from "@/lib/tiers";
+import { LEVEL_MAX, LEVEL_MIN, TIERS, tierById, type TierId } from "@/lib/tiers";
 
 // The catalog (owner, 2026-10-12): three programs — Youth Bootcamps, Adult
 // Bootcamps and Private Lessons — and the groups inside them, each group its
@@ -190,6 +190,15 @@ export const PLACEMENT_LINE =
 // long description, their search line and their list. The words are typed
 // here, and test-joining-flow pins every line below to
 // src/content/bootcamp.ts, word for word.
+
+/**
+ * "Beginner, Novice, Intermediate, Advanced and High Performance": the five
+ * levels, low to high, read from src/lib/tiers.ts and never typed. An adult
+ * block can be opened at any of them (backlog #88), so the Adult Bootcamps
+ * paragraph names all five, not the planned lineup's three.
+ */
+const LEVEL_NAMES = TIERS.map((t) => t.name);
+const ALL_LEVELS = `${LEVEL_NAMES.slice(0, -1).join(", ")} and ${LEVEL_NAMES[LEVEL_NAMES.length - 1]}`;
 
 /** How a class runs, in one sentence: the bootcamp programs' long descriptions open with it. */
 export const CLASS_LINE =
@@ -471,7 +480,7 @@ export const programs: Program[] = [
     longDescription:
       `${CLASS_LINE} ` +
       `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
-      "The groups go by level: Beginner, Intermediate and Advanced. Players 16 and up are welcome. Each group below shows its dates and class times. " +
+      `The groups go by level: ${ALL_LEVELS}. Players 16 and up are welcome. Each group below shows its dates and class times. ` +
       PLACEMENT_LINE,
     type: "Group bootcamp",
     comingSoon: false,

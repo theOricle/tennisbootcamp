@@ -487,7 +487,8 @@ console.log("4. After an e-transfer, signed out: the details as the step showed 
     const reader = read("src/components/enroll/EtransferDetails.tsx");
     return (
       reader.includes('if (!details) return <p className="mt-2 text-sm leading-relaxed text-white/65">{inboxLine}</p>;') &&
-      reader.includes('return <EtransferDetailsSection details={details} className="mt-6" />;') &&
+      // Backlog #88: the section also takes the line for another player.
+      reader.includes('return <EtransferDetailsSection details={details} otherLine={otherLine} className="mt-6" />;') &&
       reader.includes("() => takeEtransferRaw(tabStorage(), cohortId),")
     );
   });
@@ -526,7 +527,9 @@ console.log("4. After an e-transfer, signed out: the details as the step showed 
     );
   });
   check("the confirmation page shows them only after an e-transfer, signed out, from the tab", () =>
-    confirmedPage.includes("{copy.inboxLine && <EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} />}") &&
+    // Backlog #88: with the line for another player, shown beside "Already paid for …".
+    confirmedPage.includes("<EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} otherLine={otherPlayerLine(youth)} />") &&
+    confirmedPage.includes("{copy.inboxLine && (") &&
     confirmedPage.includes("searchParams: Promise<{ invite?: string | string[]; etransfer?: string | string[]; paid?: string | string[] }>") &&
     !/sp\.(memo|amount|to|name|email)/.test(confirmedPage)
   );

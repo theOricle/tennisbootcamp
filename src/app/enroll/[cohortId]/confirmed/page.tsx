@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { programs } from "@/content/programs";
-import { formatDateRange, formatDaysTimes } from "@/lib/cohorts";
 import { getCohortById } from "@/lib/cohortsDb";
+import { blockFacts, groupForBlock } from "@/lib/groupBlocks";
+import { isYouthGroup } from "@/lib/enrollPlayers";
 import { locationForCohort } from "@/content/locations";
 import { createClient } from "@/lib/supabase/server";
 import { cardPaymentIsTest } from "@/lib/payments";
-import { enrollConfirmation } from "@/lib/paymentConfirmation";
+import { enrollConfirmation, otherPlayerLine } from "@/lib/paymentConfirmation";
 import { EtransferDetailsFromStep, EtransferFirstStep } from "@/components/enroll/EtransferDetails";
 import { TextLink } from "@/components/ui/TextLink";
 import { EnrollCompleteEvent } from "./EnrollCompleteEvent";
@@ -50,6 +51,12 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
 
   const program = programs.find((p) => p.id === cohort.programId);
   const location = locationForCohort(cohort);
+  // The rows read as the block's group card reads (backlog #88): the group
+  // by its card's name, never the coach's block label, its dates from the
+  // first class to the last and its class days in the card's own style.
+  const group = groupForBlock(cohort);
+  const facts = blockFacts(cohort);
+  const youth = isYouthGroup(group);
 
   // Auth check — used for CTA and personalised greeting.
   const supabase = await createClient();
@@ -80,6 +87,7 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
     viaEtransfer,
     testPayment: !viaEtransfer && cardPaymentIsTest(),
     signedIn: Boolean(user),
+    youth,
     firstName,
     allPaid,
   });
@@ -130,8 +138,12 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
               address and the message as the step showed them, read once from
               this tab and never from the URL. With none there (another
               device, a later visit) the inbox sentence shows instead, so the
-              page never says both. */}
-          {copy.inboxLine && <EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} />}
+              page never says both. When they say a player is already paid,
+              the line for a family enrolling another player follows them
+              (backlog #88). */}
+          {copy.inboxLine && (
+            <EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} otherLine={otherPlayerLine(youth)} />
+          )}
 
           {/* Enrollment detail box */}
           <div className="mt-6 divide-y divide-white/10 rounded-xl border border-white/10 bg-white/5 text-sm">
@@ -147,20 +159,16 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
               </div>
             )}
             <div className="flex justify-between gap-4 px-4 py-3">
-              <span className="text-white/60">Program</span>
-              <span className="text-right font-medium text-white">{program?.title ?? cohort.programId}</span>
-            </div>
-            <div className="flex justify-between gap-4 px-4 py-3">
-              <span className="text-white/60">Cohort</span>
-              <span className="text-right font-medium text-white">{cohort.label}</span>
+              <span className="text-white/60">Group</span>
+              <span className="text-right font-medium text-white">{group?.name ?? program?.title ?? cohort.programId}</span>
             </div>
             <div className="flex justify-between gap-4 px-4 py-3">
               <span className="text-white/60">Dates</span>
-              <span className="text-right font-medium text-[#B4E655]">{formatDateRange(cohort)}</span>
+              <span className="text-right font-medium text-[#B4E655]">{facts.dates}</span>
             </div>
             <div className="flex justify-between gap-4 px-4 py-3">
-              <span className="text-white/60">Schedule</span>
-              <span className="text-right font-medium text-white">{formatDaysTimes(cohort)}</span>
+              <span className="text-white/60">Classes</span>
+              <span className="text-right font-medium text-white">{facts.days}</span>
             </div>
             <div className="flex justify-between gap-4 px-4 py-3">
               <span className="text-white/60">Duration</span>
@@ -213,7 +221,7 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
                 href="/dashboard"
                 className="rounded-full bg-[#B4E655] px-6 py-2.5 text-sm font-semibold text-[#061427] transition hover:brightness-110"
               >
-                Go to Dashboard →
+                Go to Dashboard
               </Link>
             )}
             <Link

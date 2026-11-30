@@ -10,11 +10,17 @@
 //   3. a booked assessment: date, time and what to bring
 //   4. the next session of a paid enrollment (pending and cancelled ones
 //      never drive it)
-//   5. a paid cohort whose dates aren't generated yet
+//   5. a paid cohort whose dates aren't generated yet: the group by its
+//      card's name and its card's dates (backlog #88)
 //   6. nothing on file at all (no quiz answers, times or level, nothing
 //      booked, held or enrolled): pick a group, the main action, with the
 //      quiz as its side line (backlog #98)
-//   7. otherwise: our coaches are placing the players, nothing else to do.
+//   7. otherwise: our coaches are placing the players, and the groups listed
+//      below are the other path ("Groups with dates", or "Open at your
+//      level", backlog #88); with none listed, nothing else to do.
+// A held spot or a waiting e-transfer counts until its block's first class,
+// the group cards' own rule (beforeFirstClass, backlog #88), never the start
+// date the coach typed.
 // Every other dated item on the account (another held spot, an assessment,
 // each group's next class) is listed under it in "Coming up"
 // (src/lib/dashboardCalm.ts), which leaves out the one the step shows
@@ -23,13 +29,14 @@
 import type { Cohort } from "@/types/cohort";
 import { formatDollars, numberInWords } from "@/content/programs";
 import { hasAnyAvailability } from "@/lib/availability";
+import { beforeFirstClass, firstClassStart } from "@/lib/cohortVisibility";
 import { JOIN_CTA_HREF, JOIN_CTA_LABEL } from "@/lib/mainAction";
 import { dayNameForDate } from "@/lib/makeup";
 import { etransferMemo } from "@/lib/paymentTransitions";
 import { accountQuizStatus, type QuizEvidencePlayer } from "@/lib/quizStatus";
 import { noteWithoutMarks } from "@/lib/stripeOutcome";
 import { formatClassHours } from "@/lib/programCatalog";
-import { blockScheduleParts, groupForBlock } from "@/lib/groupBlocks";
+import { blockFacts, blockScheduleParts, groupForBlock } from "@/lib/groupBlocks";
 import { formatTierSpan, hasLevel } from "@/lib/tiers";
 import { firstNameOf, namesList, possessive, type RosterPlayer } from "@/lib/householdView";
 
@@ -316,6 +323,13 @@ export type NextStepInput = AccountVoice & {
   /** The dashboard lists at least one open group below the next step (backlog #85). */
   groupsBelow?: boolean;
   /**
+   * "Open at your level" lists at least one group below the next step
+   * (backlog #88): the private groups a player's level admits, each with
+   * "Enroll". The next step then names that path, as it names "Groups with
+   * dates" with `groupsBelow`.
+   */
+  levelGroupsBelow?: boolean;
+  /**
    * Nothing on file for the account (nothingOnFile): no quiz answers, no
    * times, no level, nothing booked, held or enrolled. The next step is then
    * to pick a group, never "our coaches are placing you" (backlog #98).
@@ -381,13 +395,34 @@ function replacesHold(kept: DashInvite, next: DashInvite): boolean {
   return next.expires_at > kept.expires_at;
 }
 
+/**
+ * A block a held spot or a waiting e-transfer still counts in: not cancelled
+ * or completed, and its first class still to come by the group cards' own
+ * rule (beforeFirstClass, src/lib/cohortVisibility.ts; backlog #88), read by
+ * the day. A block typed to start on a Monday whose class is on Saturdays
+ * keeps its held spot all week, as it keeps its card.
+ */
 function cohortIsLive(cohort: Cohort | undefined, today: string): cohort is Cohort {
   return (
     !!cohort &&
     cohort.dbStatus !== "cancelled" &&
     cohort.dbStatus !== "completed" &&
-    cohort.startDate >= today
+    beforeFirstClass(cohort, today)
   );
+}
+
+/**
+ * Whose level "Open at …" lists groups for, in its heading's own words:
+ * "your level" (the holder alone), "your players' levels" (a household),
+ * "Leo's level" (one player, not the holder). The heading and the next step's
+ * line read this one rule (backlog #88).
+ */
+export function openAtLevelWords(input: AccountVoice): string {
+  if (input.voice === "you") return "your level";
+  if (input.roster.length > 1) return "your players' levels";
+  const first = input.roster[0];
+  const name = first ? (first.id === input.selfId ? "you" : firstNameOf(first.full_name) || "your player") : "your player";
+  return `${possessive(name)} level`;
 }
 
 /** An invite whose spot is still held: invited, its hold not lapsed. */
@@ -559,8 +594,9 @@ function mostUrgent(
         ? ` ${who.isSelf ? "Your" : who.Owner} $20 assessment comes off the price, so ${money(invite.amountDueCents)} is due.`
         : "";
     // The group by the name on its card ("Novice Adult Bootcamp"), with the
-    // card's class days; a block of a program with no group cards keeps its
-    // program and level.
+    // card's class days and its first class (backlog #88: never the start
+    // date the coach typed, which may be days before it); a block of a
+    // program with no group cards keeps its program and level.
     const name = groupForBlock(cohort)?.name ?? `${programTitle(programs, cohort, cohort.programId)}, ${groupName(cohort)}`;
     return {
       shown: { inviteId: invite.id },
@@ -568,7 +604,7 @@ function mostUrgent(
         kind: "invite",
         headline: `${who.Owner} spot is held until ${fmtHoldDeadline(invite.expires_at)}.`,
         detail:
-          `${name}. ${weeklySlots(cohort)}, starting ${fmtMonthDay(cohort.startDate)}. ` +
+          `${name}. ${weeklySlots(cohort)}, starting ${fmtMonthDay(firstClassStart(cohort).date)}. ` +
           `${price} for the ${weeksPhrase(cohort.weeks)}.${due}`,
         primary: {
           href: `/enroll/${encodeURIComponent(cohort.id)}?invite=${encodeURIComponent(invite.token)}`,
@@ -710,18 +746,25 @@ function mostUrgent(
     };
   }
 
-  // 5. Paid into a cohort whose dates aren't generated yet.
+  // 5. Paid into a block whose classes aren't dated yet (the dated rows are
+  // made when our coaches confirm the group). Backlog #88: the group by its
+  // card's name and the card's own dates and class days, then what is still
+  // to come, so the step agrees with "Your group" under it.
   const placed = enrollments
     .filter((e) => enrollmentIsActive(enrollmentState(e, cohortById.get(e.cohort_id))))
     .map((e) => cohortById.get(e.cohort_id))
     .find((c) => c && c.sessions.length > 0 && !(sessionsByCohort[c.id] ?? []).length);
   if (placed) {
+    const facts = blockFacts(placed);
+    const group = groupForBlock(placed);
     return {
       shown: {},
       step: {
         kind: "dates-coming",
-        headline: "Session dates are coming.",
-        detail: `${programTitle(programs, placed, placed.programId)} trains ${weeklySlots(placed)}. Our coaches confirm the dates once the group is set.`,
+        headline: group
+          ? `The ${group.name} runs ${facts.dates}.`
+          : `${programTitle(programs, placed, placed.programId)} runs ${facts.dates}.`,
+        detail: `${facts.days}. Each class date shows here once our coaches confirm the group.`,
       },
     };
   }
@@ -757,7 +800,14 @@ function mostUrgent(
   }
 
   // 7. Something on file and nothing booked: the coaches place the players.
-  const lead = input.groupsBelow ? "Or pick a group with dates below." : "There is nothing else you need to do.";
+  // A group listed below is the other path, named as its section is: "Groups
+  // with dates" first, else "Open at your level" (backlog #88); with none,
+  // nothing else to do.
+  const lead = input.groupsBelow
+    ? "Or pick a group with dates below."
+    : input.levelGroupsBelow
+      ? `Or pick a group open at ${openAtLevelWords(input)} below.`
+      : "There is nothing else you need to do.";
   const unplaced = roster.filter((p) => !hasLevel(p.level));
   if (solo) {
     return {

@@ -58,7 +58,7 @@ import {
   type EtransferDetails,
   type EtransferSettled,
 } from "@/lib/etransferHandoff";
-import { ETRANSFER_ALL_PAID_LINE } from "@/lib/paymentConfirmation";
+import { ETRANSFER_ALL_PAID_LINE, otherPlayerLine } from "@/lib/paymentConfirmation";
 import {
   ETRANSFER_EMAILED_NOTE,
   ETRANSFER_MEMO_NOTE,
@@ -419,13 +419,15 @@ function OrderSummary({
         </div>
       )}
 
-      {/* Program */}
+      {/* The group, by the name on its card ("Beginner Adult Bootcamp"),
+          never the program's (backlog #88); the program's own title only
+          for a block whose program runs no group cards. */}
       <div>
         <p className="text-xs font-semibold uppercase tracking-wide text-[#B4E655]">
           {program?.type ?? "Program"}
         </p>
         <p className="mt-0.5 text-xl font-semibold text-white">
-          {program?.title ?? cohort.programId}
+          {group?.name ?? program?.title ?? cohort.programId}
         </p>
         {ages && <p className="mt-0.5 text-sm text-white/60">{ages}</p>}
         <TierRangeBadges
@@ -445,7 +447,7 @@ function OrderSummary({
           <p className="mt-0.5 text-xs text-white/60">{cohort.weeks} weeks</p>
         </div>
         <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3">
-          <p className="text-xs text-white/60 uppercase tracking-wide font-semibold">Sessions</p>
+          <p className="text-xs text-white/60 uppercase tracking-wide font-semibold">Classes</p>
           <p className="mt-1 text-sm text-[#B4E655]">{facts.days}</p>
           <p className="mt-0.5 text-xs text-white/60">
             {cohort.capacityMin}–{cohort.capacityMax} players
@@ -465,11 +467,8 @@ function OrderSummary({
         {perClass && (
           <p className="mb-2 mt-0.5 text-right text-xs text-white/60">{perClassLine(perClass)}</p>
         )}
-        {cohort.priceCents === 0 && (
-          <p className="mt-1 text-xs text-white/60">
-            Price will be confirmed before payment is collected.
-          </p>
-        )}
+        {/* A block with no price never reaches this summary: the page
+            refuses it first (PriceGate, priceRefusal). */}
         {cohort.priceCents > 0 && creditWaitingNext === null && (
           <p className="mt-1 text-xs text-white/60">
             {creditAfterSignIn
@@ -613,7 +612,7 @@ export function RegistrantStep({
               group &&
               dobAgeError(group, computeAge(player.dob)) && (
                 <Link href={rightGroupHref(null, group.locationId)} className={TEXT_LINK_LIME}>
-                  See the groups for their age →
+                  See the groups for their age
                 </Link>
               )}
           </fieldset>
@@ -928,6 +927,9 @@ export function etransferStepDetails(input: {
     breakdown,
     recipientEmail: input.recipientEmail,
     memo: input.memo,
+    // Someone is already paid (backlog #88): the step and the page after add
+    // the line for a family enrolling another player, signed out.
+    ...(paid ? { somePaid: true as const } : {}),
   };
 }
 
@@ -989,6 +991,7 @@ export function EtransferStep({
   cardOffer,
   submitting,
   onPayByCard,
+  otherLine = null,
 }: {
   /**
    * The amount, the address and the message (etransferStepDetails). Null once
@@ -1000,6 +1003,12 @@ export function EtransferStep({
   cardOffer: boolean;
   submitting: boolean;
   onPayByCard: () => void;
+  /**
+   * Signed out, the line for a family enrolling another player
+   * (otherPlayerLine, backlog #88): shown while the details say some players
+   * are already paid. Null signed in.
+   */
+  otherLine?: string | null;
 }) {
   if (!details) {
     return (
@@ -1021,6 +1030,8 @@ export function EtransferStep({
       <p className="text-xs text-white/70">
         {ETRANSFER_MEMO_NOTE} {ETRANSFER_EMAILED_NOTE}
       </p>
+
+      {details.somePaid && otherLine && <p className="text-sm leading-relaxed text-white/70">{otherLine}</p>}
 
       {/* Only while card payments are live (backlog #101): in test mode the
           checkout behind it takes no real card and books nothing. */}
@@ -1631,15 +1642,17 @@ export function EnrollWizard({
   // The step itself follows the route's answer while it is still on screen.
   const stepDetails = settled ? detailsAfter(settled) : etransferDetails;
 
+  // No arrow after a button's words (backlog #88), as on the dashboard since
+  // #105: "I've sent the e-transfer" fits one line on a phone.
   let ctaLabel: string;
   if (submitting) {
     ctaLabel = etransfer && isLastStep ? "Sending…" : etransfer && isConsentStep ? "Saving…" : "Redirecting…";
   } else if (etransfer && isLastStep) {
-    ctaLabel = "I've sent the e-transfer →";
+    ctaLabel = "I've sent the e-transfer";
   } else if (isConsentStep) {
-    ctaLabel = "Continue to Payment →";
+    ctaLabel = "Continue to Payment";
   } else {
-    ctaLabel = "Continue →";
+    ctaLabel = "Continue";
   }
 
   const whoIntro = invited?.onAccount
@@ -1664,10 +1677,11 @@ export function EnrollWizard({
         </div>
 
         <div className="rounded-3xl border border-white/10 bg-white/5 p-6 md:p-8">
-          {/* Header */}
+          {/* Header: the group by its card's name on every step (backlog
+              #88), never the coach's block label. */}
           <div className="mb-4">
             <div className="text-xs font-semibold uppercase tracking-wide text-[#B4E655]">
-              ENROLLMENT — {cohort.label}
+              {group?.name ?? program?.title ?? cohort.programId}
             </div>
             <h1
               ref={headingRef}
@@ -1741,7 +1755,7 @@ export function EnrollWizard({
                         href={rightGroupHref(blockedBands[0] ?? null, cohort.locationId)}
                         className="rounded font-semibold text-[#B4E655] underline-offset-2 hover:underline"
                       >
-                        See the groups for their age →
+                        See the groups for their age
                       </Link>
                     </>
                   )}
@@ -1777,6 +1791,7 @@ export function EnrollWizard({
               cardOffer={etransfer.cardOffer === true}
               submitting={submitting}
               onPayByCard={() => void submit()}
+              otherLine={household.signedIn ? null : otherPlayerLine(youthGroup)}
             />
           )}
 

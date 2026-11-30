@@ -38,9 +38,14 @@ export function formatCohortSchedule(c: Cohort): string {
   return `${c.weeks}-week program · ${dateRange} · ${days} ${startTime}–${endTime} · ${c.capacityMin}–${c.capacityMax} players`;
 }
 
+/**
+ * A block's whole price, as the sign-up page's Total reads it: "$280 CAD",
+ * and to the cent when it has cents, "$200.50 CAD", never rounded to a dollar
+ * above a per-class figure worked out to the cent (backlog #88).
+ */
 export function formatCohortPrice(c: Cohort): string {
   if (c.priceCents === 0) return "Pricing TBA";
-  return `$${(c.priceCents / 100).toFixed(0)} ${c.currency}`;
+  return `$${(c.priceCents / 100).toFixed(c.priceCents % 100 === 0 ? 0 : 2)} ${c.currency}`;
 }
 
 export function formatDateRange(c: Cohort): string {

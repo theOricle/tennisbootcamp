@@ -54,6 +54,19 @@ export const ETRANSFER_ALL_PAID_NO_EMAIL = "We haven't sent a new email.";
  */
 export const ETRANSFER_ALL_PAID_OTHER_CHILD =
   "Enrolling a different child? Email info@tennisbootcamp.ca and our coaches will add them.";
+/** The same line on an adult group (backlog #88), where the player may be the holder, a partner or a friend. */
+export const ETRANSFER_ALL_PAID_OTHER_PERSON =
+  "Enrolling someone else? Email info@tennisbootcamp.ca and our coaches will add them.";
+
+/**
+ * The line for a family enrolling another player, signed out, wherever the
+ * page says a player is already paid (backlog #88): under the all-paid lead,
+ * and beside "Already paid for …" when only some are. A youth group asks
+ * about a different child; an adult group about someone else.
+ */
+export function otherPlayerLine(youth: boolean): string {
+  return youth ? ETRANSFER_ALL_PAID_OTHER_CHILD : ETRANSFER_ALL_PAID_OTHER_PERSON;
+}
 export const ETRANSFER_ALL_PAID_NEXT =
   "Once the group reaches its minimum, you'll get the full session schedule by email.";
 
@@ -85,8 +98,10 @@ export type EnrollConfirmation = {
   /** Signed out after an e-transfer: the first step while the page shows the details. */
   firstStepOnPage: string | null;
   /**
-   * Signed out with every player already paid: the line for a parent
-   * enrolling another child. Set in that state alone; absent everywhere else.
+   * Signed out with every player already paid: the line for a family
+   * enrolling another player (otherPlayerLine). Set in that state alone;
+   * absent everywhere else. With only some paid, the page draws it beside the
+   * e-transfer details instead, where "Already paid for …" is.
    */
   otherChildLine?: string;
 };
@@ -106,6 +121,11 @@ export function enrollConfirmation(input: {
    * no inbox. Read only with `viaEtransfer`.
    */
   allPaid?: boolean;
+  /**
+   * The block's group is a youth group (isYouthGroup): the line for another
+   * player asks about a different child. Otherwise it asks about someone else.
+   */
+  youth?: boolean;
 }): EnrollConfirmation {
   const { viaEtransfer, signedIn, firstName } = input;
   if (input.testPayment && !viaEtransfer) {
@@ -140,7 +160,7 @@ export function enrollConfirmation(input: {
       links: signedIn ? [] : [WAY_BACK_SIGN_IN, WAY_BACK_NEW_LINK],
       inboxLine: null,
       firstStepOnPage: null,
-      ...(signedIn ? {} : { otherChildLine: ETRANSFER_ALL_PAID_OTHER_CHILD }),
+      ...(signedIn ? {} : { otherChildLine: otherPlayerLine(input.youth === true) }),
     };
   }
   // Audit H5: an email that already had an account gets no activation link

@@ -207,6 +207,9 @@ async function DashboardContent({
     // "Or pick a group with dates below." only when the list below shows one
     // a player can enroll in: a Full card alone is nothing to pick.
     groupsBelow: openGroups.some(cardTakesEnrollment),
+    // "Or pick a group open at your level below." while "Open at your level"
+    // lists a group, each with its own "Enroll" (backlog #88).
+    levelGroupsBelow: openForTier.length > 0,
     // No quiz answers, times or level, and nothing booked, held, enrolled or
     // credited: the next step is the quiz (backlog #98).
     nothingOnFile: nothingOnFile({ players, enrollments: rows, invites, bookings, credits }),

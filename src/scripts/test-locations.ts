@@ -224,14 +224,16 @@ console.log("Enrollment shows the location first");
 const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
 const summary = wizard.slice(at(wizard, "function OrderSummary("), at(wizard, "function RegistrantStep("));
 check("the summary resolves the cohort's location", summary.includes("const location = locationForCohort(cohort);"));
-check("the Location box is the first fact, before the plate and the program", at(summary, ">Location</p>") > 0 && at(summary, ">Location</p>") < at(summary, "<ProgramPlate") && at(summary, ">Location</p>") < at(summary, "{program?.title ?? cohort.programId}"));
+// Re-pinned for backlog #88: the summary names the group by its card's name (it read the program's title).
+check("the Location box is the first fact, before the plate and the group", at(summary, ">Location</p>") > 0 && at(summary, ">Location</p>") < at(summary, "<ProgramPlate") && at(summary, ">Location</p>") < at(summary, "{group?.name ?? program?.title ?? cohort.programId}"));
 check("with the club's name, area and map link", summary.includes("{location.name}") && summary.includes("{location.area}") && summary.includes("<MapLink location={location}"));
 check(
   "the neutral club-membership line sits under the Location box, before the plate (D19)",
   at(summary, "{membershipNote()}") > at(summary, "<MapLink location={location}") && at(summary, "{membershipNote()}") < at(summary, "<ProgramPlate")
 );
 const confirmed = read("src/app/enroll/[cohortId]/confirmed/page.tsx");
-check("the confirmation lists the Location first", at(confirmed, ">Location</span>") > 0 && at(confirmed, ">Location</span>") < at(confirmed, ">Program</span>") && confirmed.includes("{location.name}"));
+// Re-pinned for backlog #88: the row after it names the group (it read "Program", then "Cohort").
+check("the confirmation lists the Location first", at(confirmed, ">Location</span>") > 0 && at(confirmed, ">Location</span>") < at(confirmed, ">Group</span>") && confirmed.includes("{location.name}"));
 const block = render(createElement(LocationBlock, { location: club! }));
 check("the dashboard's block: name, area, a 44px map link", block.includes(`>${NAME}</p>`) && block.includes(`>${AREA}</p>`) && block.includes("min-h-[44px]"));
 // Backlog #105: the "Where we train" card left the dashboard; each group's card names its club.

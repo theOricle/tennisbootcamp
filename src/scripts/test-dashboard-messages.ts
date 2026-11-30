@@ -40,7 +40,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { COHORT_TOTAL, COHORT_TOTAL_CENTS, COHORT_WEEKS, formatDollars, programs } from "../content/programs";
-import { accountOpenCards, groupCards, groupTakesPlayerAge, openBlockCards, type AgePlayer, type GroupCard } from "../lib/groupBlocks";
+import { accountOpenCards, blockFacts, groupCards, groupTakesPlayerAge, openBlockCards, type AgePlayer, type GroupCard } from "../lib/groupBlocks";
 import {
   creditLine,
   heldCohortIds,
@@ -575,20 +575,23 @@ console.log("5. Every other dated item: a row in Coming up, under the next step"
       lines(makeup) === JSON.stringify(["Sat Dec 5 · Make-up class · 1–2pm"])
     );
   });
-  // A paid block whose dates aren't generated yet: the next step says
-  // "Session dates are coming.", so nothing on the page gives a class a date.
+  // A paid block whose dates aren't generated yet: the next step names the
+  // block's dates as its card does and says each class date comes once our
+  // coaches confirm the group, so nothing on the page gives a class a date.
+  // Re-pinned for backlog #88: it read "Session dates are coming." above a
+  // card that showed the dates.
   const datesComing = base({ enrollments: [paid] });
   check("a paid block with no dated classes yet lists no class in Coming up, whatever the card leads with", () =>
     coming(base({ enrollments: [paid], invites: [leoTransfer] })).length === 0 && coming(datesComing).length === 0,
     () => `${lines(base({ enrollments: [paid], invites: [leoTransfer] }))} | ${lines(datesComing)}`
   );
-  check("…the step says the dates are coming, the class days in the cards' time style, and no class is shown with a date", () => {
+  check("…the step names the group and its card's dates, the class days in the cards' time style, and no class is shown with a date", () => {
     const step = nextStepFor(datesComing);
     const page = dashboard(step, { ...household, enrollments: [paid], cohorts: [YOUTH, ADULT], now: NOW });
     return (
       step.kind === "dates-coming" &&
-      step.headline === "Session dates are coming." &&
-      step.detail === "Youth Bootcamps trains Saturdays 12–1pm. Our coaches confirm the dates once the group is set." &&
+      step.headline === `The Intermediate Youth Bootcamp runs ${blockFacts(YOUTH).dates}.` &&
+      step.detail === "Saturdays 12–1pm. Each class date shows here once our coaches confirm the group." &&
       !page.includes('id="coming-up"') &&
       !/First class|Next class|Make-up class|Class dates/.test(words(page))
     );

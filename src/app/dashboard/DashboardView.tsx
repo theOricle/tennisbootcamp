@@ -25,12 +25,14 @@ import {
   ENROLLMENT_CHIP,
   enrollmentIsActive,
   fmtMonthDay,
+  openAtLevelWords,
   weeklySlots,
   type DashBooking,
   type DashInvite,
   type EnrollmentState,
   type NextStep,
 } from "@/lib/dashboardState";
+import { firstClassStart } from "@/lib/cohortVisibility";
 import {
   comingUp,
   enrolledGroups,
@@ -40,7 +42,7 @@ import {
   type ComingUpItem,
   type EnrolledGroup,
 } from "@/lib/dashboardCalm";
-import { firstNameOf, namesList, possessive } from "@/lib/householdView";
+import { firstNameOf, namesList } from "@/lib/householdView";
 import { LevelTag, TierEmblem, TierLine, TierRangeBadges, formatShortDate } from "@/components/tiers";
 import { OPEN_GROUPS_HEADING, OpenGroupsList } from "@/components/sections/OpenGroups";
 import { QuizSideLine } from "@/components/ui/MainAction";
@@ -613,8 +615,9 @@ export function DashboardView(props: DashboardViewProps) {
   // page: a group under "Open at your level" has dates, so the section is
   // left out while one is listed there.
   const showOpenGroups = signedInOpenCards(openGroups).length > 0 || openForTier.length === 0;
-  // Suggestions only when no group with dates is listed.
-  const showSuggestions = suggestions.length > 0 && signedInOpenCards(openGroups).length === 0;
+  // Suggestions only when no group with dates is listed, under "Groups with
+  // dates" or under "Open at your level" (backlog #88).
+  const showSuggestions = suggestions.length > 0 && signedInOpenCards(openGroups).length === 0 && openForTier.length === 0;
   // The e-transfer step already says the spot is held; the card's chip is enough.
   const quietStates: EnrollmentState[] = step.kind === "etransfer" ? ["etransfer-pending"] : [];
 
@@ -669,7 +672,7 @@ export function DashboardView(props: DashboardViewProps) {
         {openForTier.length > 0 && (
           <Section
             id="open-for-tier"
-            title={voice === "you" ? "Open at your level" : several ? "Open at your players' levels" : `Open at ${possessive(names[0] ?? "your player")} level`}
+            title={`Open at ${openAtLevelWords({ selfId: self?.id ?? null, roster, voice })}`}
             sub={`Groups with spots left at the ${several ? "levels" : "level"} our coaches set.`}
           >
             <div className="space-y-3">
@@ -683,7 +686,7 @@ export function DashboardView(props: DashboardViewProps) {
                       <div className="min-w-0">
                         <Heading as="h3">{groupNameFor(cohort, programs)}</Heading>
                         <p className="mt-1 text-sm text-white/70">
-                          Starts {keepWhole(fmtMonthDay(cohort.startDate))} · {cohort.weeks} week{cohort.weeks === 1 ? "" : "s"} · {keepWhole(weeklySlots(cohort))}
+                          Starts {keepWhole(fmtMonthDay(firstClassStart(cohort).date))} · {cohort.weeks} week{cohort.weeks === 1 ? "" : "s"} · {keepWhole(weeklySlots(cohort))}
                         </p>
                         {named && <p className="mt-1 text-sm font-semibold text-white/85">Fits {namesList(fitNames)}</p>}
                       </div>

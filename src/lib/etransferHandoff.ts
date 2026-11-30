@@ -19,6 +19,12 @@ export type EtransferDetails = {
   breakdown: string | null;
   recipientEmail: string;
   memo: string;
+  /**
+   * Some players on the sign-up were already paid, and the breakdown says so
+   * ("Already paid for one player."): signed out, the page then adds the line
+   * for a family enrolling another player (backlog #88). Absent otherwise.
+   */
+  somePaid?: true;
 };
 
 /** The slice of Storage this reads and writes. */
@@ -46,6 +52,8 @@ export function parseEtransferDetails(raw: string | null | undefined): Etransfer
       breakdown: text(v.breakdown) ? v.breakdown : null,
       recipientEmail: v.recipientEmail,
       memo: v.memo,
+      // A flag, and only the one value: anything else reads as nobody paid.
+      ...(v.somePaid === true ? { somePaid: true as const } : {}),
     };
   } catch {
     return null;

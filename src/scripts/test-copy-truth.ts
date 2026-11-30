@@ -27,10 +27,20 @@
 // first among them; admin's two block screens, which no visitor sees, show
 // it beside the price.
 //
+// Since backlog #88: the scan also catches a figure worked out in place and
+// followed by "each" (`${formatDollars(total / classes)} each`), which types
+// no dollar amount of its own, and a program page is rendered, with open
+// blocks whose prices do not divide evenly, and read for a figure.
+//
 // This file is skipped by its own scan, so it may spell the retired strings.
 
+// First: a program page imports server-only modules, and reads the open
+// blocks through the stand-in database client (never a real one).
+import "./stub-server-only";
+import { setCohortRows } from "./stub-cohort-reads";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   COHORT_LENGTH,
   COHORT_LENGTH_ADJ,
@@ -45,7 +55,10 @@ import {
 } from "../content/programs";
 import { ABOUT_DESCRIPTION, PROGRAMS_DESCRIPTION, SITE_DESCRIPTION } from "../content/site";
 import { CLASS_IDEA, HERO_TAG } from "../content/bootcamp";
+import { addDaysISO } from "../lib/makeup";
+import { todayIso } from "../lib/cohortVisibility";
 import sitemap from "../app/sitemap";
+import ProgramDetailPage from "../app/programs/[slug]/page";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -336,12 +349,30 @@ console.log("No per-session price and no general class length where a visitor br
   const FIGURE_HOME = join(ROOT, "src", "lib", "groupBlocks.ts");
   const ADMIN_SCREENS = [join(ROOT, "src", "app", "admin", "cohorts", "AdminCohortsClient.tsx"), join(ROOT, "src", "app", "admin", "cohorts", "[id]", "AdminCohortDetailClient.tsx")];
   // The figure read (perClassFigure, perClassLine) or typed: an amount, then
-  // "each", "a class" or "per class"; or "per-class" at all.
-  const PER_CLASS_WORDS = /\bperClass(Figure|Line)\b|\$\d[\d.,]*\s*(each|a class|per class)\b|\bper[- ]class\b/i;
+  // "each", "a class" or "per class"; or "per-class" at all. Since backlog
+  // #88, also one worked out in place: an expression, closed, then "each"
+  // (or "a class", "per class"), with a space, a no-break space or none
+  // between, so `${formatDollars(total / classes)} each` fails as "$35 each"
+  // does, though it types no amount.
+  const PER_CLASS_WORDS =
+    /\bperClass(Figure|Line)\b|\$\d[\d.,]*\s*(each|a class|per class)\b|\bper[- ]class\b|\}(\s|&nbsp;|\\u00a0| )*(each|a class|per class)\b/i;
   check(
     "the scan catches the figure read or typed, and lets the whole price and a class count through",
     ["const figure = perClassFigure(block);", "{perClassLine(perClass)}", "6 classes, $35 each", "$33.33 a class", "$35 per class", "the per-class figure"].every((s) => PER_CLASS_WORDS.test(s)) &&
       [`${COHORT_TOTAL_LABEL} for ${COHORT_WEEKS} classes over ${COHORT_LENGTH}`, "from $280 for 8 classes", "Up to 8 players a group", "Every player takes their own seat", "How a class runs", "20 minutes on court for $20", "each player"].every((s) => !PER_CLASS_WORDS.test(s))
+  );
+  check(
+    "…and a figure worked out in place and followed by each, in a template, in JSX or after a no-break space, with no amount typed",
+    [
+      "`${formatDollars(block.priceCents / 100 / classes)} each`",
+      "{formatDollars(total / classes)} each",
+      "<span>{money(Math.round(cents / count))}&nbsp;each</span>",
+      "`${dollars(price / n)}\\u00a0each`",
+      `\`\${dollars(price / n)}${String.fromCharCode(0xa0)}each\``,
+      "{(cohort.priceCents / weeks / 100).toFixed(2)} a class",
+      "`${amount} per class`",
+    ].every((s) => PER_CLASS_WORDS.test(s)) &&
+      ["{count} players, each with a seat", "{group.name} · each block is its own card", "`${n} classes over ${weeks}`", "players.forEach((p) => p)"].every((s) => !PER_CLASS_WORDS.test(s))
   );
   const everyFile: string[] = [];
   walk(join(ROOT, "src"), everyFile);
@@ -371,8 +402,70 @@ console.log("No per-session price and no general class length where a visitor br
   check("…and the sign-up page draws it, as admin's two block screens do", [SIGN_UP_PAGE[1], ...ADMIN_SCREENS].every((f) => readFileSync(f, "utf8").includes("perClassLine(perClass)")) && !readFileSync(SIGN_UP_PAGE[0], "utf8").includes("perClass"));
 }
 
-if (failed > 0) {
-  console.log(`\n${failed} check(s) failed.`);
-  process.exit(1);
+// ── Backlog #88: a program page, rendered ───────────────────────────────────
+// The scan above reads source text; this reads what a visitor sees. Each
+// bootcamp program's page is rendered with open blocks whose prices do not
+// divide evenly by their classes (the stand-in database answers them, dated
+// from today so they stay upcoming): it shows each block's whole price, and
+// no per-class figure, however one would be worked out.
+async function renderedProgramPages(): Promise<void> {
+  console.log("A program page, rendered with open blocks: the whole prices, and no per-class figure (backlog #88)");
+  const start = addDaysISO(todayIso(), 30);
+  const row = (id: string, programId: string, level: number, priceCents: number, weeks: number, sessions: { day: string; start: string; end: string }[]) => ({
+    id,
+    program_id: programId,
+    location_label: "Newtonbrook Tennis Club",
+    label: `Sample ${id}`,
+    level_min: level,
+    level_max: level + 0.5,
+    start_date: start,
+    sessions,
+    weeks,
+    price_cents: priceCents,
+    currency: "CAD",
+    capacity_min: 3,
+    capacity_max: 8,
+    visibility: "public",
+    status: "inviting",
+    invite_hold_hours: 48,
+    makeup_max_weeks: 2,
+    credit_followup: false,
+    payment_mode: "etransfer",
+    created_at: "2026-11-20T17:00:00+00:00",
+  });
+  // $200.50 over 6 classes is $33.42; $250 over 16 is $15.63; $100 over 3 is $33.33.
+  const samples = [
+    { slug: "bootcamps", row: row("adult-cents", "bootcamps", 1, 20050, 6, [{ day: "Sun", start: "16:00", end: "17:00" }]), whole: "$200.50", figure: "$33.42" },
+    { slug: "bootcamps", row: row("adult-twice", "bootcamps", 3, 25000, 8, [{ day: "Sun", start: "17:00", end: "18:00" }, { day: "Wed", start: "19:00", end: "20:00" }]), whole: "$250", figure: "$15.63" },
+    { slug: "youth-programs", row: row("youth-thirds", "youth-programs", 2, 10000, 3, [{ day: "Sat", start: "13:00", end: "14:00" }]), whole: "$100", figure: "$33.33" },
+  ];
+  setCohortRows(samples.map((s) => s.row));
+  const shown = (html: string) =>
+    html.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;| /g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  for (const slug of ["bootcamps", "youth-programs"]) {
+    const mine = samples.filter((s) => s.slug === slug);
+    let text = "";
+    try {
+      text = shown(renderToStaticMarkup(await ProgramDetailPage({ params: Promise.resolve({ slug }) })));
+    } catch (err) {
+      check(`/programs/${slug}: the page renders`, false, String(err));
+      continue;
+    }
+    check(`/programs/${slug}: the page renders, with each open block's whole price on its card`, mine.every((s) => text.includes(s.whole)), mine.map((s) => s.whole).join(", "));
+    check(
+      `/programs/${slug}: no per-class figure, typed or worked out, and no price a session`,
+      !/\$\d[\d.,]*\s*(each|a class|per class)\b|\bper[- ]class\b|\$\d[\d.,]*\s*(a|per|each)\s*session\b/i.test(text) && mine.every((s) => !text.includes(s.figure)),
+      text.match(/.{0,40}(\$\d[\d.,]*\s*(each|a class|per class)|per[- ]class|a session).{0,20}/i)?.[0] ?? mine.map((s) => s.figure).filter((f) => text.includes(f)).join(", ")
+    );
+  }
 }
-console.log("\nAll copy-truth checks passed.");
+
+renderedProgramPages()
+  .catch((err) => check("the program pages render", false, String(err)))
+  .then(() => {
+    if (failed > 0) {
+      console.log(`\n${failed} check(s) failed.`);
+      process.exit(1);
+    }
+    console.log("\nAll copy-truth checks passed.");
+  });

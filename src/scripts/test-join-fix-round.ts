@@ -205,7 +205,8 @@ console.log("4. The sign-up page reads its card's own dates, class days and ages
     const page = signUpPage(b);
     const cardHtml = words(renderToStaticMarkup(createElement(ProgramGroupCard, { group: card.group, block: card.block })));
     check(`${name}: the page shows the card's dates, word for word`, page.includes(`Dates ${card.block!.dates} `) && cardHtml.includes(card.block!.dates), page.slice(page.indexOf("Dates"), page.indexOf("Dates") + 60));
-    check("…the card's class days and times", page.includes(`Sessions ${card.block!.days} `) && cardHtml.includes(card.block!.days), page.slice(page.indexOf("Sessions"), page.indexOf("Sessions") + 70));
+    // Re-pinned for backlog #88: the box reads "Classes" (it read "Sessions").
+    check("…the card's class days and times", page.includes(`Classes ${card.block!.days} `) && cardHtml.includes(card.block!.days), page.slice(page.indexOf("Classes"), page.indexOf("Classes") + 70));
   }
   check("two class times read each day with its own time, never the first time for both", signUpPage(twoTimes).includes("Saturdays 3–4pm, Wednesdays 6–7pm") && !signUpPage(twoTimes).includes("Sat & Wed"));
   check("a start date typed on a Monday reads from the first class, the Sunday after", signUpPage(mondayStart).includes("Jan 17 – Feb 21") && !signUpPage(mondayStart).includes("Jan 11"));

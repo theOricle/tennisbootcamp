@@ -224,8 +224,8 @@ export function comingUp(input: ComingUpInput): ComingUpItem[] {
         detail,
       });
     }
-    // A block with no dated rows yet lists no class: the next step says
-    // "Session dates are coming.", and a date here would contradict it.
+    // A block with no dated rows yet lists no class: the next step names its
+    // dates and says each class date shows once our coaches confirm the group.
   }
 
   return items.sort((a, b) => a.at.localeCompare(b.at));

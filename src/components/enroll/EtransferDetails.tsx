@@ -96,11 +96,21 @@ function useEtransferDetails(cohortId: string): EtransferDetails | null {
  * The page after "I've sent the e-transfer", signed out: the details drawn
  * as the step drew them, or, with none there (another device, a reload, a
  * later visit), the sentence that says they are in the inbox. Never both.
+ * `otherLine` is the line for a family enrolling another player, shown only
+ * while the details say some players were already paid (backlog #88).
  */
-export function EtransferDetailsFromStep({ cohortId, inboxLine }: { cohortId: string; inboxLine: string }) {
+export function EtransferDetailsFromStep({
+  cohortId,
+  inboxLine,
+  otherLine = null,
+}: {
+  cohortId: string;
+  inboxLine: string;
+  otherLine?: string | null;
+}) {
   const details = useEtransferDetails(cohortId);
   if (!details) return <p className="mt-2 text-sm leading-relaxed text-white/65">{inboxLine}</p>;
-  return <EtransferDetailsSection details={details} className="mt-6" />;
+  return <EtransferDetailsSection details={details} otherLine={otherLine} className="mt-6" />;
 }
 
 /** The first "What happens next" step: it points at the details while the page shows them, else at the inbox. */
@@ -108,8 +118,20 @@ export function EtransferFirstStep({ cohortId, inbox, onPage }: { cohortId: stri
   return <>{useEtransferDetails(cohortId) ? onPage : inbox}</>;
 }
 
-/** The heading, the box and the note, as the page after the step shows them. */
-export function EtransferDetailsSection({ details, className = "" }: { details: EtransferDetails; className?: string }) {
+/**
+ * The heading, the box and the note, as the page after the step shows them;
+ * then, when some players were already paid, the line for a family enrolling
+ * another player (signed out only: the page passes it only then).
+ */
+export function EtransferDetailsSection({
+  details,
+  otherLine = null,
+  className = "",
+}: {
+  details: EtransferDetails;
+  otherLine?: string | null;
+  className?: string;
+}) {
   return (
     <section aria-labelledby="etransfer-details-heading" className={className}>
       <h2 id="etransfer-details-heading" className="mb-3 text-sm font-semibold text-white">
@@ -117,6 +139,7 @@ export function EtransferDetailsSection({ details, className = "" }: { details: 
       </h2>
       <EtransferDetailsBox details={details} />
       <p className="mt-3 text-xs text-white/70">{ETRANSFER_MEMO_NOTE}</p>
+      {details.somePaid && otherLine && <p className="mt-3 text-sm leading-relaxed text-white/65">{otherLine}</p>}
     </section>
   );
 }

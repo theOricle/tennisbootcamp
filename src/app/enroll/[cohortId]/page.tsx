@@ -47,9 +47,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const cohort = await getCohortById(cohortId);
   const program = cohort ? programs.find((p) => p.id === cohort.programId) : undefined;
   if (!cohort || !program) return { robots: { index: false, follow: false } };
+  // The tab names the group as its card does (backlog #88), never the
+  // coach's block label; the program's title only when no group card is.
+  const group = groupForBlock(cohort);
   return {
-    title: `Enroll — ${program.title} · ${cohort.label}`,
-    description: `Enroll in the ${cohort.label} cohort for ${program.title} at Tennis Bootcamp.`,
+    title: `Enroll — ${group?.name ?? program.title}`,
+    description: `Enroll in ${group ? `the ${group.name}` : program.title} at Tennis Bootcamp.`,
     robots: { index: false, follow: false },
   };
 }
@@ -112,7 +115,7 @@ function InviteGate({ expired, signInHref }: { expired: boolean; signInHref: str
       <div className="mt-6 flex flex-wrap justify-center gap-3">
         {expired ? (
           <a href="mailto:info@tennisbootcamp.ca" className={primaryButton}>
-            Email us →
+            Email us
           </a>
         ) : (
           // Quiz first, assessment optional (audit M1). A quiz-taker's button
@@ -147,22 +150,22 @@ function InviteGate({ expired, signInHref }: { expired: boolean; signInHref: str
 
 // Every seat is taken (audit M33). Before this the page answered a full
 // cohort with a 404, which read as a broken link to a player holding a live
-// invitation; the dashboard list no longer offers full groups either.
+// invitation; the dashboard list no longer offers full groups either. The
+// eyebrow names the group as its card does (backlog #88), never the coach's
+// block label.
 function FullGate({
-  programTitle,
-  cohortLabel,
+  eyebrow,
   signedIn,
 }: {
-  programTitle: string;
-  cohortLabel: string;
+  eyebrow: string;
   signedIn: boolean;
 }) {
   return (
-    <GateShell eyebrow={programTitle}>
+    <GateShell eyebrow={eyebrow}>
       <h1 className="mt-3 text-2xl font-semibold">This group is full</h1>
       <p className="mt-3 text-sm leading-relaxed text-white/65">
-        Every spot in {cohortLabel} is taken. Our coaches will place you in the next
-        group that fits your level and schedule — you&apos;ll hear by email.
+        Our coaches will place you in the next group that fits your level and
+        schedule — you&apos;ll hear by email.
       </p>
       {!signedIn && (
         <p className="mt-3 text-sm leading-relaxed text-white/65">
@@ -246,7 +249,7 @@ function PriceGate({ eyebrow }: { eyebrow: string }) {
       </p>
       <div className="mt-6 flex flex-wrap justify-center gap-3">
         <a href="mailto:info@tennisbootcamp.ca" className={primaryButton}>
-          Email us →
+          Email us
         </a>
         <Link href="/programs" className={secondaryButton}>
           Browse Programs
@@ -397,15 +400,14 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
 
   // No price, no enrollment: the same test both payment routes refuse by.
   if (priceRefusal(cohort)) {
-    return <PriceGate eyebrow={group?.name ?? program?.title ?? cohort.label} />;
+    return <PriceGate eyebrow={group?.name ?? program?.title ?? cohort.programId} />;
   }
 
   const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax);
   if (seatsRemaining !== null && seatsRemaining <= 0) {
     return (
       <FullGate
-        programTitle={program?.title ?? cohort.programId}
-        cohortLabel={cohort.label}
+        eyebrow={group?.name ?? program?.title ?? cohort.programId}
         signedIn={Boolean(sessionEmail)}
       />
     );
