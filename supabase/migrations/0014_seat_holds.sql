@@ -1,0 +1,194 @@
+-- 0014: a seat held while a person pays, and the player's name on a seat
+-- (backlog #87).
+--
+-- 1. public.seat_holds: one row per seat a person has started to pay for, by
+--    card checkout or by "I've sent the e-transfer". A hold counts against the
+--    group's seats while its status is 'held' and its time has not run out.
+--    It moves to 'paid' when the payment lands and to 'released' when the
+--    time runs out or the payment is a test. A hold can also carry the
+--    assessment booking whose $20 it takes off, so two open checkouts cannot
+--    both use the same $20.
+-- 2. public.claim_seat_holds(): the one place a hold is taken. It runs under
+--    a lock for the group, so two people at the last seat are answered one
+--    after the other: the first gets the hold, the second gets none.
+-- 3. cohort_invites.player_name: the player a seat is for, kept apart from
+--    payment_note, which the coach's "Mark paid" note replaces.
+--
+-- Additive and idempotent: create ... if not exists, add column if not
+-- exists, create or replace function. No existing row, column or policy is
+-- changed. Safe to run twice.
+--
+-- Until this runs the site behaves as before: no seat is held, the seat count
+-- is capacity minus paid rows, and the e-transfer step matches rows as it did.
+-- The code reads a missing table, function or column as "not set up yet".
+
+create table if not exists public.seat_holds (
+  id                 uuid primary key default gen_random_uuid(),
+  cohort_id          text not null references public.cohorts(id) on delete cascade,
+  -- The contact email the payment carries, lowercased.
+  email              text not null,
+  -- Which player the seat is for: 'p:<participant id>' or 'n:<name, lowercased>'.
+  seat_key           text not null,
+  kind               text not null check (kind in ('card', 'etransfer')),
+  status             text not null default 'held' check (status in ('held', 'paid', 'released')),
+  expires_at         timestamptz not null,
+  paid_at            timestamptz,
+  -- The assessment booking whose $20 this seat's price takes off, if any.
+  credit_booking_id  uuid,
+  -- The e-transfer invite this seat waits on, once it is known.
+  invite_id          uuid,
+  created_at         timestamptz not null default now()
+);
+
+-- One live hold per player in a group, and one live hold per $20.
+create unique index if not exists seat_holds_live_seat
+  on public.seat_holds (cohort_id, email, seat_key) where status = 'held';
+create unique index if not exists seat_holds_live_credit
+  on public.seat_holds (credit_booking_id) where status = 'held' and credit_booking_id is not null;
+create index if not exists seat_holds_cohort_status on public.seat_holds (cohort_id, status);
+create index if not exists seat_holds_invite on public.seat_holds (invite_id) where invite_id is not null;
+
+-- Server only: row level security on, and no policy. The service-role client
+-- (the payment routes, the webhook, the coach's pages) is the only reader and
+-- writer; a browser session reads and writes nothing here.
+alter table public.seat_holds enable row level security;
+revoke all on table public.seat_holds from anon, authenticated;
+
+alter table public.cohort_invites add column if not exists player_name text;
+
+-- Take a hold for each seat of one payment, or none at all.
+--
+--   p_paid      the group's paid seats, as the caller counted them
+--   p_capacity  the group's most players
+--   p_seat_keys one entry per player; p_credit_ids the $20 each one takes off
+--               (null for none), in the same order
+--
+-- Answers {"held": false} when the seats do not fit, and otherwise
+-- {"held": true, "seats": [{"key", "id", "credit"}]}. "credit" is null when
+-- the $20 asked for is already reserved by another open payment.
+--
+-- Counted against the group: every other live hold, and every hold paid in
+-- the last minute (so a count the caller read a moment before that payment
+-- landed cannot free its seat early). A person's own live hold for the same
+-- player is renewed, never counted twice.
+create or replace function public.claim_seat_holds(
+  p_cohort_id   text,
+  p_email       text,
+  p_kind        text,
+  p_seat_keys   text[],
+  p_credit_ids  uuid[],
+  p_capacity    integer,
+  p_paid        integer,
+  p_expires_at  timestamptz
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_now     timestamptz := clock_timestamp();
+  v_want    integer := coalesce(cardinality(p_seat_keys), 0);
+  v_others  integer;
+  v_credit  uuid;
+  v_id      uuid;
+  v_seats   jsonb := '[]'::jsonb;
+  i         integer;
+begin
+  if v_want = 0 then
+    return jsonb_build_object('held', false);
+  end if;
+
+  -- One claim at a time for a group.
+  perform pg_advisory_xact_lock(hashtextextended('seat_holds:' || p_cohort_id, 0));
+
+  -- Time ran out: those seats, and any $20 they reserved, are free again.
+  update public.seat_holds h
+     set status = 'released'
+   where h.status = 'held'
+     and h.expires_at <= v_now
+     and (h.cohort_id = p_cohort_id
+          or (p_credit_ids is not null and h.credit_booking_id = any (p_credit_ids)));
+
+  select count(*) into v_others
+    from public.seat_holds h
+   where h.cohort_id = p_cohort_id
+     and (
+       (h.status = 'held' and not (h.email = p_email and h.seat_key = any (p_seat_keys)))
+       or (h.status = 'paid' and h.paid_at > v_now - interval '60 seconds')
+     );
+
+  if greatest(p_paid, 0) + v_others + v_want > p_capacity then
+    return jsonb_build_object('held', false);
+  end if;
+
+  for i in 1 .. v_want loop
+    v_credit := case when p_credit_ids is null then null else p_credit_ids[i] end;
+    if v_credit is not null and exists (
+      select 1 from public.seat_holds h
+       where h.status = 'held'
+         and h.credit_booking_id = v_credit
+         and not (h.cohort_id = p_cohort_id and h.email = p_email and h.seat_key = p_seat_keys[i])
+    ) then
+      v_credit := null;
+    end if;
+
+    begin
+      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id)
+      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, v_credit)
+      on conflict (cohort_id, email, seat_key) where status = 'held'
+      do update set kind = excluded.kind,
+                    expires_at = excluded.expires_at,
+                    credit_booking_id = excluded.credit_booking_id
+      returning h.id into v_id;
+    exception when unique_violation then
+      -- The $20 was reserved by a payment in another group at this moment:
+      -- the seat is still held, without it.
+      v_credit := null;
+      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id)
+      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, null)
+      on conflict (cohort_id, email, seat_key) where status = 'held'
+      do update set kind = excluded.kind,
+                    expires_at = excluded.expires_at,
+                    credit_booking_id = null
+      returning h.id into v_id;
+    end;
+
+    v_seats := v_seats || jsonb_build_object('key', p_seat_keys[i], 'id', v_id, 'credit', v_credit);
+  end loop;
+
+  return jsonb_build_object('held', true, 'seats', v_seats);
+end;
+$$;
+
+-- Called by the server only.
+revoke execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz)
+  from public, anon, authenticated;
+grant execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz)
+  to service_role;
+
+-- verify:
+-- One row. Expected: table_exists true, rls_on true, policies 0,
+-- live_seat_index true, live_credit_index true, player_name_column true,
+-- claim_function true, claim_security_definer true, anon_can_claim false,
+-- authenticated_can_claim false, service_role_can_claim true.
+-- holds_now is the number of rows in the new table: 0 right after the first
+-- run.
+select
+  to_regclass('public.seat_holds') is not null                                   as table_exists,
+  coalesce((select c.relrowsecurity from pg_class c
+             where c.oid = to_regclass('public.seat_holds')), false)             as rls_on,
+  (select count(*) from pg_policies
+    where schemaname = 'public' and tablename = 'seat_holds')                    as policies,
+  to_regclass('public.seat_holds_live_seat') is not null                         as live_seat_index,
+  to_regclass('public.seat_holds_live_credit') is not null                       as live_credit_index,
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'cohort_invites'
+             and column_name = 'player_name')                                    as player_name_column,
+  f.oid is not null                                                              as claim_function,
+  coalesce(f.prosecdef, false)                                                   as claim_security_definer,
+  coalesce(has_function_privilege('anon', f.oid, 'execute'), false)              as anon_can_claim,
+  coalesce(has_function_privilege('authenticated', f.oid, 'execute'), false)     as authenticated_can_claim,
+  coalesce(has_function_privilege('service_role', f.oid, 'execute'), false)      as service_role_can_claim,
+  (select count(*) from public.seat_holds)                                       as holds_now
+from (select 1) one
+left join pg_proc f
+  on f.proname = 'claim_seat_holds'
+ and f.pronamespace = 'public'::regnamespace;

@@ -1,0 +1,363 @@
+// A seat held while a person pays (backlog #87).
+//
+// Before, the seat count was capacity minus paid rows and nothing else, so two
+// people at the last seat both passed the check and both could pay. Now the
+// moment a person starts paying (card checkout, or "I've sent the
+// e-transfer") a hold is taken for each of their players, and a hold counts
+// against the group's seats until it is paid, its time runs out or the
+// payment turns out to be a test. The group cards, the sign-up page and the
+// payment routes all count with `seatsLeft` below.
+//
+// A hold is taken in one place, the database function claim_seat_holds
+// (supabase/migrations/0014_seat_holds.sql), under a lock for the group.
+// `planSeatClaim` is that function's rule in TypeScript: `npm test`
+// (src/scripts/test-seats-and-counting.ts) drives it with rows in memory,
+// and the page counts (`heldSeats`) read the same two tests of a row.
+//
+// Until the migration runs there is no table: every read answers "not set up"
+// and the site counts and matches exactly as before.
+//
+// Pure and client-safe: no Supabase, Next or React import.
+
+import { normalizeParticipantName } from "@/lib/participantInput";
+
+/** How long a card checkout holds its seats, as the sign-up page says it. */
+export const CARD_HOLD_MINUTES = 30;
+
+/**
+ * Stripe is asked to close the checkout a minute after the stated time, and
+ * the hold itself lasts a few minutes past that, so a payment can never land
+ * on a seat whose hold has already run out.
+ */
+export const CARD_SESSION_MINUTES = CARD_HOLD_MINUTES + 1;
+export const CARD_HOLD_ROW_MINUTES = CARD_HOLD_MINUTES + 5;
+
+/**
+ * A hold that was just paid still counts for this long. The paid row and the
+ * hold are two records: a count that read the paid rows a moment before the
+ * payment landed would otherwise see neither.
+ */
+export const PAID_ECHO_SECONDS = 60;
+
+export type SeatHoldKind = "card" | "etransfer";
+export type SeatHoldStatus = "held" | "paid" | "released";
+
+/** A row of public.seat_holds. */
+export type SeatHold = {
+  id: string;
+  cohort_id: string;
+  email: string;
+  seat_key: string;
+  kind: SeatHoldKind;
+  status: SeatHoldStatus;
+  expires_at: string;
+  paid_at?: string | null;
+  credit_booking_id?: string | null;
+  invite_id?: string | null;
+};
+
+/**
+ * Which player a seat is for: the account's own player by id, else the typed
+ * name (spaces and case aside). The same player paying again, by card after
+ * an e-transfer or from a second tab, renews one hold instead of taking two.
+ */
+export function seatKey(player: { participantId?: string | null; name?: string | null }): string {
+  const id = (player.participantId ?? "").trim();
+  if (id) return `p:${id}`;
+  return `n:${normalizeParticipantName(player.name)}`;
+}
+
+/**
+ * One key per player on a payment, in order. Two typed players with the same
+ * name (or none) are still two seats, so a repeat gets its place in the list.
+ */
+export function seatKeys(players: readonly { participantId?: string | null; name?: string | null }[]): string[] {
+  const seen = new Map<string, number>();
+  return players.map((p) => {
+    const key = seatKey(p);
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return n === 1 ? key : `${key}#${n}`;
+  });
+}
+
+/** Held, and its time has not run out. */
+export function holdIsLive(hold: Pick<SeatHold, "status" | "expires_at">, now: Date): boolean {
+  return hold.status === "held" && new Date(hold.expires_at).getTime() > now.getTime();
+}
+
+/** Counts against the group's seats: live, or paid within the last minute. */
+export function holdCounts(hold: Pick<SeatHold, "status" | "expires_at" | "paid_at">, now: Date): boolean {
+  if (holdIsLive(hold, now)) return true;
+  if (hold.status !== "paid" || !hold.paid_at) return false;
+  return new Date(hold.paid_at).getTime() > now.getTime() - PAID_ECHO_SECONDS * 1000;
+}
+
+/**
+ * The seats of one group that holds take, as a page counts them. `exceptIds`
+ * are the visitor's own holds (the cookie the payment routes set), so the
+ * person who holds the last seat is not told the group is full.
+ */
+export function heldSeats(
+  holds: readonly SeatHold[],
+  cohortId: string,
+  now: Date,
+  exceptIds: readonly string[] = []
+): number {
+  return holds.filter((h) => h.cohort_id === cohortId && !exceptIds.includes(h.id) && holdCounts(h, now)).length;
+}
+
+/** Seats left: capacity, minus paid seats, minus held seats. Never below zero. */
+export function seatsLeft(input: { capacityMax: number; paidSeats: number; heldSeats?: number | null }): number {
+  return Math.max(0, input.capacityMax - Math.max(0, input.paidSeats) - Math.max(0, input.heldSeats ?? 0));
+}
+
+export type SeatClaim = {
+  cohortId: string;
+  /** The contact email the payment carries. */
+  email: string;
+  kind: SeatHoldKind;
+  /** One per player (seatKeys). */
+  seatKeys: readonly string[];
+  /** The assessment booking each player's $20 comes from, in the same order; null for none. */
+  creditBookingIds?: readonly (string | null | undefined)[];
+  capacityMax: number;
+  /** The group's paid seats, as the caller counted them. */
+  paidSeats: number;
+  expiresAt: Date;
+};
+
+export type ClaimedSeat = { key: string; id: string; creditBookingId: string | null };
+
+export type SeatClaimPlan =
+  | { held: false; holds: SeatHold[] }
+  | { held: true; holds: SeatHold[]; seats: ClaimedSeat[] };
+
+/**
+ * claim_seat_holds, step for step: free what ran out, count everyone else's
+ * seats, and take a hold for each player only when all of them fit. A
+ * player's own live hold is renewed. A $20 another open payment has reserved
+ * is not given again: the seat is held without it. Answers the rows as they
+ * stand after the claim.
+ */
+export function planSeatClaim(
+  holds: readonly SeatHold[],
+  claim: SeatClaim,
+  now: Date,
+  newId: () => string
+): SeatClaimPlan {
+  const email = claim.email.trim().toLowerCase();
+  const credits = claim.creditBookingIds ?? [];
+  const wanted = credits.filter((c): c is string => Boolean(c));
+  const mine = (h: SeatHold, key: string) => h.cohort_id === claim.cohortId && h.email === email && h.seat_key === key;
+
+  // Time ran out: those seats, and any $20 they reserved, are free again.
+  const rows: SeatHold[] = holds.map((h) =>
+    h.status === "held" &&
+    new Date(h.expires_at).getTime() <= now.getTime() &&
+    (h.cohort_id === claim.cohortId || (h.credit_booking_id != null && wanted.includes(h.credit_booking_id)))
+      ? { ...h, status: "released" as const }
+      : h
+  );
+  if (claim.seatKeys.length === 0) return { held: false, holds: rows };
+
+  const others = rows.filter(
+    (h) => h.cohort_id === claim.cohortId && holdCounts(h, now) && !(h.status === "held" && claim.seatKeys.some((k) => mine(h, k)))
+  ).length;
+  if (Math.max(0, claim.paidSeats) + others + claim.seatKeys.length > claim.capacityMax) {
+    return { held: false, holds: rows };
+  }
+
+  const seats: ClaimedSeat[] = [];
+  claim.seatKeys.forEach((key, i) => {
+    let credit = credits[i] ?? null;
+    if (credit && rows.some((h) => h.status === "held" && h.credit_booking_id === credit && !mine(h, key))) {
+      credit = null;
+    }
+    const at = rows.findIndex((h) => h.status === "held" && mine(h, key));
+    if (at !== -1) {
+      rows[at] = { ...rows[at], kind: claim.kind, expires_at: claim.expiresAt.toISOString(), credit_booking_id: credit };
+      seats.push({ key, id: rows[at].id, creditBookingId: credit });
+      return;
+    }
+    const id = newId();
+    rows.push({
+      id,
+      cohort_id: claim.cohortId,
+      email,
+      seat_key: key,
+      kind: claim.kind,
+      status: "held",
+      expires_at: claim.expiresAt.toISOString(),
+      paid_at: null,
+      credit_booking_id: credit,
+      invite_id: null,
+    });
+    seats.push({ key, id, creditBookingId: credit });
+  });
+  return { held: true, holds: rows, seats };
+}
+
+/** The $20s that open payments have reserved, other than through the holds named. */
+export function reservedCredits(holds: readonly SeatHold[], now: Date, exceptIds: readonly string[] = []): string[] {
+  return [
+    ...new Set(
+      holds
+        .filter((h) => holdIsLive(h, now) && h.credit_booking_id && !exceptIds.includes(h.id))
+        .map((h) => h.credit_booking_id as string)
+    ),
+  ];
+}
+
+// ─── What the payment routes do with a claim ─────────────────────────────────
+
+/** The store a claim goes through: the database (seatHoldsDb.ts), or rows in memory in `npm test`. */
+export type SeatHoldStore = {
+  /** null: holds are not set up (the migration has not run) or could not be reached. */
+  claim(claim: SeatClaim): Promise<{ held: false } | { held: true; seats: ClaimedSeat[] } | null>;
+};
+
+export type SeatHoldOutcome =
+  /** Not set up: the route goes on as it did before holds, on the paid count alone. */
+  | { status: "off" }
+  /** Someone else holds the seats this payment needs: refused before any money moves. */
+  | { status: "taken" }
+  | { status: "held"; seats: ClaimedSeat[] };
+
+/**
+ * Take the holds for one payment, before any row, coupon or Stripe session
+ * exists. A store that throws counts as not set up: the payment goes on
+ * exactly as before holds existed, never an error to the person paying.
+ */
+export async function holdSeatsForPayment(store: SeatHoldStore, claim: SeatClaim): Promise<SeatHoldOutcome> {
+  let answer: Awaited<ReturnType<SeatHoldStore["claim"]>>;
+  try {
+    answer = await store.claim(claim);
+  } catch {
+    return { status: "off" };
+  }
+  if (answer === null) return { status: "off" };
+  return answer.held ? { status: "held", seats: answer.seats } : { status: "taken" };
+}
+
+/** A database answer that means "this table, column or function is not there yet". */
+export function notSetUp(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = error.code ?? "";
+  // 42P01 undefined table, 42883 undefined function, 42703 undefined column;
+  // PGRST202 / PGRST204 / PGRST205: the API does not know the function, column or table.
+  if (["42P01", "42883", "42703", "PGRST202", "PGRST204", "PGRST205"].includes(code)) return true;
+  return /seat_holds|claim_seat_holds|player_name/i.test(error.message ?? "") && /not (exist|find)|schema cache/i.test(error.message ?? "");
+}
+
+// ─── What the person paying is told ──────────────────────────────────────────
+
+/** "48 hours", "1 hour". */
+export function holdHoursLabel(hours: number): string {
+  const h = Math.max(1, Math.round(hours));
+  return h === 1 ? "1 hour" : `${h} hours`;
+}
+
+/** The slice of a block the hold wording reads: how it is paid, and how long an e-transfer is waited for. */
+export type HoldTerms = { paymentMode?: "card" | "etransfer" | null; inviteHoldHours?: number | null };
+
+const isEtransfer = (block: HoldTerms) => (block.paymentMode ?? "card") === "etransfer";
+const transferHours = (block: HoldTerms) => holdHoursLabel(block.inviteHoldHours ?? 48);
+
+/**
+ * Sent back with a 409 when other people's held spots leave too few for this
+ * payment: said before anything is created or any money moves, with when
+ * the spot can come back.
+ */
+export function seatHeldError(block: HoldTerms): string {
+  return isEtransfer(block)
+    ? `There aren't enough open spots in this group right now. One is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within ${transferHours(block)}.`
+    : `There aren't enough open spots in this group right now. Someone else is paying for one. If they don't finish, the spot opens again within ${CARD_HOLD_MINUTES} minutes, so try again then.`;
+}
+
+/** The sign-up page's heading when every open spot is held and none is paid for yet. */
+export const SEAT_HELD_HEADING = "No open spots right now";
+
+/** Under that heading: why, and when a spot can come back. */
+export function seatHeldGateLine(block: HoldTerms): string {
+  return isEtransfer(block)
+    ? `The last spot in this group is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within ${transferHours(block)}.`
+    : `Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within ${CARD_HOLD_MINUTES} minutes, so check back then.`;
+}
+
+/** Under "Continue to Payment" on a card group: how long the spot is held. */
+export const CARD_HOLD_LINE = `Your spot is held for ${CARD_HOLD_MINUTES} minutes once you continue to payment.`;
+
+/** On the e-transfer step: how long the spot is held once "I've sent the e-transfer" is tapped. */
+export function etransferHoldLine(hours: number): string {
+  return `Your spot is held for ${holdHoursLabel(hours)} from when you tap "I've sent the e-transfer".`;
+}
+
+/** The same step for an invited player, whose invitation already names the time. */
+export function etransferHoldUntilLine(deadline: string): string {
+  return `Your spot is held until ${deadline}.`;
+}
+
+/**
+ * The sign-up page's line on how long a spot is held, or null while holds
+ * are not set up (the page then reads as it did). A card group says it under
+ * "Continue to Payment"; an e-transfer group says it on the e-transfer step,
+ * by the invitation's own deadline when the visitor holds one.
+ */
+export function signupHoldLine(input: {
+  holdsOn: boolean;
+  block: HoldTerms;
+  /** An invited player's hold deadline, already in words ("Fri, Nov 27, 6pm"). */
+  invitedUntil?: string | null;
+}): string | null {
+  if (!input.holdsOn) return null;
+  if (!isEtransfer(input.block)) return CARD_HOLD_LINE;
+  return input.invitedUntil
+    ? etransferHoldUntilLine(input.invitedUntil)
+    : etransferHoldLine(input.block.inviteHoldHours ?? 48);
+}
+
+// ─── The visitor's own holds (a cookie the payment routes set) ───────────────
+
+export const SEAT_HOLD_COOKIE = "tb_seats";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The hold ids a cookie value names; anything that is not an id is dropped. */
+export function holdIdsFromCookie(value: string | null | undefined): string[] {
+  return (value ?? "")
+    .split(".")
+    .map((v) => v.trim())
+    .filter((v) => UUID.test(v))
+    .slice(0, 24);
+}
+
+/**
+ * The cookie that tells this group's sign-up page which holds are the
+ * visitor's own, so a person who comes back from a cancelled checkout is not
+ * told their own held spot is taken. It names hold ids only, is scoped to the
+ * one sign-up page and lasts as long as the hold does.
+ */
+export function seatHoldCookie(
+  cohortId: string,
+  holdIds: readonly string[],
+  opts: { secure: boolean; maxAgeSeconds: number }
+): {
+  name: string;
+  value: string;
+  httpOnly: true;
+  sameSite: "lax";
+  secure: boolean;
+  path: string;
+  maxAge: number;
+} {
+  return {
+    name: SEAT_HOLD_COOKIE,
+    value: holdIds.filter((id) => UUID.test(id)).join("."),
+    httpOnly: true,
+    sameSite: "lax",
+    secure: opts.secure,
+    path: `/enroll/${cohortId}`,
+    maxAge: Math.max(0, Math.floor(opts.maxAgeSeconds)),
+  };
+}

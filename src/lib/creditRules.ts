@@ -125,6 +125,42 @@ export function decideCredits(input: {
   return out;
 }
 
+/** The slice of an invitation the order below reads. */
+export type OpenInvite = {
+  id: string;
+  participant_id?: string | null;
+  status: string;
+  invited_at: string;
+  expires_at: string;
+};
+
+/**
+ * The account's open invitations that come before this one (backlog #87):
+ * still invited, their hold not run out, invited earlier (the id breaks a
+ * tie). An account's $20 that names no player comes off once, so it is
+ * quoted to the first of them: decideCredits is asked for these seats and
+ * then the invitation's own, and the invitation takes what is left for the
+ * last seat. Before, each separately invited sibling was quoted the same $20
+ * until one was marked paid.
+ */
+export function invitesAhead<T extends OpenInvite>(
+  invite: Pick<OpenInvite, "id" | "invited_at">,
+  accountInvites: readonly T[],
+  now: Date
+): T[] {
+  const before = (a: Pick<OpenInvite, "id" | "invited_at">, b: Pick<OpenInvite, "id" | "invited_at">) =>
+    a.invited_at === b.invited_at ? a.id.localeCompare(b.id) : a.invited_at.localeCompare(b.invited_at);
+  return accountInvites
+    .filter(
+      (other) =>
+        other.id !== invite.id &&
+        other.status === "invited" &&
+        new Date(other.expires_at).getTime() > now.getTime() &&
+        before(other, invite) < 0
+    )
+    .sort(before);
+}
+
 /** One unused $20 on an account, and whose it is (audit M25). */
 export type AccountCredit = {
   bookingId: string;

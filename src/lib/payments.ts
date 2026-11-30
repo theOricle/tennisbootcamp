@@ -128,6 +128,18 @@ export type EnrollmentCheckoutParams = {
    * dashboard now reads as "Payment pending" (audit M25).
    */
   supabaseEnrollmentIds?: string[];
+  /**
+   * The seat holds taken for this payment (backlog #87): the webhook marks
+   * them paid, or releases them on a test payment. Ids only.
+   */
+  seatHoldIds?: string[];
+  /**
+   * When Stripe closes the checkout, in seconds since 1970: set only when
+   * seats are held, a minute past the time the sign-up page states, so
+   * nobody can pay after their hold has run out. Left out, Stripe's own
+   * default stands, as before.
+   */
+  expiresAt?: number;
 };
 
 /**
@@ -195,7 +207,9 @@ export function enrollmentSessionParams(
       assessmentBookingIds: (params.assessmentBookingIds ?? []).join(","),
       participantIds: (params.participantIds ?? []).join(","),
       supabaseEnrollmentIds: (params.supabaseEnrollmentIds ?? []).join(","),
+      seatHoldIds: (params.seatHoldIds ?? []).join(","),
     },
+    ...(params.expiresAt ? { expires_at: params.expiresAt } : {}),
     success_url: params.successUrl,
     cancel_url: params.cancelUrl,
   };

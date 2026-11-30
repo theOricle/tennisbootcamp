@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/adminAuth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { mapRowToCohort, type CohortRow } from "@/lib/cohortsDb";
-import { createCohort, type CohortInput } from "@/lib/cohortActions";
+import { createCohort, paidSeatsByCohort, type CohortInput } from "@/lib/cohortActions";
 import { youthLevelsRefusal } from "@/lib/youthLevels";
 
 // Admin cohort list + create. Reads the database directly (no static fallback):
@@ -35,18 +35,9 @@ export async function GET() {
 
     const rows = (data as CohortRow[]) ?? [];
     const ids = rows.map((r) => r.id);
-    const paidByCohort = new Map<string, number>();
-    if (ids.length > 0) {
-      const { data: paid } = await supabase
-        .from("cohort_invites")
-        .select("cohort_id")
-        .in("cohort_id", ids)
-        .eq("status", "paid");
-      for (const r of paid ?? []) {
-        const id = (r as { cohort_id: string }).cohort_id;
-        paidByCohort.set(id, (paidByCohort.get(id) ?? 0) + 1);
-      }
-    }
+    // Every paid seat, invited or not (backlog #87): the count the
+    // minimum-to-run is weighed against.
+    const paidByCohort = await paidSeatsByCohort(ids);
 
     const cohorts = rows.map((r) => ({
       ...mapRowToCohort(r),

@@ -22,7 +22,10 @@ import {
 } from "@/lib/players";
 import { programs } from "@/content/programs";
 import { cohortWhereLine } from "@/lib/locationCatalog";
-import { creditsForSeats, markCreditApplied } from "@/lib/assessmentCredit";
+import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
+import { invitesAhead } from "@/lib/creditRules";
+import { paidSeatCount, paidSeatCounts, paidSeatList, type PaidEnrollment, type PaidInvite } from "@/lib/paidSeats";
+import { markInviteHoldPaid, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailConfigured,
@@ -46,7 +49,7 @@ import {
 } from "@/lib/paymentTransitions";
 import { setEnrollmentStatusByEmail, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { DECLINED_INVITE_ERROR, type CheckoutInviteRow } from "@/lib/checkoutInvite";
-import { etransferRowPlan } from "@/lib/enrollGate";
+import { etransferRowPlan, pickEtransferSeat, seatNamesStored } from "@/lib/enrollGate";
 import { ilikePattern, rowsWithEmail } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { INVALID_EMAIL_ERROR, isValidEmail } from "@/lib/botCheck";
@@ -84,6 +87,11 @@ export type InviteRow = {
   payment_method?: PaymentMethod | null;
   payment_note?: string | null;
   paid_at?: string | null;
+  /**
+   * The player the seat is for (migration 0014), kept apart from the note the
+   * coach's "Mark paid" replaces. Absent on rows read before 0014 runs.
+   */
+  player_name?: string | null;
 };
 
 export type SessionRow = {
@@ -320,11 +328,14 @@ export async function createInvites(
     };
     if (participantId) inviteRow.participant_id = participantId;
 
-    let { error } = await supabase.from("cohort_invites").insert(inviteRow);
+    // The row comes back so the $20 below is read by the invitation's own
+    // place among the account's open invitations (backlog #87).
+    const insert = () => supabase.from("cohort_invites").insert(inviteRow).select("*").maybeSingle();
+    let { data: created, error } = await insert();
     if (error && /participant_id/i.test(error.message)) {
       // Migration 0007 hasn't been pasted yet — invite on the email alone.
       delete inviteRow.participant_id;
-      ({ error } = await supabase.from("cohort_invites").insert(inviteRow));
+      ({ data: created, error } = await insert());
     }
     if (error) {
       errors.push(`${email}: ${error.message}`);
@@ -333,8 +344,11 @@ export async function createInvites(
 
     sent++;
 
-    // The invited player's credit, by the rule the amount due reads (#84).
-    const [credit] = await creditsForSeats({ accountId: userId, seats: [participantId] });
+    // The invited player's credit, by the rule the amount due reads (#84):
+    // an account's $20 is quoted to one invitation, never to each sibling's.
+    const credit = await inviteCredit(
+      (created as InviteRef | null) ?? { email, user_id: userId, participant_id: participantId }
+    );
     const enrollUrl = `${siteUrl()}/enroll/${cohortId}?invite=${token}`;
     try {
       await sendCohortInviteEmail({
@@ -508,50 +522,70 @@ export async function getInviteByToken(
 export type CohortMember = { email: string; participantName: string | null };
 
 /**
- * Members: paid invites plus paid enrollments. One entry per player, so a
- * parent with two children in the same cohort gets one email per child.
- * De-duplicated on (email, player) — the same person from both sources is one
- * member. A test payment (test_paid) is no member (backlog #84): it never
- * hears "confirmed", a cancellation or a make-up meant for the group.
+ * The records every paid seat leaves, for one or more cohorts: its paid
+ * invites (each with its player's name, when one is on file) and its paid
+ * enrollment rows. An enrollment read that fails counts none, which is the
+ * count as it was before walk-ins counted; it never throws.
  */
-export async function cohortMembers(cohortId: string): Promise<CohortMember[]> {
+async function paidSeatRecords(cohortIds: readonly string[]): Promise<{
+  invites: (PaidInvite & { cohort_id: string })[];
+  enrollments: (PaidEnrollment & { cohort_id: string | null })[];
+}> {
+  const ids = [...new Set(cohortIds.filter(Boolean))];
+  if (ids.length === 0) return { invites: [], enrollments: [] };
   const supabase = createServiceClient();
-  const [{ data: invites }, { data: enrollments }] = await Promise.all([
-    supabase
-      .from("cohort_invites")
-      .select("email, participant_id")
-      .eq("cohort_id", cohortId)
-      .eq("status", "paid"),
+  const [{ data: invites }, { data: enrollments, error }] = await Promise.all([
+    supabase.from("cohort_invites").select("*").in("cohort_id", ids).eq("status", "paid"),
     supabase
       .from("enrollments")
-      .select("contact_email, participant_name")
-      .eq("cohort_id", cohortId)
+      .select("cohort_id, contact_email, participant_name, status")
+      .in("cohort_id", ids)
       .eq("status", "paid"),
   ]);
+  if (error) console.error("Paid enrollments read failed (non-blocking):", error.message);
 
-  const participants = await listPlayers().catch(() => [] as PlayerRecord[]);
+  const rows = (invites as InviteRow[] | null) ?? [];
+  const participants = rows.some((r) => r.participant_id)
+    ? await listPlayers().catch(() => [] as PlayerRecord[])
+    : [];
   const byId = new Map(participants.map((p) => [p.id, p]));
-
-  const seen = new Set<string>();
-  const out: CohortMember[] = [];
-  const add = (email: string | null | undefined, name: string | null) => {
-    const e = email?.trim().toLowerCase();
-    if (!e) return;
-    const key = `${e}|${(name ?? "").trim().toLowerCase()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ email: e, participantName: name?.trim() || null });
+  return {
+    invites: rows.map((r) => ({
+      cohort_id: r.cohort_id,
+      email: r.email,
+      status: r.status,
+      playerName: byId.get(r.participant_id ?? "")?.full_name ?? r.player_name ?? null,
+    })),
+    enrollments: (enrollments as (PaidEnrollment & { cohort_id: string | null })[] | null) ?? [],
   };
+}
 
-  for (const r of invites ?? []) {
-    const row = r as { email: string; participant_id?: string | null };
-    add(row.email, byId.get(row.participant_id ?? "")?.full_name ?? null);
-  }
-  for (const r of enrollments ?? []) {
-    const row = r as { contact_email: string | null; participant_name: string | null };
-    add(row.contact_email, row.participant_name);
-  }
-  return out;
+/**
+ * Members: every paid seat, invited or not (backlog #87; paidSeatList,
+ * src/lib/paidSeats.ts). One entry per player, so a parent with two children
+ * in the same cohort gets one email per child, and a seat that left both an
+ * invite and an enrollment row is one member. A test payment (test_paid) is
+ * no member (backlog #84): it never hears "confirmed", a cancellation or a
+ * make-up meant for the group.
+ */
+export async function cohortMembers(cohortId: string): Promise<CohortMember[]> {
+  const { invites, enrollments } = await paidSeatRecords([cohortId]);
+  return paidSeatList(invites, enrollments);
+}
+
+/**
+ * How many paid seats a cohort has: what the minimum-to-run is weighed
+ * against, and the coach's "x/y paid to run" (backlog #87).
+ */
+export async function paidSeatsIn(cohortId: string): Promise<number> {
+  const { invites, enrollments } = await paidSeatRecords([cohortId]);
+  return paidSeatCount(invites, enrollments);
+}
+
+/** The same count for several cohorts at once, for the coach's list. */
+export async function paidSeatsByCohort(cohortIds: readonly string[]): Promise<Map<string, number>> {
+  const { invites, enrollments } = await paidSeatRecords(cohortIds);
+  return paidSeatCounts(invites, enrollments);
 }
 
 /** One card payment on the cohort page (backlog #84). */
@@ -662,7 +696,8 @@ type InviteRef = Pick<
   | "payment_note"
   | "participant_id"
   | "user_id"
->;
+> &
+  Partial<Pick<InviteRow, "invited_at" | "player_name">>;
 
 async function findInviteById(cohortId: string, inviteId: string): Promise<InviteRef | null> {
   const supabase = createServiceClient();
@@ -763,6 +798,8 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   const strict = params.strict ?? false;
   const supabase = createServiceClient();
 
+  // Whether this call moved the invite to paid (a seat was marked paid now).
+  let seatMarkedPaid = false;
   let target: InviteRef | null = null;
   if (inviteId) {
     target = await findInviteById(cohortId, inviteId);
@@ -857,6 +894,9 @@ export async function markInvitePaidAndMaybeConfirm(params: {
           return { ok: false, error: "That invite changed state — refresh and try again." };
         }
       } else {
+        seatMarkedPaid = true;
+        // The hold this seat waited on is a paid seat now (backlog #87).
+        await markInviteHoldPaid(target.id);
         const { error } = await supabase
           .from("cohort_invites")
           .update(details)
@@ -900,6 +940,9 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   }
 
   if (params.confirm !== false) await maybeConfirmCohort(cohortId);
+  // A seat marked paid shows on the cohort pages at once, whether or not it
+  // confirmed the block (maybeConfirmCohort refreshes them only when it does).
+  if (seatMarkedPaid) revalidateCohortPages();
   return { ok: true, matched: Boolean(target), alreadyPaid, duplicateInviteId };
 }
 
@@ -949,11 +992,56 @@ export async function flagDuplicatePayment(
 // payment. Card checkout stays available on every cohort.
 
 /** The invite's price after the assessment credit (for admin display). */
-export async function inviteAmountDueCents(
-  invite: Pick<InviteRow, "email" | "participant_id" | "user_id">,
-  cohort: Cohort
-): Promise<number> {
+export async function inviteAmountDueCents(invite: CreditInvite, cohort: Cohort): Promise<number> {
   return (await inviteAmountDue(invite, cohort)).amountDueCents;
+}
+
+/** The slice of an invite the credit rule reads; `id` and `invited_at` place it among its account's invitations. */
+type CreditInvite = Pick<InviteRow, "email" | "participant_id" | "user_id"> &
+  Partial<Pick<InviteRow, "id" | "invited_at">>;
+
+/**
+ * The $20 one invitation's price takes off, or null (backlog #87).
+ *
+ * A player's own credit is theirs. One linked to the account but to no
+ * player comes off once, so it is quoted to one invitation: the account's
+ * earliest open one. Before, each separately invited sibling was quoted the
+ * same $20 until one of them was marked paid. A $20 that an open payment has
+ * reserved (a live seat hold names it) is nobody else's to be quoted either.
+ * `claimed` are bookings earlier players on the same request already used.
+ */
+async function inviteCredit(
+  invite: CreditInvite,
+  opts: { claimed?: Iterable<string>; participantId?: string | null } = {}
+): Promise<SeatCredit | null> {
+  const accountId = invite.user_id ?? null;
+  const own = opts.participantId ?? invite.participant_id ?? null;
+  let ahead: { id: string; participant_id?: string | null }[] = [];
+  if (accountId && invite.id && invite.invited_at) {
+    try {
+      const { data } = await createServiceClient()
+        .from("cohort_invites")
+        .select("id, participant_id, status, invited_at, expires_at")
+        .eq("user_id", accountId)
+        .eq("status", "invited");
+      ahead = invitesAhead(
+        { id: invite.id, invited_at: invite.invited_at },
+        (data ?? []) as Parameters<typeof invitesAhead>[1],
+        new Date()
+      );
+    } catch (err) {
+      console.error("Sibling invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    }
+  }
+  const reserved = await readReservedCredits({
+    exceptInviteIds: [...ahead.map((i) => i.id), ...(invite.id ? [invite.id] : [])],
+  });
+  const credits = await creditsForSeats({
+    accountId,
+    seats: [...ahead.map((i) => i.participant_id ?? null), own],
+    claimed: [...(opts.claimed ?? []), ...reserved],
+  });
+  return credits[credits.length - 1] ?? null;
 }
 
 /**
@@ -966,13 +1054,10 @@ export async function inviteAmountDueCents(
  * settleEtransferEnrollment spends the same booking.
  */
 export async function inviteAmountDue(
-  invite: Pick<InviteRow, "email" | "participant_id" | "user_id">,
+  invite: CreditInvite,
   cohort: Cohort
 ): Promise<{ amountDueCents: number; creditBookingId: string | null }> {
-  const [credit] = await creditsForSeats({
-    accountId: invite.user_id ?? null,
-    seats: [invite.participant_id ?? null],
-  });
+  const credit = await inviteCredit(invite);
   return {
     amountDueCents: amountDueCents(cohort.priceCents, credit?.creditCents ?? 0),
     creditBookingId: credit?.bookingId ?? null,
@@ -1024,7 +1109,7 @@ export async function adminMarkInvitePaid(
     ? await inviteAmountDueCents(invite, cohortBefore).catch(() => null)
     : null;
 
-  await settleEtransferEnrollment(cohortId, invite.email, invite.participant_id, invite.user_id).catch((err) =>
+  await settleEtransferEnrollment(cohortId, invite).catch((err) =>
     console.error("E-transfer settlement bookkeeping failed (non-blocking):", err)
   );
 
@@ -1129,18 +1214,11 @@ async function setEnrollmentRowsStatus(
   }
 }
 
-async function settleEtransferEnrollment(
-  cohortId: string,
-  email: string,
-  participantId?: string | null,
-  accountId?: string | null
-): Promise<void> {
+async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): Promise<void> {
+  const { email, participant_id: participantId } = invite;
   // The credit the invite row reaches — the one the amount due was worked
   // out from (inviteAmountDue) — never one found by email (backlog #84).
-  const [credit] = await creditsForSeats({
-    accountId: accountId ?? null,
-    seats: [participantId ?? null],
-  });
+  const credit = await inviteCredit(invite);
   // A failed credit write throws (fix round 2). Nothing delivers the coach's
   // click again, so here it is logged plainly and the rows below are still
   // marked paid: the family paid the amount with the $20 off. The booking
@@ -1212,6 +1290,10 @@ export async function adminMarkInviteUnpaid(
       to: "pending_etransfer",
     });
   }
+  // The seat is no longer paid: its hold stands again until its own time
+  // runs out, and the cohort pages show the count as it is now (backlog #87).
+  await reholdInvite(inviteId);
+  revalidateCohortPages();
   return { ok: true };
 }
 
@@ -1229,6 +1311,8 @@ export type EtransferIntentResult =
       inviteId: string;
       /** The assessment booking whose $20 this player's amount used, if any. */
       creditBookingId: string | null;
+      /** When the invite's own hold runs out: the seat hold runs out with it. */
+      inviteExpiresAt: string | null;
     }
   | { ok: false; error: string; status: number };
 
@@ -1324,7 +1408,34 @@ export async function recordEtransferIntent(params: {
       .maybeSingle();
     invite = (data as InviteRef | null) ?? null;
   }
-  if (!invite && plan.includes("email")) {
+  // A typed player (no participant on an account): matched to their own seat
+  // by name, every player and not the first only (backlog #87). The name is
+  // read from `player_name`, which the coach's "Mark paid" note never
+  // replaces. Until migration 0014 adds that column the rows carry no such
+  // name, and the two steps below match as they did before.
+  let matchedByName = false;
+  if (!invite && !params.participantId) {
+    let q = supabase
+      .from("cohort_invites")
+      .select("*")
+      .eq("cohort_id", cohortId)
+      .eq("email", email)
+      .in("status", ["invited", "paid"])
+      .is("participant_id", null);
+    // Signed out (#84), only seats nobody owns.
+    if (!accountId) q = q.is("user_id", null);
+    const { data } = await q.order("invited_at", { ascending: false });
+    const rows = (data as InviteRef[] | null) ?? [];
+    if (seatNamesStored(rows)) {
+      matchedByName = true;
+      invite = pickEtransferSeat({
+        rows,
+        playerName: params.participantName,
+        claimed: claimedInvites,
+      });
+    }
+  }
+  if (!invite && !matchedByName && plan.includes("email")) {
     let q = supabase
       .from("cohort_invites")
       .select("*")
@@ -1340,7 +1451,7 @@ export async function recordEtransferIntent(params: {
       .maybeSingle();
     invite = (data as InviteRef | null) ?? null;
   }
-  if (!invite && plan.includes("reuse")) {
+  if (!invite && !matchedByName && plan.includes("reuse")) {
     // A later player with no participant: a live e-transfer row for this
     // email that names nobody and that no earlier player on this request
     // claimed — so "I've sent it" tapped twice adds no rows. Signed out,
@@ -1376,11 +1487,23 @@ export async function recordEtransferIntent(params: {
     // apart in /admin/cohorts/[id].
     const note = params.participantName.trim().replace(/\s+/g, " ").slice(0, 500);
     if (note) row.payment_note = note;
+    // And on its own column (migration 0014), where the coach's "Mark paid"
+    // note cannot replace it: the next sign-up matches this player by it.
+    if (note) row.player_name = note;
     let { data, error } = await supabase
       .from("cohort_invites")
       .insert(row)
       .select("*")
       .single();
+    if (error && /player_name/i.test(error.message)) {
+      // Migration 0014 hasn't been run yet: the row as it was before.
+      delete row.player_name;
+      ({ data, error } = await supabase
+        .from("cohort_invites")
+        .insert(row)
+        .select("*")
+        .single());
+    }
     if (error && /participant_id|payment_note/i.test(error.message)) {
       if (/participant_id/i.test(error.message)) delete row.participant_id;
       if (/payment_note/i.test(error.message)) delete row.payment_note;
@@ -1405,9 +1528,11 @@ export async function recordEtransferIntent(params: {
   // settleEtransferEnrollment), so the amount told, the amount expected and
   // the credit spent agree. A booking an earlier player on this request
   // already used is no credit for this one.
-  const [credit] = await creditsForSeats({
-    accountId: invite.user_id ?? null,
-    seats: [params.participantId ?? invite.participant_id ?? null],
+  // An account's $20 that names no player is quoted to one invitation, the
+  // account's earliest open one, and a $20 an open payment has reserved is
+  // not given again (backlog #87, inviteCredit).
+  const credit = await inviteCredit(invite, {
+    participantId: params.participantId ?? null,
     claimed: params.claimedCreditBookingIds ?? [],
   });
   const creditCents = Math.min(credit?.creditCents ?? 0, cohort.priceCents);
@@ -1421,6 +1546,7 @@ export async function recordEtransferIntent(params: {
     memo,
     inviteId: invite.id,
     creditBookingId: credit?.bookingId ?? null,
+    inviteExpiresAt: invite.expires_at ?? null,
   };
 
   if (invite.status === "paid") {
@@ -1432,9 +1558,14 @@ export async function recordEtransferIntent(params: {
     return { ok: true, ...settled, alreadyPaid: true, paidNamesPlayer };
   }
 
+  // The seat takes this player's name when it named nobody (an invitation
+  // sent to the email alone), on a database that has the column (0014).
+  const playerName = params.participantName.trim().replace(/\s+/g, " ").slice(0, 500);
+  const namesSeat =
+    Boolean(playerName) && seatNamesStored([invite]) && !(invite.player_name ?? "").trim();
   const { error } = await supabase
     .from("cohort_invites")
-    .update({ payment_method: "etransfer" })
+    .update({ payment_method: "etransfer", ...(namesSeat ? { player_name: playerName } : {}) })
     .eq("id", invite.id);
   if (error) {
     console.error("recordEtransferIntent update failed (run migration 0006?):", error.message);
@@ -1482,19 +1613,18 @@ export async function recordEtransferIntent(params: {
   return { ok: true, ...settled, alreadyPaid: false, paidNamesPlayer: false };
 }
 
-/** Confirm when paid invites reach the minimum; idempotent. */
+/**
+ * Confirm when the paid seats reach the minimum; idempotent. Every paid seat
+ * counts, invited or not (backlog #87): a block paid by walk-ins confirms and
+ * gets its class dates like one paid through invitations.
+ */
 export async function maybeConfirmCohort(cohortId: string): Promise<void> {
   const cohort = await getCohortById(cohortId);
   if (!cohort || !cohort.dbStatus) return;
   if (!["draft", "inviting"].includes(cohort.dbStatus)) return;
 
   const supabase = createServiceClient();
-  const { count } = await supabase
-    .from("cohort_invites")
-    .select("id", { count: "exact", head: true })
-    .eq("cohort_id", cohortId)
-    .eq("status", "paid");
-  if ((count ?? 0) < cohort.capacityMin) return;
+  if ((await paidSeatsIn(cohortId)) < cohort.capacityMin) return;
 
   // Guarded flip — only one caller wins on concurrent webhooks.
   const { data: flipped } = await supabase
@@ -1663,19 +1793,16 @@ export async function reopenCohort(
   if (!cohort || !cohort.dbStatus) return { ok: false, error: "Cohort not found." };
   if (cohort.dbStatus !== "cancelled") return { ok: false, error: "Only a cancelled cohort can be reopened." };
   const supabase = createServiceClient();
-  const [{ count: paid }, { count: invited }] = await Promise.all([
-    supabase
-      .from("cohort_invites")
-      .select("id", { count: "exact", head: true })
-      .eq("cohort_id", cohortId)
-      .eq("status", "paid"),
+  // Paid seats, invited or not (backlog #87), as the minimum-to-run counts them.
+  const [paid, { count: invited }] = await Promise.all([
+    paidSeatsIn(cohortId),
     supabase
       .from("cohort_invites")
       .select("id", { count: "exact", head: true })
       .eq("cohort_id", cohortId),
   ]);
   const status =
-    (paid ?? 0) >= cohort.capacityMin ? "confirmed" : (invited ?? 0) > 0 ? "inviting" : "draft";
+    paid >= cohort.capacityMin ? "confirmed" : (invited ?? 0) > 0 ? "inviting" : "draft";
   const { data: flipped, error } = await supabase
     .from("cohorts")
     .update({ status })

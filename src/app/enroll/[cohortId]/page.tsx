@@ -15,6 +15,15 @@ import {
   resolveEnrollGate,
 } from "@/lib/enrollGate";
 import { getSeatsRemaining } from "@/lib/seatCount";
+import {
+  SEAT_HELD_HEADING,
+  SEAT_HOLD_COOKIE,
+  holdIdsFromCookie,
+  seatHeldGateLine,
+  signupHoldLine,
+} from "@/lib/seatHolds";
+import { readHeldSeats } from "@/lib/seatHoldsDb";
+import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { createClient } from "@/lib/supabase/server";
 import { accountCreditView, creditsForSeats } from "@/lib/assessmentCredit";
 import { etransferRecipient } from "@/lib/paymentTransitions";
@@ -156,16 +165,27 @@ function InviteGate({ expired, signInHref }: { expired: boolean; signInHref: str
 function FullGate({
   eyebrow,
   signedIn,
+  heldLine = null,
 }: {
   eyebrow: string;
   signedIn: boolean;
+  /**
+   * Every open spot is held while someone pays, and none of them is paid for
+   * yet (backlog #87): the page says so, and when a spot can come back,
+   * instead of "This group is full".
+   */
+  heldLine?: string | null;
 }) {
   return (
     <GateShell eyebrow={eyebrow}>
-      <h1 className="mt-3 text-2xl font-semibold">This group is full</h1>
+      <h1 className="mt-3 text-2xl font-semibold">{heldLine ? SEAT_HELD_HEADING : "This group is full"}</h1>
       <p className="mt-3 text-sm leading-relaxed text-white/65">
-        Our coaches will place you in the next group that fits your level and
-        schedule — you&apos;ll hear by email.
+        {heldLine ?? (
+          <>
+            Our coaches will place you in the next group that fits your level and
+            schedule — you&apos;ll hear by email.
+          </>
+        )}
       </p>
       {!signedIn && (
         <p className="mt-3 text-sm leading-relaxed text-white/65">
@@ -403,15 +423,35 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
     return <PriceGate eyebrow={group?.name ?? program?.title ?? cohort.programId} />;
   }
 
-  const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax);
+  // Seats left: capacity minus paid seats, minus the seats other people hold
+  // while they pay (backlog #87), the count the group cards and the payment
+  // routes use. The visitor's own held seats (the cookie the payment routes
+  // set) are not counted against them, so coming back from a cancelled
+  // checkout never reads "full". `held` is null until migration 0014 runs:
+  // the count is then the paid seats alone, as before.
+  const ownHoldIds = holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value);
+  const held = await readHeldSeats([cohort.id], ownHoldIds);
+  const heldByOthers = held?.[cohort.id] ?? 0;
+  const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers);
   if (seatsRemaining !== null && seatsRemaining <= 0) {
+    // Full only because of held spots: say so, and when one can come back.
+    const withoutHolds = heldByOthers > 0 ? await getSeatsRemaining(cohort.id, cohort.capacityMax) : 0;
     return (
       <FullGate
         eyebrow={group?.name ?? program?.title ?? cohort.programId}
         signedIn={Boolean(sessionEmail)}
+        heldLine={withoutHolds !== null && withoutHolds > 0 ? seatHeldGateLine(cohort) : null}
       />
     );
   }
+  // How long a spot is held once the visitor starts paying, in the page's
+  // own words; an invited player's is their invitation's deadline.
+  const invitedUntil = (claimed as { expires_at?: string; status?: string } | null)?.expires_at;
+  const holdLine = signupHoldLine({
+    holdsOn: held !== null,
+    block: cohort,
+    invitedUntil: claimed?.status === "invited" && invitedUntil ? fmtHoldDeadline(invitedUntil) : null,
+  });
 
   // Who the invitation names (migration 0007), and who on the signed-in
   // account is already in this cohort (owner, 2026-10-12).
@@ -512,6 +552,7 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
       initialEmail={inviteEmail}
       signedIn={Boolean(sessionEmail)}
       etransfer={etransfer}
+      holdLine={holdLine}
       // Admitted by level: only the players inside the band can be enrolled
       // (the payment routes refuse anyone else), so only they are offered.
       eligibleParticipantIds={

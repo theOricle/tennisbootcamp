@@ -224,7 +224,9 @@ console.log("Source — the webhook reads Stripe's word before it writes");
 console.log("Source — a test payment is no member and no paid booking");
 {
   const actions = read("src/lib/cohortActions.ts");
-  check("cohortMembers (the confirmed-email list) counts paid rows only", /\.from\("enrollments"\)\s*\.select\("contact_email, participant_name"\)\s*\.eq\("cohort_id", cohortId\)\s*\.eq\("status", "paid"\)/.test(actions));
+  // Backlog #87: the list is every paid seat (paidSeatRecords), read for one
+  // cohort or several at once; the paid-only filter is the same.
+  check("cohortMembers (the confirmed-email list) counts paid rows only", /\.from\("enrollments"\)\s*\.select\("cohort_id, contact_email, participant_name, status"\)\s*\.in\("cohort_id", ids\)\s*\.eq\("status", "paid"\)/.test(actions));
   const assessments = read("src/lib/assessments.ts");
   check("confirmBooking stores paid only when the money is real", assessments.includes("paid: opts.paid === true"));
   const confirm = assessments.slice(assessments.indexOf("export async function confirmBooking("));
