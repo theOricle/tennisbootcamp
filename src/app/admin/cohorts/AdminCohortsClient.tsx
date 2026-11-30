@@ -175,8 +175,9 @@ function CreateCohortForm({
     [startDate, weeks, slots]
   );
 
-  // A youth group asks for both levels (backlog #88; src/lib/youthLevels.ts,
-  // the rule the create route holds too).
+  // A youth group takes both levels or neither (backlog #88;
+  // src/lib/youthLevels.ts, the rule the create route holds too): once one
+  // is set, the other is required; both blank stays allowed, all levels.
   const youthGroup = asksBothLevels(programId);
 
   function setSlot(i: number, patch: Partial<SlotDraft>) {
@@ -185,8 +186,8 @@ function CreateCohortForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    // The browser asks for both levels first (`required`); this holds the
-    // same line wherever it does not, as the create route does.
+    // The browser asks for the missing level first (`required`); this holds
+    // the same line wherever it does not, as the create route does.
     const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);
     if (levelsRefusal) {
       setError(levelsRefusal);
@@ -280,7 +281,7 @@ function CreateCohortForm({
             id="new-cohort-level-min"
             value={levelMin}
             onChange={(e) => setLevelMin(e.target.value)}
-            required={youthGroup}
+            required={youthGroup && levelMax !== ""}
             aria-describedby={youthGroup ? "new-cohort-levels-youth" : undefined}
             className={inputClass}
           >
@@ -296,7 +297,7 @@ function CreateCohortForm({
             id="new-cohort-level-max"
             value={levelMax}
             onChange={(e) => setLevelMax(e.target.value)}
-            required={youthGroup}
+            required={youthGroup && levelMin !== ""}
             aria-describedby={youthGroup ? "new-cohort-levels-youth" : undefined}
             className={inputClass}
           >

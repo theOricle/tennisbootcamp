@@ -11,10 +11,11 @@
 //      on that class's day is read to the minute, as the cards are.
 //   3. A class's start time compares as a time: "9:00" begins at 9am.
 //   4. The sign-up page's unreachable "Price will be confirmed…" is gone.
-//   5. Adult Bootcamps: its paragraph and its Levels note say one thing, the
-//      groups go by level over the ladder's span, checked against its groups.
-//   6. The admin new-block form asks for both levels on a youth group, and
-//      its create route refuses one without, in the same words.
+//   5. Adult Bootcamps names no level its groups do not have: the paragraph
+//      says the groups go by level, the note under the tags is gone, checked
+//      against the cards' own level tags.
+//   6. The admin new-block form: a youth group takes both levels or neither;
+//      one level alone is refused, in the form and its create route alike.
 //   7. No arrow after a link's or a button's words on the sign-up pages,
 //      the chooser's sign-in line included.
 //   8. The sign-up page heads the block with the group's name.
@@ -55,10 +56,10 @@ import {
   groupsForProgram,
   programs,
 } from "../content/programs";
-import { TIER_LADDER_SPAN, TIERS } from "../lib/tiers";
+import { TIERS, tierById } from "../lib/tiers";
 import { firstClassStart, isCohortPublic, isCohortRenderable } from "../lib/cohortVisibility";
 import { formatCohortPrice } from "../lib/cohorts";
-import { blockFacts, groupForBlock, perClassFigure, perClassLine } from "../lib/groupBlocks";
+import { blockByApproval, blockFacts, cardsLevelTags, groupCards, groupForBlock, perClassFigure, perClassLine } from "../lib/groupBlocks";
 import { comingUp } from "../lib/dashboardCalm";
 import { nextStepFor, type DashEnrollment, type DashInvite, type NextStepInput } from "../lib/dashboardState";
 import { enrollConfirmation, otherPlayerLine } from "../lib/paymentConfirmation";
@@ -341,79 +342,108 @@ async function main() {
   });
   check("…the page itself never gets that far: a block with no price is refused first", () => read("src/app/enroll/[cohortId]/page.tsx").includes("if (priceRefusal(cohort)) {"));
 
-  // ── 5. Adult Bootcamps: one true thing about its groups ───────────────────
-  console.log("5. Adult Bootcamps: the paragraph and the Levels note say one thing, the ladder's span");
+  // ── 5. Adult Bootcamps names no level its groups do not have ──────────────
+  console.log("5. Adult Bootcamps: no line names a level no adult group has");
   const adults = programs.find((p) => p.id === "bootcamps")!;
-  const span = `${TIERS[0].name} to ${TIERS[TIERS.length - 1].name}`;
-  check("the paragraph and the note say the same: the groups go by level, over the ladder's span", () =>
-    span === TIER_LADDER_SPAN &&
-    adults.longDescription.includes(`The groups go by level, from ${span}. Players 16 and up are welcome.`) &&
-    adults.levelNote === `Groups by level, from ${span}`,
+  // The page's own lines about its groups: what it says of the program, and
+  // the note under the Levels block's tags (none now).
+  const adultLines = [
+    adults.description,
+    adults.longDescription,
+    adults.metaDescription ?? "",
+    adults.levelNote ?? "",
+    adults.schedule ?? "",
+    adults.priceLine ?? "",
+    ...(adults.includes ?? []),
+  ];
+  /** The level names the page's cards carry as tags, by the page's own rule (groupCards, cardsLevelTags). */
+  const tagNames = (open: Cohort[]) =>
+    (cardsLevelTags(groupCards(groupsForProgram("bootcamps"), open).filter((c) => c.group.status !== "arranged")) ?? []).map((id) => tierById(id).name);
+  const novice = { ...ADULT, id: "bootcamps-novice-open", levelMin: 2, levelMax: 2.5 };
+  check("the cards' own tags are the adult groups' levels: Beginner, Intermediate and Advanced (and Novice once a Novice block opens)", () =>
+    tagNames([]).join() === "Beginner,Intermediate,Advanced" && tagNames([novice]).join() === "Beginner,Novice,Intermediate,Advanced",
+    () => `${tagNames([]).join()} | ${tagNames([novice]).join()}`
+  );
+  check("…and no Adult page line names a level outside those tags, with no block open or with one", () =>
+    [tagNames([]), tagNames([novice])].every((tags) => {
+      const absent = TIERS.map((t) => t.name).filter((name) => !tags.includes(name));
+      return absent.length > 0 && adultLines.every((line) => absent.every((name) => !line.includes(name)));
+    }),
+    () => adultLines.filter((line) => /Novice|High Performance/.test(line)).join(" | ")
+  );
+  check("…the paragraph says the groups go by level, and the note under the tags is gone", () =>
+    adults.longDescription.includes("The groups go by level. Players 16 and up are welcome.") && adults.levelNote === undefined,
     () => `${adults.longDescription} | ${adults.levelNote}`
   );
-  check("…which covers every level the program's own groups carry, and lists no subset of them", () => {
-    const own = groupsForProgram("bootcamps").map((g) => g.level);
-    const low = TIERS[0].id;
-    const high = TIERS[TIERS.length - 1].id;
-    return (
-      own.length > 0 &&
-      own.every((level) => level !== null && level >= low && level <= high) &&
-      ![adults.longDescription, adults.levelNote ?? ""].some((line) => /Beginner, Intermediate and Advanced|Beginner, Novice/.test(line))
-    );
-  });
-  check("…read from the ladder, never typed", () => {
-    const src = code("src/content/programs.ts");
-    return src.includes("const ADULT_GROUPS_BY_LEVEL = `by level, from ${TIER_LADDER_SPAN}`;") && src.includes("`The groups go ${ADULT_GROUPS_BY_LEVEL}. Players 16 and up are welcome.") && src.includes("levelNote: `Groups ${ADULT_GROUPS_BY_LEVEL}`,") && !/Beginner, (Intermediate|Novice)/.test(src);
-  });
   {
     setSignupReads({ tables: { cohorts: [] } });
     const page = await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }).then(render).catch((e) => `ERROR ${e}`);
-    const text = words(page);
-    const levels = (() => {
+    // What a visitor reads in the Levels block's own column: its heading, the
+    // tags and the lines under them (not the ladder drawn beside it, which
+    // shows all five, nor its screen-reader description of that ladder).
+    const levelsColumn = (() => {
       const from = page.indexOf('<h2 id="levels"');
-      return from < 0 ? "" : words(page.slice(from, page.indexOf("</section>", from)));
+      const to = page.indexOf("How levels work", from);
+      return from < 0 || to < 0 ? "" : words(page.slice(from, to).replace(/<span class="sr-only">[\s\S]*?<\/span>/g, " "));
     })();
-    check("on /programs/bootcamps: the paragraph and the Levels note read the same span, beside the tags of the groups it shows", () =>
-      text.includes(`The groups go by level, from ${span}.`) &&
-      levels.startsWith("Levels in this program Beginner, Intermediate and Advanced") &&
-      levels.includes(`Groups by level, from ${span}.`) &&
-      !text.includes("Beginner, Intermediate and Advanced groups"),
-      () => levels || text.slice(0, 300)
-    );
+    const paragraph = (() => {
+      const at = page.indexOf("The groups go by level.");
+      return at < 0 ? "" : words(page.slice(page.lastIndexOf("<p", at), page.indexOf("</p>", at)));
+    })();
+    check("on /programs/bootcamps: the Levels block reads the tags and the week-one line, and nothing names a level outside the tags", () => {
+      const absent = TIERS.map((t) => t.name).filter((name) => !tagNames([]).includes(name));
+      return (
+        levelsColumn === "Levels in this program Beginner, Intermediate and Advanced Every group trains at one level, and your coach confirms yours on court in week one." &&
+        paragraph.includes("The groups go by level. Players 16 and up are welcome.") &&
+        [levelsColumn, paragraph].every((text) => absent.every((name) => !text.includes(name)))
+      );
+    }, () => `${levelsColumn} || ${paragraph.slice(0, 200)}`);
   }
 
-  // ── 6. The admin form asks for both levels on a youth group ───────────────
-  console.log("6. The admin new-block form asks for both levels on a youth group");
+  // ── 6. The admin form: a youth group takes both levels or neither ─────────
+  console.log("6. The admin new-block form: a youth group takes both levels or neither, in the form and the route");
   // Read when this point runs, so code from before the rule existed fails here alone.
   const rule = await import("../lib/youthLevels").catch(() => null);
   const YOUTH_LEVELS_LINE = rule?.YOUTH_LEVELS_LINE;
   const asksBothLevels = (programId: string) => rule!.asksBothLevels(programId);
   const youthLevelsRefusal = (...args: Parameters<NonNullable<typeof rule>["youthLevelsRefusal"]>) => rule!.youthLevelsRefusal(...args);
-  check("a youth program asks for both levels; an adult one and private lessons do not", () =>
+  check("a youth program pairs its levels; an adult one and private lessons do not", () =>
     asksBothLevels("youth-programs") && !asksBothLevels("bootcamps") && !asksBothLevels("private-lessons") && BOOTCAMP_AUDIENCE["youth-programs"] === "Youth"
   );
-  check("…the one rule refuses a youth block with one level or none, in the form's words, and lets the rest through", () =>
-    YOUTH_LEVELS_LINE === "A youth group needs both levels." &&
+  check("one level alone on a youth group is refused, in the form's words, min or max, typed or blank", () =>
+    YOUTH_LEVELS_LINE === "A youth group needs both levels, or neither." &&
     youthLevelsRefusal("youth-programs", 2, null) === YOUTH_LEVELS_LINE &&
     youthLevelsRefusal("youth-programs", null, 2.5) === YOUTH_LEVELS_LINE &&
-    youthLevelsRefusal("youth-programs", "", "") === YOUTH_LEVELS_LINE &&
-    youthLevelsRefusal("youth-programs", undefined, 2.5) === YOUTH_LEVELS_LINE &&
-    youthLevelsRefusal("youth-programs", 2, 2.5) === null &&
-    youthLevelsRefusal("youth-programs", "2", "2.5") === null &&
-    youthLevelsRefusal("bootcamps", 2, null) === null &&
-    youthLevelsRefusal("bootcamps", null, null) === null
+    youthLevelsRefusal("youth-programs", "2", "") === YOUTH_LEVELS_LINE &&
+    youthLevelsRefusal("youth-programs", undefined, 2.5) === YOUTH_LEVELS_LINE
+  );
+  check("both levels set on a youth group is allowed", () =>
+    youthLevelsRefusal("youth-programs", 2, 2.5) === null && youthLevelsRefusal("youth-programs", "5", "7") === null
+  );
+  check("both levels blank on a youth group is allowed, as before: all levels, by approval", () =>
+    youthLevelsRefusal("youth-programs", null, null) === null &&
+    youthLevelsRefusal("youth-programs", "", "") === null &&
+    youthLevelsRefusal("youth-programs", undefined, undefined) === null &&
+    blockByApproval({ programId: "youth-programs", levelMin: null, levelMax: null }) &&
+    groupForBlock({ programId: "youth-programs", levelMin: null, levelMax: null })?.level === null &&
+    groupForBlock({ programId: "youth-programs", levelMin: null, levelMax: null })?.joining === "approval"
+  );
+  check("an adult group is never refused for its levels", () =>
+    youthLevelsRefusal("bootcamps", 2, null) === null && youthLevelsRefusal("bootcamps", null, null) === null && youthLevelsRefusal("bootcamps", 3, 3.5) === null
   );
   {
     const form = read("src/app/admin/cohorts/AdminCohortsClient.tsx");
     const levels = form.slice(form.indexOf('htmlFor="new-cohort-level-min"'), form.indexOf("{/* The band as the players will see it"));
-    check("both level selects are required on a youth group, tied to one line that says so", () =>
-      (levels.match(/required=\{youthGroup\}/g) ?? []).length === 2 &&
+    check("on a youth group each level select is required once the other is set, tied to one line that says so", () =>
+      levels.includes("required={youthGroup && levelMax !== \"\"}") &&
+      levels.includes("required={youthGroup && levelMin !== \"\"}") &&
+      !levels.includes("required={youthGroup}") &&
       (levels.match(/aria-describedby=\{youthGroup \? "new-cohort-levels-youth" : undefined\}/g) ?? []).length === 2 &&
       levels.includes('<p id="new-cohort-levels-youth" className="col-span-2 -mt-1 text-xs text-white/60">\n            {YOUTH_LEVELS_LINE}\n          </p>') &&
       form.includes("const youthGroup = asksBothLevels(programId);"),
-      () => levels.slice(0, 400)
+      () => levels.slice(0, 500)
     );
-    check("…and the form never sends a youth block with one level missing, wherever the browser does not stop it", () => {
+    check("…and the form never sends a youth block with one level alone, wherever the browser does not stop it", () => {
       const submit = form.slice(form.indexOf("async function submit"), form.indexOf("setBusy(true);", form.indexOf("async function submit")));
       return submit.includes("const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);\n    if (levelsRefusal) {\n      setError(levelsRefusal);\n      return;\n    }") && form.indexOf("youthLevelsRefusal(programId") < form.indexOf('fetch("/api/admin/cohorts"');
     });

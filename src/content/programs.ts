@@ -1,7 +1,7 @@
 import type { Program, ProgramGroup, TimetableSlot } from "@/types/program";
 import { ageBandsLabel, type AgeBand } from "@/lib/ageBand";
 import { formatClassTime, twelveHourStart } from "@/lib/programCatalog";
-import { LEVEL_MAX, LEVEL_MIN, TIER_LADDER_SPAN, tierById, type TierId } from "@/lib/tiers";
+import { LEVEL_MAX, LEVEL_MIN, tierById, type TierId } from "@/lib/tiers";
 
 // The catalog (owner, 2026-10-12): three programs — Youth Bootcamps, Adult
 // Bootcamps and Private Lessons — and the groups inside them, each group its
@@ -190,15 +190,6 @@ export const PLACEMENT_LINE =
 // long description, their search line and their list. The words are typed
 // here, and test-joining-flow pins every line below to
 // src/content/bootcamp.ts, word for word.
-
-/**
- * What the Adult Bootcamps page says of its groups, in its paragraph and in
- * its "Levels in this program" note alike (backlog #88): they go by level,
- * over the ladder's span ("Beginner to High Performance", TIER_LADDER_SPAN,
- * never typed). An adult block can be opened at any of the five levels and
- * its card then shows, so neither line lists the planned lineup's three.
- */
-const ADULT_GROUPS_BY_LEVEL = `by level, from ${TIER_LADDER_SPAN}`;
 
 /** How a class runs, in one sentence: the bootcamp programs' long descriptions open with it. */
 export const CLASS_LINE =
@@ -480,7 +471,9 @@ export const programs: Program[] = [
     longDescription:
       `${CLASS_LINE} ` +
       `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
-      `The groups go ${ADULT_GROUPS_BY_LEVEL}. Players 16 and up are welcome. Each group below shows its dates and class times. ` +
+      // No list and no span of levels (backlog #88): the "Levels in this
+      // program" block names the levels its groups carry, read from the cards.
+      "The groups go by level. Players 16 and up are welcome. Each group below shows its dates and class times. " +
       PLACEMENT_LINE,
     type: "Group bootcamp",
     comingSoon: false,
@@ -498,7 +491,8 @@ export const programs: Program[] = [
     plateCaption: "As the level goes up, the ball flies flatter and lands deeper.",
     ageBands: ADULT_BANDS,
     ...spanFor("bootcamps"),
-    levelNote: `Groups ${ADULT_GROUPS_BY_LEVEL}`,
+    // No level note (backlog #88): the tags above where it sat name the
+    // levels the groups carry, and a note can only repeat them or overreach.
     priceSummary: PRICE_SUMMARY,
     enrollmentStatus: "forming",
     schedule: scheduleFor("bootcamps", "Sunday"),

@@ -107,8 +107,9 @@ function parseInput(body: Record<string, unknown>): CohortInput | string {
   if (levelMin !== null && levelMax !== null && levelMin > levelMax) {
     return "Level min can't be above level max.";
   }
-  // A youth group takes both levels (backlog #88), as the form asks, in the
-  // form's own words: a block sent with one missing is never created.
+  // A youth group takes both levels or neither (backlog #88), as the form
+  // asks, in the form's own words: a block sent with one level alone is
+  // never created; both blank stays allowed (all levels, by approval).
   const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);
   if (levelsRefusal) return levelsRefusal;
 

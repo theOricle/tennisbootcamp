@@ -100,7 +100,8 @@ for (const p of programs) {
   }
 }
 for (const p of listedPrograms) {
-  check(`${p.id}: levelNote set`, !!p.levelNote);
+  // Re-pinned for backlog #88: Adult Bootcamps carries no note; its tags name its groups' levels.
+  check(`${p.id}: levelNote set (none on Adult Bootcamps)`, p.id === "bootcamps" ? p.levelNote === undefined : !!p.levelNote);
   check(`${p.id}: priceSummary from the constants`, p.priceSummary === (p.timetable?.length ? PRICE_SUMMARY : PRIVATE_LESSONS_PRICE), p.priceSummary);
   if (p.timetable?.length) check(`${p.id}: enrollmentStatus set (owner D11)`, p.enrollmentStatus === "forming");
 }

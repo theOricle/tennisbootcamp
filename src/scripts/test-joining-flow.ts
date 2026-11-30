@@ -77,7 +77,7 @@ import { COOLING_OFF_DAYS } from "../content/policies";
 import { groupStatus } from "../lib/programCatalog";
 import { blockFacts } from "../lib/groupBlocks";
 import type { Cohort } from "../types/cohort";
-import { TIER_COUNT, TIER_COUNT_WORD, TIER_LADDER_SPAN, TIERS } from "../lib/tiers";
+import { TIER_COUNT, TIER_COUNT_WORD, TIERS } from "../lib/tiers";
 import {
   CardioIcon,
   FocusIcon,
@@ -605,15 +605,15 @@ check(
     youth.includes?.[5] === "One level per group, confirmed on court in week one"
 );
 check(
-  // Re-pinned for backlog #88: the paragraph and the "Levels in this program"
-  // note say one thing, the groups go by level over the ladder's span (they
-  // named the lineup's three; an adult block can open at any of the five).
-  // Checked against the program's own groups in test-signup-leftovers.ts.
+  // Re-pinned for backlog #88: the paragraph says the groups go by level and
+  // names no list or span of levels (it named the lineup's three), and the
+  // note under the tags is gone: the tags, read from the cards, name the
+  // levels. Checked against the cards' own tags in test-signup-leftovers.ts.
   "Adult Bootcamps keeps its levels and ages, and the coach's corrections in the list",
-  adults.longDescription.includes(`The groups go by level, from ${TIER_LADDER_SPAN}. Players 16 and up are welcome.`) &&
-    TIER_LADDER_SPAN === `${TIERS[0].name} to ${TIERS[TIERS.length - 1].name}` &&
+  adults.longDescription.includes("The groups go by level. Players 16 and up are welcome.") &&
+    !TIERS.some((t) => adults.longDescription.includes(t.name)) &&
     adults.description.endsWith("groups by level for adults and players 16 and up.") &&
-    adults.levelNote === `Groups by level, from ${TIER_LADDER_SPAN}` &&
+    adults.levelNote === undefined &&
     adults.includes?.[5] === "Corrections from the coach every session"
 );
 const programsSrc = read("src/content/programs.ts");
