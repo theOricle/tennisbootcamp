@@ -251,23 +251,55 @@ export function reholdInvite(inviteId: string): Promise<void> {
 /**
  * Tie an e-transfer hold to the invite its player's transfer lands on: the
  * hold then runs out when the invite's own hold does (the time the dashboard
- * and the invitation email name), and carries the $20 the amount used.
+ * and the invitation email name), and reserves the $20 the amount takes off.
+ *
+ * Answers whether that $20 is this hold's (backlog #108). The reservation is
+ * one guarded write against "one live hold per $20": when another open
+ * payment reserved the booking at the same moment the write is refused, and
+ * the answer is false, so the caller quotes the amount without the $20.
+ * Before, the refusal was swallowed and the family was quoted a $20 a card
+ * checkout was taking off at that instant. True when no $20 was asked for,
+ * and when holds are not set up (nothing reserves anything then, as before).
  */
 export async function linkSeatHold(
   holdId: string,
   link: { inviteId: string; expiresAt?: string | null; creditBookingId?: string | null }
-): Promise<void> {
+): Promise<{ creditReserved: boolean }> {
   const patch: Record<string, unknown> = { invite_id: link.inviteId };
   if (link.expiresAt && new Date(link.expiresAt).getTime() > Date.now()) patch.expires_at = link.expiresAt;
   await updateHolds("Seat hold link", patch, { ids: [holdId], from: ["held"] });
-  // On its own: one live hold per $20, so this write is refused when another
-  // open payment reserved the booking at the same moment, and the link above
-  // still stands.
-  if (link.creditBookingId) {
-    await updateHolds(
-      "Seat hold credit",
-      { credit_booking_id: link.creditBookingId },
-      { ids: [holdId], from: ["held"] }
-    );
+  if (!link.creditBookingId || !configured()) return { creditReserved: true };
+  // On its own statement, so a refusal leaves the link above standing.
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .update({ credit_booking_id: link.creditBookingId })
+      .eq("id", holdId)
+      .eq("status", "held")
+      .select("id");
+    if (error) {
+      if (notSetUp(error)) return { creditReserved: true };
+      // 23505: another open payment holds this $20. Anything else: it cannot
+      // be shown to be reserved, so it is not quoted.
+      if (error.code !== "23505") logFailure("Seat hold credit", error);
+      return { creditReserved: false };
+    }
+    // No row: the hold is no longer live, so it reserves nothing.
+    return { creditReserved: ((data as { id: string }[] | null) ?? []).length > 0 };
+  } catch (err) {
+    console.error("Seat hold credit failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return { creditReserved: false };
   }
+}
+
+/**
+ * What the e-transfer step hands recordEtransferIntent for one player's
+ * hold: it ties the hold to the invite and reserves the $20 before the
+ * amount is told or emailed, and answers whether the $20 is the player's.
+ */
+export function etransferCreditReserver(
+  holdId: string
+): (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean> {
+  return async (creditBookingId, invite) =>
+    (await linkSeatHold(holdId, { inviteId: invite.id, expiresAt: invite.expiresAt, creditBookingId })).creditReserved;
 }

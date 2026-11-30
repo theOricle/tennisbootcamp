@@ -1445,6 +1445,15 @@ export async function recordEtransferIntent(params: {
    * that exists for the typed email.
    */
   accountId?: string | null;
+  /**
+   * Reserve the $20 this player's amount takes off, before the amount is
+   * told or emailed (backlog #108): the e-transfer step ties the player's
+   * seat hold to the invite and to the booking, in one guarded write. False:
+   * another open payment reserved that $20 at the same moment, so the
+   * amount is told without it. Left out (no holds yet), nothing is reserved,
+   * as before.
+   */
+  reserveCredit?: (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean>;
 }): Promise<EtransferIntentResult> {
   const { cohortId, inviteToken } = params;
   const claimedInvites = params.claimedInviteIds ?? [];
@@ -1626,10 +1635,18 @@ export async function recordEtransferIntent(params: {
   // An account's $20 that names no player is quoted to one invitation, the
   // account's earliest open one, and a $20 an open payment has reserved is
   // not given again (backlog #87, inviteCredit).
-  const credit = await inviteCredit(invite, {
+  let credit = await inviteCredit(invite, {
     participantId: params.participantId ?? null,
     claimed: params.claimedCreditBookingIds ?? [],
   });
+  // The $20 is reserved before it is quoted (backlog #108). A seat already
+  // paid is quoted nothing new, so it reserves nothing.
+  if (credit && params.reserveCredit && invite.status !== "paid") {
+    const reserved = await params
+      .reserveCredit(credit.bookingId, { id: invite.id, expiresAt: invite.expires_at ?? null })
+      .catch(() => false);
+    if (!reserved) credit = null;
+  }
   const creditCents = Math.min(credit?.creditCents ?? 0, cohort.priceCents);
   const amountCents = amountDueCents(cohort.priceCents, creditCents);
   const recipientEmail = etransferRecipient();

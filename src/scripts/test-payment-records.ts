@@ -96,6 +96,9 @@ import { confirmBooking } from "../lib/assessments";
 import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "../lib/stripeOutcome";
 import { buildAssessmentSlotTakenAdminEmail, buildAssessmentSlotTakenEmail } from "../lib/paymentNoticeBodies";
 import { BookingCard, type Booking as AdminBookingRow } from "../app/admin/assessments/AdminAssessmentsClient";
+import { recordEtransferIntent } from "../lib/cohortActions";
+import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
+import { etransferCreditReserver, linkSeatHold, seatHoldStore } from "../lib/seatHoldsDb";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -835,6 +838,120 @@ async function main() {
     const coach = buildAssessmentSlotTakenAdminEmail({ payerEmail: "parent@example.com", playerName: "Leo <b>Reyes</b>", dateLabel: "Sat, Dec 5", timeLabel: "10:20am", holdMinutes: 15, price: "$20", bookingId: BOOKING, sessionId: "cs_live_late" });
     check("the coach's email says what happened, the step, and that the family expects it", coach.text.includes("The booking is cancelled with the payment kept, and nothing has been refunded.") && coach.text.includes("Move the booking to another time or refund the $20 in Stripe.") && coach.text.includes("The family has been emailed that you will do one or the other.") && coach.text.includes("cs_live_late") && coach.adminUrl.endsWith("/admin/assessments"));
     check("…with the typed name escaped", !coach.html.includes("<b>Reyes</b>"));
+  }
+
+  console.log("\n10. The e-transfer step reserves the $20 it quotes, and a second \"I've sent it\" never frees it");
+  {
+    const X = "66666666-6666-4666-8666-666666666666";
+    const EMAIL = "parent@example.com";
+    const fixture = () => ({
+      cohorts: [cohortRow("et", { payment_mode: "etransfer" }), cohortRow("card2")],
+      cohort_invites: [],
+      participants: [{ id: "pA", account_id: "u1", full_name: "Ana Reyes", relationship: "child" }],
+      enrollments: [],
+      assessment_bookings: [
+        { id: X, user_id: "u1", participant_id: "pA", email: EMAIL, name: "Parent", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" },
+      ],
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+    });
+    /** The e-transfer step's own hold for the player, as the route takes it. */
+    const etransferHold = () =>
+      holdSeatsForPayment(seatHoldStore, {
+        cohortId: "et",
+        email: EMAIL,
+        kind: "etransfer",
+        seatKeys: seatKeys([{ participantId: "pA" }]),
+        capacityMax: 6,
+        paidSeats: 0,
+        expiresAt: inMinutes(48 * 60),
+      });
+    /** A card checkout for the same player in another group, taking the same $20. */
+    const cardCheckout = () =>
+      holdSeatsForPayment(seatHoldStore, {
+        cohortId: "card2",
+        email: EMAIL,
+        kind: "card",
+        seatKeys: seatKeys([{ participantId: "pA" }]),
+        creditBookingIds: [X],
+        capacityMax: 6,
+        paidSeats: 0,
+        expiresAt: inMinutes(35),
+      });
+    const sent = (holdId: string, before?: () => Promise<unknown>) =>
+      quiet(() =>
+        recordEtransferIntent({
+          cohortId: "et",
+          contactEmail: EMAIL,
+          participantName: "Ana Reyes",
+          participantId: "pA",
+          accountId: "u1",
+          reserveCredit: async (bookingId, invite) => {
+            // What happens "at the same instant": after the amount was
+            // worked out, before this step's reservation lands.
+            if (before) await before();
+            return etransferCreditReserver(holdId)(bookingId, invite);
+          },
+        })
+      );
+    const holdsOf = (cohortId: string) => rowsOf("seat_holds").filter((h) => h.cohort_id === cohortId && h.status === "held");
+
+    // The ordinary case: the $20 is quoted and reserved by the family's hold.
+    setMigrated(true);
+    setTables(fixture());
+    const hold = await etransferHold();
+    const holdId = hold.status === "held" ? hold.seats[0].id : "";
+    const first = await sent(holdId);
+    check("the player is quoted the price less the $20", first.ok && first.amountCents === PRICE - 2000 && first.creditBookingId === X, first);
+    check("…and the family's hold reserves that $20 (the claim reserved none)", holdsOf("et").length === 1 && holdsOf("et")[0].credit_booking_id === X);
+    const rival = await cardCheckout();
+    check("so a card checkout opened next cannot take the same $20", rival.status === "held" && rival.seats[0].creditBookingId === null);
+
+    // A second "I've sent it": the hold is renewed by a claim that names no $20.
+    const again = await etransferHold();
+    check("a second \"I've sent it\" renews the one hold", again.status === "held" && holdsOf("et").length === 1);
+    check("…and the $20 stays reserved (the renewal wiped it until it was linked back)", holdsOf("et")[0].credit_booking_id === X, holdsOf("et")[0]);
+    const inTheGap = await cardCheckout();
+    check("…so a card checkout in that moment still cannot take it", inTheGap.status === "held" && inTheGap.seats[0].creditBookingId === null);
+    const second = await sent(holdId);
+    check("the second tap is quoted the same amount", second.ok && second.amountCents === PRICE - 2000 && holdsOf("et")[0].credit_booking_id === X);
+
+    // The same instant: a card checkout reserves the $20 after this step
+    // worked out its amount and before its own reservation lands.
+    setTables(fixture());
+    const racing = await etransferHold();
+    const racingId = racing.status === "held" ? racing.seats[0].id : "";
+    const lost = await sent(racingId, cardCheckout);
+    check("when a card checkout takes the $20 at the same instant, the card keeps it", holdsOf("card2")[0]?.credit_booking_id === X);
+    check("…and the e-transfer is quoted the full price (the refusal was swallowed and both took $20 off)", lost.ok && lost.amountCents === PRICE && lost.creditCents === 0 && lost.creditBookingId === null, lost);
+    check("…its hold reserves nothing, and still holds the seat for the invite", holdsOf("et")[0].credit_booking_id == null && holdsOf("et")[0].invite_id === (lost.ok ? lost.inviteId : ""));
+    check("one $20 is reserved once", rowsOf("seat_holds").filter((h) => h.status === "held" && h.credit_booking_id === X).length === 1);
+
+    // The reservation's answer, on its own.
+    setTables({ ...fixture(), seat_holds: [] });
+    const a = await etransferHold();
+    const aId = a.status === "held" ? a.seats[0].id : "";
+    check("a link that asks for no $20 reserves nothing and says yes", (await linkSeatHold(aId, { inviteId: "inv-1" })).creditReserved === true);
+    check("a hold that is no longer live reserves nothing and says no", (await linkSeatHold("00000000-0000-4000-8000-00000000dead", { inviteId: "inv-1", creditBookingId: X })).creditReserved === false);
+    setWriteFailure((table, op) => (table === "seat_holds" && op === "update" ? { code: "57014", message: "timeout" } : null));
+    const unsure = await quiet(() => linkSeatHold(aId, { inviteId: "inv-1", creditBookingId: X }));
+    setWriteFailure(null);
+    check("a write that fails for any reason is not taken for a reservation", unsure.creditReserved === false);
+
+    // Before migration 0014: no holds, nothing reserved, quoted as before.
+    setMigrated(false);
+    setTables(Object.fromEntries(Object.entries(fixture()).filter(([table]) => table !== "seat_holds")));
+    const off = await etransferHold();
+    const before = await quiet(() => recordEtransferIntent({ cohortId: "et", contactEmail: EMAIL, participantName: "Ana Reyes", participantId: "pA", accountId: "u1" }));
+    check("before the migration there is no hold and the $20 is quoted as it was", off.status === "off" && before.ok && before.amountCents === PRICE - 2000);
+    check("…and a reservation asked of a database without holds answers yes, never an error", (await linkSeatHold("x", { inviteId: "i", creditBookingId: X })).creditReserved === true);
+    setMigrated(true);
+
+    const route = read("src/app/api/enroll/etransfer/route.ts");
+    check("the route hands each player's hold to the step that quotes", route.includes("reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string)"));
+    const sql = statements(read("supabase/migrations/0014_seat_holds.sql"));
+    check("the database function keeps a renewed hold's $20 when the renewal names none", sql.includes("credit_booking_id = coalesce(excluded.credit_booking_id, h.credit_booking_id)") && !/credit_booking_id = null\s+returning/.test(sql));
   }
 
   console.log("\nWiring");

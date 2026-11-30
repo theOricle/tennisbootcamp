@@ -70,7 +70,9 @@ alter table public.cohort_invites add column if not exists player_name text;
 -- Answers {"held": false, "by": "invite" | "payment"} when the seats do not
 -- fit ("invite": an invited player's held spot is in the way), and otherwise
 -- {"held": true, "seats": [{"key", "id", "credit"}]}. "credit" is null when
--- the $20 asked for is already reserved by another open payment.
+-- the $20 asked for is already reserved by another open payment. A person's
+-- own hold that is renewed keeps the $20 it had reserved when the renewal
+-- names none.
 --
 -- Counted against the group:
 --   - its paid seats (above);
@@ -237,7 +239,11 @@ begin
       on conflict (cohort_id, email, seat_key) where status = 'held'
       do update set kind = excluded.kind,
                     expires_at = excluded.expires_at,
-                    credit_booking_id = excluded.credit_booking_id
+                    -- A renewal that names no $20 keeps the one the hold
+                    -- already reserved: "I've sent the e-transfer" chosen a
+                    -- second time must not free the family's $20 for another
+                    -- open payment to take (backlog #108).
+                    credit_booking_id = coalesce(excluded.credit_booking_id, h.credit_booking_id)
       returning h.id into v_id;
     exception when unique_violation then
       -- The $20 was reserved by a payment in another group at this moment:
@@ -247,8 +253,7 @@ begin
       values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, null)
       on conflict (cohort_id, email, seat_key) where status = 'held'
       do update set kind = excluded.kind,
-                    expires_at = excluded.expires_at,
-                    credit_booking_id = null
+                    expires_at = excluded.expires_at
       returning h.id into v_id;
     end;
 

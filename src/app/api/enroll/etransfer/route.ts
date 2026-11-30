@@ -17,6 +17,7 @@ import {
 import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
 import { seatHeldError, holdSeatsForPayment, seatHoldCookie, seatKeys } from "@/lib/seatHolds";
 import {
+  etransferCreditReserver,
   linkSeatHold,
   readReservedCredits,
   releaseSeatHolds,
@@ -299,6 +300,10 @@ export async function POST(req: NextRequest) {
         // The invite's owner, and whose invites the email fallback may land
         // on: the session's, or (signed out) only ones nobody owns (#84).
         accountId: ownerId,
+        // The $20 the amount takes off is reserved by this player's hold
+        // before the amount is told or emailed (backlog #108): a card
+        // checkout opened at the same instant cannot take the same $20 too.
+        ...(holdIdByPlayer[i] ? { reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string) } : {}),
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the
@@ -311,7 +316,8 @@ export async function POST(req: NextRequest) {
       }
       // This player's hold: given back when their seat is already paid, else
       // tied to the invite their transfer lands on, with that invite's own
-      // hold time and the $20 the amount used.
+      // hold time. The $20 the amount used was reserved above, before it
+      // was quoted; writing it again here changes nothing.
       const holdId = holdIdByPlayer[i];
       if (holdId) {
         unrecordedHoldIds = unrecordedHoldIds.filter((id) => id !== holdId);

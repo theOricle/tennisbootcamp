@@ -283,9 +283,10 @@ export type SeatClaimPlan =
 /**
  * claim_seat_holds, step for step: free what ran out, count everyone else's
  * seats, and take a hold for each player only when all of them fit. A
- * player's own live hold is renewed. A $20 another open payment has reserved
- * is not given again: the seat is held without it. Answers the rows as they
- * stand after the claim.
+ * player's own live hold is renewed, and keeps the $20 it had reserved when
+ * the renewal names none. A $20 another open payment has reserved is not
+ * given again: the seat is held without it. Answers the rows as they stand
+ * after the claim.
  *
  * `invitations` are the group's invitations: each invited spot holds a seat
  * too (invitedSpots), only as many as there is room for, and never the
@@ -339,7 +340,14 @@ export function planSeatClaim(
     }
     const at = rows.findIndex((h) => h.status === "held" && mine(h, key));
     if (at !== -1) {
-      rows[at] = { ...rows[at], kind: claim.kind, expires_at: claim.expiresAt.toISOString(), credit_booking_id: credit };
+      // A renewal that names no $20 keeps the one the hold had reserved
+      // (backlog #108): a second "I've sent the e-transfer" frees nothing.
+      rows[at] = {
+        ...rows[at],
+        kind: claim.kind,
+        expires_at: claim.expiresAt.toISOString(),
+        credit_booking_id: credit ?? rows[at].credit_booking_id ?? null,
+      };
       seats.push({ key, id: rows[at].id, creditBookingId: credit });
       return;
     }
