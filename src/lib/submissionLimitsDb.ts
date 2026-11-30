@@ -4,12 +4,14 @@ import {
   DAY_MS,
   clientAddress,
   isMissingTable,
+  limitKeyHash,
   takeTicket,
   type LimitScope,
   type LimitStore,
   type StoredHit,
   type SubmissionTicket,
 } from "@/lib/submissionLimits";
+import { takeSignInLinkTicket, type SignInLinkStore } from "@/lib/signInLink";
 
 // The table behind the submission limits (backlog #84, part 6; migration
 // 0011). One row per counted try per key: the form, a keyed hash of the
@@ -41,6 +43,59 @@ class LimitStoreError extends Error {
   }
 }
 
+/** The table as a store: it writes exactly the rows it is handed. */
+function limitStore(supabase: ReturnType<typeof createServiceClient>): LimitStore & SignInLinkStore {
+  return {
+    async insert(rows: { scope: string; key_hash: string }[]) {
+      const { data, error } = await supabase.from("submission_limits").insert(rows).select("id");
+      if (error) {
+        // No table yet (0011), or a kind of row the table does not take yet
+        // (its check, widened by 0015): not set up, never an error.
+        if (isMissingTable(error) || error.code === "23514") return "missing";
+        throw new LimitStoreError(error.code);
+      }
+      return ((data ?? []) as { id: string }[]).map((r) => r.id);
+    },
+    async readWindow(keys, since) {
+      const { data, error } = await supabase
+        .from("submission_limits")
+        .select("id, key_hash, scope, created_at")
+        .in("key_hash", keys)
+        .gt("created_at", since)
+        .limit(5000);
+      if (error) throw new LimitStoreError(error.code);
+      return (data ?? []) as StoredHit[];
+    },
+    async remove(ids) {
+      if (ids.length === 0) return;
+      const { error } = await supabase.from("submission_limits").delete().in("id", ids);
+      if (error) console.error("[submission limits] take-back failed:", error.code ?? "unknown");
+    },
+  };
+}
+
+/**
+ * Count one sign-in link for this account in the table, and say whether it
+ * may go (backlog #108; takeSignInLinkTicket). "missing" when the table
+ * cannot take it yet (migration 0015 has not run) or could not be reached:
+ * the route then counts in the account's metadata, as it did before. The
+ * account reaches the table only as a keyed hash.
+ */
+export async function checkSignInLinkLimit(accountId: string): Promise<boolean | "missing"> {
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret || !accountId) return "missing";
+  try {
+    const ticket = await takeSignInLinkTicket(limitStore(createServiceClient()), {
+      accountKey: limitKeyHash(secret, "account", accountId),
+      now: Date.now(),
+    });
+    return ticket === "missing" ? "missing" : ticket.allowed;
+  } catch (err) {
+    console.error("[sign-in-link] count failed:", err instanceof Error ? err.name : typeof err);
+    return "missing";
+  }
+}
+
 /**
  * Count this try against its network address and its email, and say whether
  * it may go ahead. A refused try is not counted. The caller answers a refusal
@@ -59,31 +114,7 @@ export async function checkSubmissionLimit(
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret) return OPEN_TICKET;
   try {
     const supabase = createServiceClient();
-    const store: LimitStore = {
-      async insert(rows) {
-        const { data, error } = await supabase.from("submission_limits").insert(rows).select("id");
-        if (error) {
-          if (isMissingTable(error)) return "missing";
-          throw new LimitStoreError(error.code);
-        }
-        return ((data ?? []) as { id: string }[]).map((r) => r.id);
-      },
-      async readWindow(keys, since) {
-        const { data, error } = await supabase
-          .from("submission_limits")
-          .select("id, key_hash, scope, created_at")
-          .in("key_hash", keys)
-          .gt("created_at", since)
-          .limit(5000);
-        if (error) throw new LimitStoreError(error.code);
-        return (data ?? []) as StoredHit[];
-      },
-      async remove(ids) {
-        if (ids.length === 0) return;
-        const { error } = await supabase.from("submission_limits").delete().in("id", ids);
-        if (error) console.error("[submission limits] take-back failed:", error.code ?? "unknown");
-      },
-    };
+    const store: LimitStore = limitStore(supabase);
 
     const now = Date.now();
     const ticket = await takeTicket(store, {

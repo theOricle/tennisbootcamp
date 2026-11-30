@@ -20,9 +20,11 @@
 -- booking), and (kind, ref) is unique: a webhook delivered twice writes one
 -- row, and only the delivery that wrote it emails the coach.
 --
--- Additive and idempotent: create ... if not exists, guarded checks. No
--- existing table, column, row or policy is changed. Safe to run twice.
--- Needs nothing from 0014.
+-- It also lets 0011's table count the sign-in link (second part below).
+--
+-- Additive and idempotent: create ... if not exists, guarded checks, and one
+-- check on 0011's table replaced by a wider one. No existing column, row or
+-- policy is changed. Safe to run twice. Needs nothing from 0014.
 --
 -- Until this runs the site behaves as before: a second card payment through
 -- an invitation is still noted on that invitation, and nothing errors. The
@@ -87,11 +89,31 @@ end $$;
 revoke all on table public.payment_flags from public, anon, authenticated;
 grant select, insert, update on table public.payment_flags to service_role;
 
+-- ─── The sign-in link's count joins the counted submissions ───────────────────
+-- The link behind "Email me the sign-in link" is limited to one a minute and
+-- five a day. Its count moves out of the account's user_metadata, which the
+-- account's own session can rewrite, into public.submission_limits (0011),
+-- which only the server can touch. That table's check lists the kinds of row
+-- it takes; this widens the list by one, 'sign_in_link'. Every kind it took
+-- before it still takes, so no existing row can fail the new check. Skipped
+-- when 0011 has not run (the table is not there). Until this runs the insert
+-- is refused by the old check and the code counts in user_metadata, as before.
+do $$ begin
+  if to_regclass('public.submission_limits') is not null then
+    alter table public.submission_limits
+      drop constraint if exists submission_limits_scope_check;
+    alter table public.submission_limits
+      add constraint submission_limits_scope_check
+      check (scope in ('intake', 'book', 'enroll', 'checkout', 'etransfer', 'newsletter', 'interest', 'sign_in_link'));
+  end if;
+end $$;
+
 -- verify:
 -- One row. Expected: table_exists true, rls_on true, policies 1,
 -- deny_rule true, once_index true, every visitor_* and account_* false,
 -- server_read, server_write and server_update true. flags_now is the number
--- of rows: 0 right after the first run.
+-- of rows: 0 right after the first run. sign_in_link_counted is true once
+-- 0011's table takes the sign-in link's rows (null if 0011 has not run).
 select
   to_regclass('public.payment_flags') is not null                                as table_exists,
   coalesce((select c.relrowsecurity from pg_class c
@@ -112,4 +134,6 @@ select
   has_table_privilege('service_role', 'public.payment_flags', 'select')          as server_read,
   has_table_privilege('service_role', 'public.payment_flags', 'insert')          as server_write,
   has_table_privilege('service_role', 'public.payment_flags', 'update')          as server_update,
-  (select count(*) from public.payment_flags)                                    as flags_now;
+  (select count(*) from public.payment_flags)                                    as flags_now,
+  (select pg_get_constraintdef(c.oid) like '%sign_in_link%'
+     from pg_constraint c where c.conname = 'submission_limits_scope_check')     as sign_in_link_counted;

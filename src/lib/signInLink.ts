@@ -10,8 +10,16 @@
 // The link goes to the account's own address and to nothing typed. It is sent
 // only while a credit waits, at most once a minute and five times a day.
 //
-// Pure and client-safe: the words the note shows, and the send rule. The
-// route is src/app/api/auth/sign-in-link/route.ts.
+// Where the sends are counted (backlog #108): in the server's own table of
+// counted submissions (migrations 0011 and 0015), one keyed hash of the
+// account per send, checked and counted in one step (takeSignInLinkTicket).
+// Before, the count sat in the account's user_metadata, which the account's
+// own session can rewrite, and it was read and then written, so two requests
+// at once both passed. Until migration 0015 runs the table refuses the new
+// kind of row, and the route counts in user_metadata as it did.
+//
+// The words the note shows, and the send rules. The route is
+// src/app/api/auth/sign-in-link/route.ts.
 
 /** Why the $20 is not on the account yet. */
 export const CREDIT_WAITING_LEAD =
@@ -86,4 +94,58 @@ export function recordSignInLink(
   const day = utcDay(now);
   const count = record && record.day === day ? record.count + 1 : 1;
   return { [SIGN_IN_LINK_META_KEY]: { day, count, at: new Date(now).toISOString() } };
+}
+
+// ─── The count, in the server's own table ─────────────────────────────────────
+
+/** The kind of row a counted sign-in link is (migration 0015 lets the table take it). */
+export const SIGN_IN_LINK_SCOPE = "sign_in_link";
+
+/** One counted send, as the table gives it back. */
+export type SignInLinkHit = { id: string; key_hash: string; scope: string; created_at: string };
+
+/** Where the sends are counted: the table, or rows in memory in `npm test`. */
+export type SignInLinkStore = {
+  /** Record one send; its ids, or "missing" when the table cannot take it yet. */
+  insert(hits: { scope: typeof SIGN_IN_LINK_SCOPE; key_hash: string }[]): Promise<string[] | "missing">;
+  /** Every hit for these keys newer than `since` (ISO), the caller's own included. */
+  readWindow(keys: string[], since: string): Promise<SignInLinkHit[]>;
+  /** Take these hits back. */
+  remove(ids: string[]): Promise<void>;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Count one send for this account and say whether it may go, in one step: the
+ * send is recorded first and the last day is read after, so of two requests
+ * at the same moment each sees the other and at most one link goes out. A
+ * send inside the minute, or past the day's five, takes its own record back
+ * and is refused, so asking again while refused never pushes the wait out.
+ *
+ * The count is a rolling day, and nothing the account's own session can
+ * write is read. `accountKey` is a keyed hash of the account's id, never the
+ * id itself. "missing": the table cannot take the row yet (migration 0015 has
+ * not run); the caller counts as it did before.
+ */
+export async function takeSignInLinkTicket(
+  store: SignInLinkStore,
+  input: { accountKey: string; now: number }
+): Promise<{ allowed: boolean } | "missing"> {
+  const key = input.accountKey;
+  const ids = await store.insert([{ scope: SIGN_IN_LINK_SCOPE, key_hash: key }]);
+  if (ids === "missing") return "missing";
+  const own = new Set(ids);
+  const window = await store.readWindow([key], new Date(input.now - DAY_MS).toISOString());
+  const earlier = window
+    .filter((hit) => !own.has(hit.id) && hit.scope === SIGN_IN_LINK_SCOPE && hit.key_hash === key)
+    .map((hit) => Date.parse(hit.created_at))
+    .filter((at) => !Number.isNaN(at) && at > input.now - DAY_MS);
+  // A stamp ahead of `now` (clock skew) counts as inside the minute.
+  const insideMinute = earlier.some((at) => input.now - at < SIGN_IN_LINK_COOLDOWN_MS);
+  if (insideMinute || earlier.length >= SIGN_IN_LINK_DAILY_CAP) {
+    await store.remove(ids);
+    return { allowed: false };
+  }
+  return { allowed: true };
 }

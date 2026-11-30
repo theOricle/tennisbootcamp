@@ -12,6 +12,7 @@ import {
   recordSignInLink,
   signInLinkAllowed,
 } from "@/lib/signInLink";
+import { checkSignInLinkLimit } from "@/lib/submissionLimitsDb";
 
 // The sign-in link behind "Email me the sign-in link" (backlog #84, safety
 // review). A signed-in account whose paid assessment was booked under its
@@ -22,7 +23,8 @@ import {
 //   - only a signed-in session may ask, and the link goes to that account's
 //     own address as Supabase holds it: the request names no address;
 //   - it is sent only while such a credit waits, at most once a minute and
-//     five times a day (src/lib/signInLink.ts);
+//     five times a day, counted in the server's own table (backlog #108;
+//     src/lib/signInLink.ts);
 //   - where the link lands is a site-relative path, checked here and again
 //     by the callback.
 
@@ -60,14 +62,22 @@ export async function POST(req: NextRequest) {
     const { data } = await supabase.auth.admin.getUserById(user.id);
     const account = data?.user;
     if (!account?.email) return NextResponse.json({ ok: true });
-    const now = Date.now();
-    const meta = (account.user_metadata ?? {}) as Record<string, unknown>;
     // Inside the minute or over the day's cap: the earlier link is in the
     // inbox already, so the answer is the same and nothing more is sent.
-    if (!signInLinkAllowed(meta, now)) return NextResponse.json({ ok: true });
-    await supabase.auth.admin.updateUserById(user.id, {
-      user_metadata: { ...meta, ...recordSignInLink(meta, now) },
-    });
+    // Counted in the server's own table, in one step (backlog #108): nothing
+    // the account's session can rewrite is read.
+    const counted = await checkSignInLinkLimit(user.id);
+    if (counted === false) return NextResponse.json({ ok: true });
+    if (counted === "missing") {
+      // Migration 0015 has not run: the count as it was, in the account's
+      // metadata.
+      const now = Date.now();
+      const meta = (account.user_metadata ?? {}) as Record<string, unknown>;
+      if (!signInLinkAllowed(meta, now)) return NextResponse.json({ ok: true });
+      await supabase.auth.admin.updateUserById(user.id, {
+        user_metadata: { ...meta, ...recordSignInLink(meta, now) },
+      });
+    }
 
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://tennisbootcamp-seven.vercel.app";
     const landing = encodeURIComponent(next);

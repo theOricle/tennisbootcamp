@@ -75,7 +75,7 @@ export type LimitHit = { keyHash: string; scope: LimitScope | string; createdAt:
  * address nor the email is ever stored; the same value always gives the same
  * hash, so it can be counted.
  */
-export function limitKeyHash(secret: string, kind: "address" | "email", value: string): string {
+export function limitKeyHash(secret: string, kind: "address" | "email" | "account", value: string): string {
   return createHmac("sha256", secret).update(`tb-submission-limits:v1:${kind}:${value}`).digest("hex");
 }
 

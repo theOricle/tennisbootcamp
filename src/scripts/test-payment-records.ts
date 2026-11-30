@@ -61,6 +61,14 @@ function cohortRow(id: string, over: Record<string, unknown> = {}) {
     ...over,
   };
 }
+import {
+  SIGN_IN_LINK_DAILY_CAP,
+  recordSignInLink,
+  signInLinkAllowed,
+  takeSignInLinkTicket,
+  type SignInLinkHit,
+  type SignInLinkStore,
+} from "../lib/signInLink";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -315,9 +323,92 @@ async function main() {
     check("…with a typed name escaped in the HTML", !email.html.includes("<b>Reyes</b>") && email.html.includes("&lt;b&gt;Reyes"));
 
     const migration = read("supabase/migrations/0015_payment_flags.sql");
-    check("migration 0015 is additive and idempotent, server only, with a verify block", /create table if not exists public\.payment_flags/.test(migration) && /create unique index if not exists payment_flags_once/.test(migration) && /enable row level security/.test(migration) && /revoke all on table public\.payment_flags from public, anon, authenticated/.test(migration) && migration.includes("-- verify:") && !/\bdrop\b/i.test(statements(migration)));
+    check("migration 0015 is additive and idempotent, server only, with a verify block", /create table if not exists public\.payment_flags/.test(migration) && /create unique index if not exists payment_flags_once/.test(migration) && /enable row level security/.test(migration) && /revoke all on table public\.payment_flags from public, anon, authenticated/.test(migration) && migration.includes("-- verify:"));
+    // The one thing it replaces is the check on which kinds of row 0011's table takes, by a wider one (point 4).
+    check("…and it drops nothing but that one check, to widen it", (statements(migration).match(/\bdrop\b[^;]*/gi) ?? []).every((d) => /^drop\s+constraint if exists submission_limits_scope_check$/i.test(d.trim())));
     check("the webhook runs the step on every delivery of a live payment", read("src/app/api/webhooks/stripe/route.ts").includes("noteDoublePayments: async (duplicateInviteIds)"));
     check("a refund of the payment clears its line", read("src/lib/paymentReversal.ts").includes("resolvePaymentFlags({ stripeSessionId: sessionId })"));
+  }
+
+  console.log("\n4. The sign-in link's limit is counted on the server, in one step");
+  {
+    /** The table in memory: `at` is the clock a new row is stamped with. */
+    function memoryStore(opts: { takes?: boolean } = {}) {
+      const rows: SignInLinkHit[] = [];
+      let serial = 0;
+      const store: SignInLinkStore & { rows: SignInLinkHit[]; at: number } = {
+        rows,
+        at: 0,
+        async insert(hits) {
+          if (opts.takes === false) return "missing";
+          return hits.map((hit) => {
+            const id = `hit-${++serial}`;
+            rows.push({ id, key_hash: hit.key_hash, scope: hit.scope, created_at: new Date(store.at).toISOString() });
+            return id;
+          });
+        },
+        async readWindow(keys, since) {
+          return rows.filter((r) => keys.includes(r.key_hash) && r.created_at > since).map((r) => ({ ...r }));
+        },
+        async remove(ids) {
+          for (const id of ids) {
+            const i = rows.findIndex((r) => r.id === id);
+            if (i !== -1) rows.splice(i, 1);
+          }
+        },
+      };
+      return store;
+    }
+    const T0 = Date.parse("2026-12-01T15:00:00Z");
+    const MIN = 60 * 1000;
+    const ask = async (store: ReturnType<typeof memoryStore>, at: number, accountKey = "a".repeat(64)) => {
+      store.at = at;
+      const answer = await takeSignInLinkTicket(store, { accountKey, now: at });
+      return answer === "missing" ? "missing" : answer.allowed;
+    };
+
+    const store = memoryStore();
+    check("the first link goes out", (await ask(store, T0)) === true);
+    check("a second inside the minute does not", (await ask(store, T0 + 30_000)) === false);
+    check("a refused ask is not counted", store.rows.length === 1);
+    check("after the minute the next one goes", (await ask(store, T0 + MIN + 1)) === true);
+    for (let i = 2; i < 5; i++) await ask(store, T0 + i * 2 * MIN);
+    check("five go out in a day", store.rows.length === SIGN_IN_LINK_DAILY_CAP);
+    check("the sixth does not, however long after the last", (await ask(store, T0 + 10 * 60 * MIN)) === false);
+    check("…and asking while refused never pushes the wait out", store.rows.length === SIGN_IN_LINK_DAILY_CAP);
+    check("a day after the first, one more goes", (await ask(store, T0 + 24 * 60 * MIN + 1)) === true);
+    check("another account is counted on its own", (await ask(store, T0 + 30_000, "b".repeat(64))) === true);
+
+    // Checked and counted in one step: two asks at the same moment.
+    const racing = memoryStore();
+    racing.at = T0;
+    const both = await Promise.all([
+      takeSignInLinkTicket(racing, { accountKey: "c".repeat(64), now: T0 }),
+      takeSignInLinkTicket(racing, { accountKey: "c".repeat(64), now: T0 }),
+    ]);
+    const sent = both.filter((b) => b !== "missing" && b.allowed).length;
+    check("two asks at the same moment never both send (read-then-write let both through)", sent <= 1, both);
+    check("…and the very next ask after the minute goes", (await ask(racing, T0 + MIN + 1, "c".repeat(64))) === true);
+
+    // What the account's own session can rewrite is not read.
+    const wiped = recordSignInLink({}, T0);
+    check("the old count sat in metadata the account can rewrite", signInLinkAllowed({}, T0 + 1) === true && signInLinkAllowed(wiped, T0 + 1) === false);
+    const counted = memoryStore();
+    await ask(counted, T0);
+    check("the new count takes no metadata, so wiping it resets nothing", takeSignInLinkTicket.length === 2 && (await ask(counted, T0 + 1)) === false);
+
+    check("before migration 0015 the table refuses the row and the answer is 'not set up'", (await ask(memoryStore({ takes: false }), T0)) === "missing");
+
+    const route = read("src/app/api/auth/sign-in-link/route.ts");
+    const tableFirst = route.indexOf("checkSignInLinkLimit(user.id)");
+    check("the route counts in the table first", tableFirst > 0 && tableFirst < route.indexOf("signInLinkAllowed(meta, now)"));
+    check("…and reads or writes the account's metadata only when the table is not set up", /if \(counted === "missing"\) \{[\s\S]*?signInLinkAllowed\(meta, now\)[\s\S]*?updateUserById/.test(route) && route.split("updateUserById").length === 2);
+    const db = read("src/lib/submissionLimitsDb.ts");
+    check("the account reaches the table only as a keyed hash", db.includes('accountKey: limitKeyHash(secret, "account", accountId)'));
+    check("a row the table's check refuses reads as not set up, never an error", db.includes('error.code === "23514"'));
+    const migration = read("supabase/migrations/0015_payment_flags.sql");
+    check("migration 0015 lets the table take the sign-in link's rows, and every kind it took before", ["intake", "book", "enroll", "checkout", "etransfer", "newsletter", "interest", "sign_in_link"].every((scope) => new RegExp(`check \\(scope in \\([^)]*'${scope}'`).test(migration)));
+    check("the helper stays safe for the browser: no server import", !/node:crypto|server-only/.test(read("src/lib/signInLink.ts")));
   }
 
   console.log("\nWiring");
