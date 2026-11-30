@@ -34,6 +34,7 @@ import {
 import {
   comingUp,
   enrolledGroups,
+  groupNameFor,
   groupNotes,
   timesLine,
   type ComingUpItem,
@@ -62,7 +63,8 @@ import { PlayerTimes } from "./PlayerTimes";
 // welcome as a plain heading with "Edit profile"; the next step, the page's
 // one card with a lime button, and only when there is something to do;
 // "Coming up", every dated item; one card per group with each player's own
-// status; groups with dates, the /programs cards; one players section (level
+// status; groups with dates, the /programs cards; groups open at a player's
+// level (private blocks); one players section (level
 // emblem, the week as one line, "Edit times" opens the grid, "Add another
 // player"); suggestions only when no group with dates is listed. Under the
 // next step every section reads heading left, content right from lg, the
@@ -168,9 +170,23 @@ function Chevron({ className = "" }: { className?: string }) {
   );
 }
 
-/** "e-transfer" never breaks at its hyphen. */
+const NBSP = "\u00a0";
+/** No break here, and nothing drawn: what keeps a time range whole after its dash. */
+const WORD_JOINER = String.fromCharCode(0x2060);
+/** A date as the page writes one, with its day and time when they ride along: "Jan 16", "Sat Dec 5 at 10:20am", "Fri, Nov 27, 6pm". */
+const DATE_PHRASE =
+  /\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),? )?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:(?:,| at) \d{1,2}(?::\d{2})?(?:am|pm))?/g;
+/** The dash inside a time range as the cards write one: "7–8pm", "11am–12pm", "6:30–7:30pm". */
+const RANGE_DASH = /(\d(?::\d{2})?(?:am|pm)?)–(?=\d)/g;
+
+/**
+ * Kept whole on a narrow screen: "e-transfer" never breaks at its hyphen, a
+ * date never breaks inside itself ("Nov" / "14") and a time range never at
+ * its dash ("7–" / "8pm"), as on the group cards; the line breaks before
+ * them instead.
+ */
 function keepWhole(text: string): string {
-  return text.replace(/e-transfer/g, "e‑transfer");
+  return text.replace(/e-transfer/g, "e‑transfer").replace(DATE_PHRASE, (date) => date.split(" ").join(NBSP)).replace(RANGE_DASH, `$1–${WORD_JOINER}`);
 }
 
 // ─── A section: heading left, content right from lg ─────────────────────────
@@ -196,7 +212,7 @@ function Section({
         <Heading id={`${id}-heading`} className="text-balance">
           {title}
         </Heading>
-        {sub && <p className="mt-2 max-w-md text-[15px] text-white/70">{sub}</p>}
+        {sub && <p className="mt-2 max-w-md text-pretty text-[15px] text-white/70">{sub}</p>}
       </div>
       <div className="min-w-0">{children}</div>
     </section>
@@ -272,12 +288,12 @@ function ComingUpList({ items }: { items: ComingUpItem[] }) {
         <li key={item.id} className="flex items-start gap-5 py-3.5">
           <p className="w-[3.75rem] shrink-0 tabular-nums">
             <span className="block text-xs text-white/60">{item.weekday}</span>
-            <span className="block text-[15px] font-semibold text-white">{item.day}</span>
+            <span className="block text-[15px] font-semibold text-white">{keepWhole(item.day)}</span>
           </p>
           <div className="min-w-0">
             <p className="text-[15px] font-semibold text-white">
               {item.title}
-              <span className="whitespace-nowrap font-normal tabular-nums text-white/75"> · {item.time}</span>
+              <span className="whitespace-nowrap font-normal tabular-nums text-white/75"> · {keepWhole(item.time)}</span>
             </p>
             <p className="text-sm text-white/70">{item.detail}</p>
           </div>
@@ -320,13 +336,13 @@ function GroupFacts({ group }: { group: EnrolledGroup }) {
       {group.dates && (
         <li className="flex items-start gap-2 font-medium tabular-nums text-white">
           <CalendarIcon className={FACT_GLYPH} />
-          {group.dates}
+          {keepWhole(group.dates)}
         </li>
       )}
       {group.days && (
         <li className="flex items-start gap-2 tabular-nums">
           <ClockIcon className={FACT_GLYPH} />
-          {group.days}
+          {keepWhole(group.days)}
         </li>
       )}
       {club && (
@@ -343,12 +359,12 @@ function ClassRow({ row, replaces, muted = false }: { row: CohortSessionRow; rep
   return (
     <li className={`flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm tabular-nums ${muted ? "text-white/60" : "text-white/80"}`}>
       <span className="w-[6.5rem] shrink-0 font-medium">
-        {dayNameForDate(row.session_date)} {fmtMonthDay(row.session_date)}
+        {keepWhole(`${dayNameForDate(row.session_date)} ${fmtMonthDay(row.session_date)}`)}
       </span>
-      <span>{formatClassHours(row.start_time.slice(0, 5), row.end_time.slice(0, 5))}</span>
+      <span>{keepWhole(formatClassHours(row.start_time.slice(0, 5), row.end_time.slice(0, 5)))}</span>
       {row.makeup_for && (
         <span className={`${CHIP_BASE} bg-sky-400/15 text-sky-200`}>
-          Make-up{replaces ? `, replaces ${fmtMonthDay(replaces.session_date)}` : ""}
+          {keepWhole(`Make-up${replaces ? `, replaces ${fmtMonthDay(replaces.session_date)}` : ""}`)}
         </span>
       )}
     </li>
@@ -465,7 +481,7 @@ function PlayerRow({
             {player.full_name?.trim() || "Unnamed player"}
           </Heading>
           {meta && <p className="mt-0.5 text-sm text-white/60">{meta}</p>}
-          <p className="mt-1 text-sm text-white/85">{levelLine(player, placed)}</p>
+          <p className="mt-1 text-sm text-white/85">{keepWhole(levelLine(player, placed))}</p>
           <div className="mt-1.5">
             <PlayerTimes
               participantId={player.id}
@@ -592,6 +608,11 @@ export function DashboardView(props: DashboardViewProps) {
     now,
     shown: step.shown,
   });
+  // "Groups with dates" with no card says the one line that is true ("No
+  // group has dates yet."), and only when no group is listed anywhere on the
+  // page: a group under "Open at your level" has dates, so the section is
+  // left out while one is listed there.
+  const showOpenGroups = signedInOpenCards(openGroups).length > 0 || openForTier.length === 0;
   // Suggestions only when no group with dates is listed.
   const showSuggestions = suggestions.length > 0 && signedInOpenCards(openGroups).length === 0;
   // The e-transfer step already says the spot is held; the card's chip is enough.
@@ -636,27 +657,23 @@ export function DashboardView(props: DashboardViewProps) {
         {/* Groups with dates: the same cards as /programs, each "Enroll" an
             outline under the next step. With none listed, the one line that
             is true. */}
-        <Section id="open-groups" title={OPEN_GROUPS_HEADING}>
-          <OpenGroupsList
-            cards={openGroups}
-            quiet
-            blocksOpen={anyGroupOpen}
-            whom={whom}
-            empty="line"
-            notifyHref={NOTIFY_HREF}
-          />
-        </Section>
+        {showOpenGroups && (
+          <Section id="open-groups" title={OPEN_GROUPS_HEADING}>
+            <OpenGroupsList cards={openGroups} quiet blocksOpen={anyGroupOpen} whom={whom} empty="line" notifyHref={NOTIFY_HREF} />
+          </Section>
+        )}
 
-        {/* Open cohorts a player's level admits (audit M27), private blocks only. */}
+        {/* Open groups a player's level admits (audit M27), private blocks
+            only, in a family's words: the group by its name, never the
+            program's title. */}
         {openForTier.length > 0 && (
           <Section
             id="open-for-tier"
-            title={voice === "you" ? "Open for your tier" : several ? "Open for your players" : `Open for ${possessive(names[0] ?? "your player")} tier`}
-            sub="Cohorts whose level band fits, with room left."
+            title={voice === "you" ? "Open at your level" : several ? "Open at your players' levels" : `Open at ${possessive(names[0] ?? "your player")} level`}
+            sub={`Groups with spots left at the ${several ? "levels" : "level"} our coaches set.`}
           >
             <div className="space-y-3">
               {openForTier.map(({ cohort, players: fits }) => {
-                const program = programs.find((p) => p.id === cohort.programId);
                 const first = fits[0];
                 const firstLevel = levelNumber(first?.level);
                 const fitNames = fits.map((p) => (p.id === self?.id ? "you" : firstNameOf(p.full_name) || "your player"));
@@ -664,9 +681,9 @@ export function DashboardView(props: DashboardViewProps) {
                   <article key={cohort.id} className={`${CARD_CLASS} p-5 md:p-6`}>
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <Heading as="h3">{program?.title ?? cohort.programId}</Heading>
+                        <Heading as="h3">{groupNameFor(cohort, programs)}</Heading>
                         <p className="mt-1 text-sm text-white/70">
-                          Starts {fmtMonthDay(cohort.startDate)} · {cohort.weeks} week{cohort.weeks === 1 ? "" : "s"} · {weeklySlots(cohort)}
+                          Starts {keepWhole(fmtMonthDay(cohort.startDate))} · {cohort.weeks} week{cohort.weeks === 1 ? "" : "s"} · {keepWhole(weeklySlots(cohort))}
                         </p>
                         {named && <p className="mt-1 text-sm font-semibold text-white/85">Fits {namesList(fitNames)}</p>}
                       </div>

@@ -26,7 +26,9 @@
 //      booking, another held spot's deadline, each group's next class) is a
 //      row in "Coming up" under the next step, soonest first, with no cap
 //      (backlog #105; they were lines inside the step, three at most); never
-//      the item the step shows; no section when there is nothing.
+//      the item the step shows; no section when there is nothing. A block
+//      whose dates aren't set yet lists no class: its step says they are
+//      coming.
 // Every check catches its own error, so each reports on its own. Exits
 // non-zero on any failure. Never spells the cohort length or total.
 
@@ -82,8 +84,8 @@ const ROOT = process.cwd();
 /** A source file, its line endings normalised. */
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
 const count = (hay: string, needle: string) => hay.split(needle).length - 1;
-/** The words a piece of markup shows, in order. */
-const words = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+/** The words a piece of markup shows, in order (the word joiner that keeps a time range whole draws nothing). */
+const words = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, " ").split(String.fromCharCode(0x2060)).join("").replace(/\s+/g, " ").trim();
 /** The lime links in a piece of markup. */
 const limeLinks = (html: string) => (html.match(/<a [^>]*>[\s\S]*?<\/a>/g) ?? []).filter((a) => a.includes("bg-[#B4E655]"));
 /** A waiting e-transfer's labelled facts, read as the one line they were: amount, recipient, message, then the detail. */
@@ -573,10 +575,24 @@ console.log("5. Every other dated item: a row in Coming up, under the next step"
       lines(makeup) === JSON.stringify(["Sat Dec 5 · Make-up class · 1–2pm"])
     );
   });
-  check("a paid block with no dated rows yet still shows its first class, from the block's own first day and time", () =>
-    lines(base({ enrollments: [paid], invites: [leoTransfer] })) === JSON.stringify(["Sat Jan 16 · First class · 12–1pm"]),
-    () => lines(base({ enrollments: [paid], invites: [leoTransfer] }))
+  // A paid block whose dates aren't generated yet: the next step says
+  // "Session dates are coming.", so nothing on the page gives a class a date.
+  const datesComing = base({ enrollments: [paid] });
+  check("a paid block with no dated classes yet lists no class in Coming up, whatever the card leads with", () =>
+    coming(base({ enrollments: [paid], invites: [leoTransfer] })).length === 0 && coming(datesComing).length === 0,
+    () => `${lines(base({ enrollments: [paid], invites: [leoTransfer] }))} | ${lines(datesComing)}`
   );
+  check("…the step says the dates are coming, the class days in the cards' time style, and no class is shown with a date", () => {
+    const step = nextStepFor(datesComing);
+    const page = dashboard(step, { ...household, enrollments: [paid], cohorts: [YOUTH, ADULT], now: NOW });
+    return (
+      step.kind === "dates-coming" &&
+      step.headline === "Session dates are coming." &&
+      step.detail === "Youth Bootcamps trains Saturdays 12–1pm. Our coaches confirm the dates once the group is set." &&
+      !page.includes('id="coming-up"') &&
+      !/First class|Next class|Make-up class|Class dates/.test(words(page))
+    );
+  }, () => words(dashboard(nextStepFor(datesComing), { ...household, enrollments: [paid], cohorts: [YOUTH, ADULT], now: NOW })).slice(0, 600));
   check("a pending or cancelled enrollment is nothing booked: no class row", () =>
     coming(base({ enrollments: [{ ...paid, status: "pending" }], sessionsByCohort: { coh_youth: [mayaClass] } })).length === 0 &&
     coming(base({ enrollments: [paid], sessionsByCohort: { coh_youth: [mayaClass] }, cohorts: [{ ...YOUTH, dbStatus: "cancelled" }, ADULT] })).length === 0

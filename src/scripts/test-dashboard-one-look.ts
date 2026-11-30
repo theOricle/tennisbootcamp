@@ -15,7 +15,10 @@
 //      section, suggestions only when no group with dates is listed. One
 //      lime button at most, no capital label, no arrow after a link's words,
 //      the group's name and never the coach's block label (the e-transfer
-//      message keeps it: payments are matched by it).
+//      message keeps it: payments are matched by it). One time style, the
+//      cards' own ("7–8pm", "6pm"), and every date and time range the page
+//      draws kept whole on a narrow screen. "Open at your level" names each group as its card
+//      does, and "Groups with dates" is left out while it lists one.
 //   5. A full block's "Notify me" still leads to a newsletter line.
 // Every check catches its own error, so each reports on its own. Exits
 // non-zero on any failure. Never spells the cohort length or total.
@@ -28,7 +31,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { COHORT_TOTAL, COHORT_TOTAL_CENTS, COHORT_WEEKS, formatDollars, listedPrograms, programGroups, programs } from "../content/programs";
+import { COHORT_LENGTH, COHORT_TOTAL, COHORT_TOTAL_CENTS, COHORT_WEEKS, formatDollars, listedPrograms, programGroups, programs } from "../content/programs";
 import { NEWSLETTER_ANCHOR } from "../content/site";
 import {
   BAND_HOURS,
@@ -79,13 +82,17 @@ function check(name: string, test: () => boolean, detail?: () => string) {
 const ROOT = process.cwd();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
 const count = (hay: string, needle: string) => hay.split(needle).length - 1;
-/** The words a piece of markup shows, in order. */
+/** What the page puts after a time range's dash so the range never breaks there; it draws nothing. */
+const WORD_JOINER = String.fromCharCode(0x2060);
+/** The words a piece of markup shows, in order (the word joiner draws nothing). */
 const words = (html: string) =>
   html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/&amp;/g, "&")
+    .split(WORD_JOINER)
+    .join("")
     .replace(/\s+/g, " ")
     .trim();
 /** The lime buttons in a piece of markup. */
@@ -420,8 +427,8 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
   }, () => words(stepCard(html)));
   check("…the message keeps the coach's block label, which payments are matched by; it shows nowhere else on the page", () => count(text, "Winter Saturday") === 1 && words(stepCard(html)).includes("Message Leo Reyes – Winter Saturday"));
   check("…with nothing to do while it waits, the card has no button, and the $20 is said once", () => limeButtons(html).length === 0 && !stepCard(html).includes("<a ") && count(text, "$20") === 1);
-  check("Coming up lists the assessment and the paid player's first class, soonest first", () =>
-    words(part(html, "coming-up")) === "Coming up Sat Dec 5 Leo's assessment · 10:20am 20 minutes on court · Newtonbrook Tennis Club Sat Jan 16 First class · 1–2pm Intermediate Youth Bootcamp · Maya",
+  check("Coming up lists the assessment; the paid player's block has no dated classes yet, so it lists no class", () =>
+    words(part(html, "coming-up")) === "Coming up Sat Dec 5 Leo's assessment · 10:20am 20 minutes on court · Newtonbrook Tennis Club",
     () => words(part(html, "coming-up"))
   );
   check("one card for the group both children are in, by its name on /programs, each with their own status", () => {
@@ -483,10 +490,20 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
 {
   const { html, step, text } = heldSpot;
   check("a held spot: the deadline is the heading, Claim my spot the one lime button, and its block is not offered again below", () =>
-    step.kind === "invite" && words(stepCard(html)).startsWith("Your spot is held until Fri, Nov 27, 6:00pm.") && limeButtons(html).length === 1 && words(limeButtons(html)[0]) === "Claim my spot" && !part(html, "open-groups").includes("/enroll/coh_adult_nov") && part(html, "open-groups").includes("/enroll/coh_adult_int"),
+    step.kind === "invite" && words(stepCard(html)).startsWith("Your spot is held until Fri, Nov 27, 6pm.") && limeButtons(html).length === 1 && words(limeButtons(html)[0]) === "Claim my spot" && !part(html, "open-groups").includes("/enroll/coh_adult_nov") && part(html, "open-groups").includes("/enroll/coh_adult_int"),
     () => text.slice(0, 400)
   );
-  const second = page({ ...family, enrollments: [enrollment({ id: "e_maya" })], invites: [invite({ id: "a", expires_at: "2026-11-27T23:00:00.000Z" }), invite({ id: "b", cohort_id: "coh_adult_nov", participant_id: "p_maya", token: "t2", expires_at: "2026-11-28T17:00:00.000Z" })], bookings: [leoDec5] });
+  check("…the deadline reads 6pm, as Coming up writes it, and stays whole on a narrow screen", () =>
+    step.headline === "Your spot is held until Fri, Nov 27, 6pm." && stepCard(html).includes("Fri, Nov 27, 6pm"),
+    () => step.headline
+  );
+  check("…its line names the group as its card does, with the card's class time", () =>
+    step.detail === `Novice Adult Bootcamp. Wednesdays 7–8pm, starting Jan 13. ${formatDollars(COHORT_TOTAL)} for the ${COHORT_LENGTH}.`,
+    () => step.detail
+  );
+  // Maya's block with its first class dated, so a class row sits beside the hold and the assessment.
+  const youthFirst = classRow("y1", "2027-01-16", { cohort_id: "coh_youth", start_time: "13:00:00", end_time: "14:00:00" });
+  const second = page({ ...family, enrollments: [enrollment({ id: "e_maya" })], sessionsByCohort: { coh_youth: [youthFirst] }, invites: [invite({ id: "a", expires_at: "2026-11-27T23:00:00.000Z" }), invite({ id: "b", cohort_id: "coh_adult_nov", participant_id: "p_maya", token: "t2", expires_at: "2026-11-28T17:00:00.000Z" })], bookings: [leoDec5] });
   check("a second held spot's deadline is a row in Coming up, with every other dated item", () =>
     words(part(second.html, "coming-up")) === "Coming up Sat Nov 28 Maya's held spot · until 12pm Novice Adult Bootcamp Sat Dec 5 Leo's assessment · 10:20am 20 minutes on court · Newtonbrook Tennis Club Sat Jan 16 First class · 1–2pm Intermediate Youth Bootcamp · Maya",
     () => words(part(second.html, "coming-up"))
@@ -511,28 +528,64 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
   check("…and a make-up that is the next class reads Make-up class in Coming up", () => words(part(leadsElse.html, "coming-up")).includes("Thu Dec 24 Make-up class · 7–8pm Intermediate Adult Bootcamp"), () => words(part(leadsElse.html, "coming-up")));
 }
 {
-  const { html } = testEnrollment;
+  const { html, step, text } = testEnrollment;
   check("a test enrollment says so on its chip and in one line: no money was taken", () => {
     const mine = words(part(html, "my-programs"));
     return mine.endsWith("Sam Patel Test enrollment A test enrollment: no money was taken.") && mine.startsWith("Your group Novice , tier 2 of 5, levels 2.0–2.5 Novice Adult Bootcamp Jan 13 – Feb 17 Wednesdays 7–8pm");
   }, () => words(part(html, "my-programs")));
+  check("…its block has no dated classes yet: the step says the dates are coming, and no class is shown with a date", () =>
+    step.kind === "dates-coming" &&
+    words(stepCard(html)) === "Session dates are coming. Adult Bootcamps trains Wednesdays 7–8pm. Our coaches confirm the dates once the group is set." &&
+    !html.includes('id="coming-up"') &&
+    !/First class|Next class|Make-up class|Class dates/.test(text),
+    () => `${words(stepCard(html))} | ${words(part(html, "coming-up"))}`
+  );
   const cancelled = page({ ...family, cohorts: [{ ...YOUTH, dbStatus: "cancelled" }], enrollments: [enrollment({ id: "e1" }), enrollment({ id: "e2", participant_name: "Leo Reyes" })] });
   check("a state's line is said once however many players share it", () => count(words(part(cancelled.html, "my-programs")), "This cohort was cancelled. Our coaches will contact you directly.") === 1 && count(part(cancelled.html, "my-programs"), ">Cancelled<") === 2);
   const groups = enrolledGroups([enrollment({ id: "e1", status: "pending" }), enrollment({ id: "e2", participant_name: "Leo Reyes" })], [YOUTH], progs);
   check("…and the e-transfer step's own line is not repeated on the card under it", () => groupNotes(groups[0], ["etransfer-pending"]).length === 0 && groupNotes(groups[0]).join() === "The spot is held while our coaches confirm the e-transfer arrived.");
 }
 {
-  const { html } = openForTier;
-  check("Open for your tier keeps its place under Groups with dates, in the same layout, its Enroll an outline", () => {
+  const { html, text } = openForTier;
+  /** What a sighted reader sees: the words, less the screen-reader-only ones. */
+  const seen = (markup: string) => words(markup.replace(/<span class="sr-only">[\s\S]*?<\/span>/g, " "));
+  check("Open at your level: each group by its card's name, in a family's words, above the players, its Enroll an outline", () => {
     const tier = part(html, "open-for-tier");
     return (
-      at(html, 'id="open-groups"') < at(html, 'id="open-for-tier"') &&
       at(html, 'id="open-for-tier"') < at(html, 'id="availability"') &&
-      words(tier).startsWith("Open for your tier Cohorts whose level band fits, with room left. Adult Bootcamps Starts Jan 12") &&
+      words(tier).startsWith(`Open at your level Groups with spots left at the level our coaches set. Intermediate Adult Bootcamp Starts Jan 12 · ${COHORT_WEEKS} weeks · Tuesdays 7–8pm`) &&
+      !/cohort|tier|band/i.test(seen(tier)) &&
       /<a [^>]*href="\/enroll\/coh_private"[^>]*>Enroll<\/a>/.test(tier) &&
       !(tier.match(/<a [^>]*href="\/enroll\/coh_private"[^>]*>/) ?? [""])[0].includes("bg-[#B4E655] ")
     );
   }, () => words(part(html, "open-for-tier")));
+  check("…with a group listed there, Groups with dates is left out: No group has dates yet. shows only when no group is listed", () =>
+    !html.includes('id="open-groups"') && !text.includes("No group has dates yet.") && !text.includes("No group with dates is open"),
+    () => words(part(html, "open-groups"))
+  );
+  const both = page({
+    self: { ...samQuiz, level: 3 },
+    players: [{ ...samQuiz, level: 3 }],
+    roster: [{ ...samQuiz, level: 3 }],
+    voice: "you",
+    openBlocks: [ADULT_INT],
+    view: { openForTier: [{ cohort: PRIVATE, players: [{ ...samQuiz, level: 3 }] }] },
+  });
+  check("…and with groups in both, Groups with dates comes first and Open at your level keeps its place under it", () =>
+    at(both.html, 'id="open-groups"') > -1 && at(both.html, 'id="open-groups"') < at(both.html, 'id="open-for-tier"') && part(both.html, "open-groups").includes("/enroll/coh_adult_int")
+  );
+  const household = page({
+    self: dana,
+    players: [dana, { ...maya, level: 3 }, leo],
+    roster: [{ ...maya, level: 3 }, leo],
+    voice: "named",
+    view: { openForTier: [{ cohort: { ...PRIVATE, programId: "youth-programs" }, players: [{ ...maya, level: 3 }, leo] }] },
+  });
+  check("…a family reads its players' levels, the group by its name and who it fits", () =>
+    words(part(household.html, "open-for-tier")).startsWith("Open at your players' levels Groups with spots left at the levels our coaches set. Intermediate Youth Bootcamp Starts Jan 12") &&
+    words(part(household.html, "open-for-tier")).includes("Fits Maya and Leo"),
+    () => words(part(household.html, "open-for-tier"))
+  );
 }
 {
   const error = renderToStaticMarkup(createElement(DashboardErrorState));
@@ -573,6 +626,21 @@ for (const [name, state] of Object.entries(STATES)) {
     return !nested;
   });
   check(`${name}: every heading is on the one scale`, () => (html.match(/<h[1-6][^>]*>/g) ?? []).every((h) => /text-(3xl|2xl|lg) font-semibold/.test(h)), () => (html.match(/<h[1-6][^>]*>/g) ?? []).filter((h) => !/text-(3xl|2xl|lg) font-semibold/.test(h)).join(" "));
+  // The cards' time style: "7–8pm" and "6pm", never "7pm–8pm" or "6:00pm"
+  // ("11am–12pm" keeps both, since the hours cross noon).
+  const wrongTime = /\d(?::\d{2})?(am|pm)–\d{1,2}(?::\d{2})?\1|\d:00(?:am|pm)/g;
+  check(`${name}: one time style, the cards' own`, () => !wrongTime.test(text), () => (text.match(wrongTime) ?? []).join(" | "));
+  // Every date the page draws itself stays whole on a narrow screen ("Nov 14",
+  // never "Nov" / "14"); the /programs cards under Groups with dates keep
+  // theirs with their own nowrap spans.
+  const own = html.replace(part(html, "open-groups"), "").replace(/<[^>]+>/g, "\n");
+  const broken = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d/g;
+  check(`${name}: every date is kept whole`, () => !broken.test(own), () => (own.match(broken) ?? []).join(" | "));
+  // …and every time range it draws never breaks at its dash ("7–" / "8pm"),
+  // as on the group cards: the word joiner follows the dash.
+  const ranges = own.match(/\d(?::\d{2})?(?:am|pm)?–\S?\d{1,2}(?::\d{2})?(?:am|pm)/g) ?? [];
+  const open = ranges.filter((range) => !range.includes(`–${WORD_JOINER}`));
+  check(`${name}: every time range is kept whole`, () => open.length === 0, () => open.join(" | "));
 }
 check("the coach's block label never names a group on the page: only an e-transfer's message carries it", () =>
   Object.values(STATES).every((s) => ["Winter Sunday", "Winter Wednesday", "Fall Thursday", "Winter Tuesday"].every((label) => !s.text.includes(label)))

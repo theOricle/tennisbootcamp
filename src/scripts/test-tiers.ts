@@ -411,8 +411,8 @@ const indexSrc = read("src/components/tiers/index.tsx");
 check("TierStatus and UnrankedChip are gone", !indexSrc.includes("export function TierStatus") && !indexSrc.includes("export function UnrankedChip") && !indexSrc.toLowerCase().includes("unranked — book your assessment"));
 check("nothing imports TierStatus or UnrankedChip", ["src/app/dashboard/DashboardView.tsx", "src/app/profile/page.tsx", "src/app/admin/tiers/TierGallery.tsx"].every((f) => !/\b(TierStatus|UnrankedChip)\b/.test(read(f))));
 const dash = read("src/app/dashboard/DashboardView.tsx");
-// Backlog #105: the level is one line beside the player's emblem, in the one players section.
-check("dashboard: each player's level is one line beside the emblem, in the players section", dash.includes('id="availability"') && dash.includes("<TierEmblem") && dash.includes("{levelLine(player, placed)}") && dash.includes('"No level yet. Our coaches confirm it on court in week one."') && !dash.includes("RankCard") && !dash.includes("Your players' tiers"));
+// Backlog #105: the level is one line beside the player's emblem, in the one players section, its date kept whole.
+check("dashboard: each player's level is one line beside the emblem, in the players section", dash.includes('id="availability"') && dash.includes("<TierEmblem") && dash.includes("{keepWhole(levelLine(player, placed))}") && dash.includes('"No level yet. Our coaches confirm it on court in week one."') && !dash.includes("RankCard") && !dash.includes("Your players' tiers"));
 check("dashboard: no badge in the header or the side card", !dash.includes("TierBadge") && !dash.includes("<TierChip") && !/Unranked\s*<\/span>/.test(dash));
 check("dashboard: one card per group with its level tag and each player's own chip; no age chips, no strip plate", dash.includes("enrolledGroups(enrollments, cohorts, programs)") && dash.includes("<LevelTag level={group.level} plain />") && dash.includes("const chip = ENROLLMENT_CHIP[p.state];") && !dash.includes("AgeBandChips") && !dash.includes('frame="strip"'));
 // Audit I (M27): the marker is the first player the cohort fits — "You" for the holder, else their first name.

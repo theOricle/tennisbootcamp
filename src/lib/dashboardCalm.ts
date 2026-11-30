@@ -154,10 +154,10 @@ export type ComingUpInput = AccountVoice & {
 
 /**
  * Every dated thing on the account, soonest first, with no cap: a held
- * spot's deadline, a booked assessment, and each paid group's next class
- * (its first class until the block starts). Only the item the next step
- * shows as its heading is left out, so nothing booked is hidden and no date
- * is said twice.
+ * spot's deadline, a booked assessment, and each paid group's next dated
+ * class (its first class until the block starts; none while its dates are
+ * not set). Only the item the next step shows as its heading is left out,
+ * so nothing booked is hidden and no date is said twice.
  */
 export function comingUp(input: ComingUpInput): ComingUpItem[] {
   const items: ComingUpItem[] = [];
@@ -223,21 +223,9 @@ export function comingUp(input: ComingUpInput): ComingUpItem[] {
         title: next.makeup_for ? "Make-up class" : first ? "First class" : "Next class",
         detail,
       });
-      continue;
     }
-    // No dated rows yet: the block's own first day and weekly time.
-    const slot = group.cohort.sessions[0];
-    if (rows.length === 0 && slot && group.cohort.startDate >= input.today) {
-      items.push({
-        id: `first-${group.cohortId}`,
-        at: `${group.cohort.startDate}T${slot.start.slice(0, 5)}`,
-        weekday: dayNameForDate(group.cohort.startDate),
-        day: fmtMonthDay(group.cohort.startDate),
-        time: formatClassHours(slot.start, slot.end),
-        title: "First class",
-        detail,
-      });
-    }
+    // A block with no dated rows yet lists no class: the next step says
+    // "Session dates are coming.", and a date here would contradict it.
   }
 
   return items.sort((a, b) => a.at.localeCompare(b.at));

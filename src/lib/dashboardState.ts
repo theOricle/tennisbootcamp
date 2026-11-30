@@ -29,7 +29,7 @@ import { etransferMemo } from "@/lib/paymentTransitions";
 import { accountQuizStatus, type QuizEvidencePlayer } from "@/lib/quizStatus";
 import { noteWithoutMarks } from "@/lib/stripeOutcome";
 import { formatClassHours } from "@/lib/programCatalog";
-import { groupForBlock } from "@/lib/groupBlocks";
+import { blockScheduleParts, groupForBlock } from "@/lib/groupBlocks";
 import { formatTierSpan, hasLevel } from "@/lib/tiers";
 import { firstNameOf, namesList, possessive, type RosterPlayer } from "@/lib/householdView";
 
@@ -102,16 +102,6 @@ type ProgramRef = { id: string; title: string };
 // ─── Formatting (fixed, so server and tests agree) ────────────────────────────
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAY_PLURAL: Record<string, string> = {
-  Mon: "Mondays",
-  Tue: "Tuesdays",
-  Wed: "Wednesdays",
-  Thu: "Thursdays",
-  Fri: "Fridays",
-  Sat: "Saturdays",
-  Sun: "Sundays",
-};
-
 /** "17:00" | "17:00:00" → "5pm"; "17:30" → "5:30pm". */
 export function fmt12h(time: string): string {
   const [h, m] = time.slice(0, 5).split(":").map(Number);
@@ -132,8 +122,9 @@ export function fmtDayDate(iso: string): string {
 }
 
 /**
- * An invite's hold deadline in Toronto time: "Fri, Oct 17, 6:00pm". Holds
- * are stored as UTC instants; the player reads the clock they live on.
+ * An invite's hold deadline in Toronto time: "Fri, Oct 17, 6pm" ("6:30pm"
+ * off the hour), the time as "Coming up" writes it. Holds are stored as UTC
+ * instants; the player reads the clock they live on.
  */
 export function fmtHoldDeadline(iso: string): string {
   const d = new Date(iso);
@@ -149,14 +140,17 @@ export function fmtHoldDeadline(iso: string): string {
   }).formatToParts(d);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   const dayPeriod = get("dayPeriod").toLowerCase().replace(/\./g, "").replace(/\s/g, "");
-  return `${get("weekday").replace(/\.$/, "")}, ${get("month").replace(/\.$/, "")} ${get("day")}, ${get("hour")}:${get("minute")}${dayPeriod}`;
+  const minute = get("minute") === "00" ? "" : `:${get("minute")}`;
+  return `${get("weekday").replace(/\.$/, "")}, ${get("month").replace(/\.$/, "")} ${get("day")}, ${get("hour")}${minute}${dayPeriod}`;
 }
 
-/** "Saturdays 12pm–1pm" from a cohort's weekly slots. */
-export function weeklySlots(cohort: Pick<Cohort, "sessions">): string {
-  return cohort.sessions
-    .map((s) => `${DAY_PLURAL[s.day] ?? s.day} ${fmt12h(s.start)}–${fmt12h(s.end)}`)
-    .join(", ");
+/**
+ * "Saturdays 12–1pm" ("Saturdays 3–4pm, Wednesdays 6–7pm" for two days): a
+ * block's class days and times as its group card writes them, in the order
+ * they come in its first week (blockScheduleParts, src/lib/groupBlocks.ts).
+ */
+export function weeklySlots(cohort: Pick<Cohort, "startDate" | "weeks" | "sessions">): string {
+  return blockScheduleParts(cohort).days;
 }
 
 function money(cents: number): string {
@@ -564,14 +558,17 @@ function mostUrgent(
       invite.amountDueCents !== null && invite.amountDueCents < cohort.priceCents
         ? ` ${who.isSelf ? "Your" : who.Owner} $20 assessment comes off the price, so ${money(invite.amountDueCents)} is due.`
         : "";
+    // The group by the name on its card ("Novice Adult Bootcamp"), with the
+    // card's class days; a block of a program with no group cards keeps its
+    // program and level.
+    const name = groupForBlock(cohort)?.name ?? `${programTitle(programs, cohort, cohort.programId)}, ${groupName(cohort)}`;
     return {
       shown: { inviteId: invite.id },
       step: {
         kind: "invite",
         headline: `${who.Owner} spot is held until ${fmtHoldDeadline(invite.expires_at)}.`,
         detail:
-          `${programTitle(programs, cohort, cohort.programId)}, ${groupName(cohort)}. ` +
-          `${weeklySlots(cohort)}, starting ${fmtMonthDay(cohort.startDate)}. ` +
+          `${name}. ${weeklySlots(cohort)}, starting ${fmtMonthDay(cohort.startDate)}. ` +
           `${price} for the ${weeksPhrase(cohort.weeks)}.${due}`,
         primary: {
           href: `/enroll/${encodeURIComponent(cohort.id)}?invite=${encodeURIComponent(invite.token)}`,

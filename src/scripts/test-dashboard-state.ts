@@ -205,8 +205,12 @@ const session = (over: Partial<DashSession> = {}): DashSession => ({
 {
   const step = nextStepFor(base({ invites: [invite()], bookings: [booking] }));
   check("an open invite outranks everything", step.kind, "invite");
-  check("it names the player and the hold deadline in Toronto time", step.headline, "Maya's spot is held until Mon, Oct 12, 6:00pm.");
-  ok("it says the group, the slot and the price from the cohort", step.detail.includes("Intermediate group") && step.detail.includes("Saturdays 12pm–1pm") && step.detail.includes(`${formatDollars(COHORT_TOTAL)} for the ${COHORT_LENGTH}`));
+  check("it names the player and the hold deadline in Toronto time", step.headline, "Maya's spot is held until Mon, Oct 12, 6pm.");
+  check(
+    "it names the group as its card does, with the card's class days, the start and the price from the cohort",
+    step.detail,
+    `Intermediate Youth Bootcamp. Saturdays 12–1pm, starting Oct 17. ${formatDollars(COHORT_TOTAL)} for the ${COHORT_LENGTH}.`
+  );
   check("Claim links the invite token", step.primary, { href: "/enroll/coh_deuce?invite=tok123", label: "Claim Maya's spot" });
 
   const credited = nextStepFor(base({ invites: [invite({ amountDueCents: PRICE - 2000 })] }));
@@ -511,7 +515,7 @@ console.log("creditLine + welcomeHeading (audit M25, M32)");
   ok("two players each keep their own", (creditLine([c("p_maya", "Maya Chen"), c("p_leo", "Leo Chen")], [maya, leo], parent.id) ?? "").includes("Maya's and Leo's"));
   check("a first visit says Welcome", welcomeHeading("Dana", false), "Welcome, Dana");
   check("a return visit says Welcome back", welcomeHeading("Dana", true), "Welcome back, Dana");
-  check("hold deadline formatting", [fmtHoldDeadline("2026-10-17T22:00:00Z"), fmtHoldDeadline("bad")], ["Sat, Oct 17, 6:00pm", ""]);
+  check("hold deadline formatting: the hour alone on the hour, as Coming up writes it", [fmtHoldDeadline("2026-10-17T22:00:00Z"), fmtHoldDeadline("2026-10-17T22:30:00Z"), fmtHoldDeadline("bad")], ["Sat, Oct 17, 6pm", "Sat, Oct 17, 6:30pm", ""]);
 }
 
 // ─── M31: the stored age band decides the fit ─────────────────────────────────
