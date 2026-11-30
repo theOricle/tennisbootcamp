@@ -11,6 +11,17 @@ export const primaryButton =
 export const secondaryButton =
   "inline-flex min-h-[44px] items-center rounded-full bg-white/10 px-6 text-sm font-semibold text-white transition hover:bg-white/15";
 
+/**
+ * Under "This group is full" (108b). Signed out, the page knows nothing of
+ * the visitor and has no address to write to, so it says only what is true:
+ * this group has no spot, and others may. It promised an email before.
+ * Signed in, our coaches place the account's players and write to its
+ * address, so that line stays, as two plain sentences.
+ */
+export const FULL_LINE_SIGNED_OUT = "Every spot in this group is taken. Other groups may have room.";
+export const FULL_LINE_SIGNED_IN =
+  "Our coaches will place you in the next group that fits your level and schedule. You'll hear by email.";
+
 export function GateShell({ eyebrow, children }: { eyebrow: string; children: React.ReactNode }) {
   return (
     <main className="min-h-screen bg-[#061427] text-white">
@@ -59,12 +70,7 @@ export function FullGate({
     <GateShell eyebrow={eyebrow}>
       <h1 className="mt-3 text-2xl font-semibold">{heldLine ? SEAT_HELD_HEADING : "This group is full"}</h1>
       <p className="mt-3 text-sm leading-relaxed text-white/65">
-        {heldLine ?? (
-          <>
-            Our coaches will place you in the next group that fits your level and
-            schedule — you&apos;ll hear by email.
-          </>
-        )}
+        {heldLine ?? (signedIn ? FULL_LINE_SIGNED_IN : FULL_LINE_SIGNED_OUT)}
       </p>
       {signedIn ? (
         <div className="mt-6 flex flex-wrap justify-center gap-3">

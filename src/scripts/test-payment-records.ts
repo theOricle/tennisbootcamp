@@ -132,6 +132,7 @@ import { inviteSeatName, matchSignupLine } from "../lib/paidSeats";
 import { giveBackSeatHolds, readOwnLiveHolds } from "../lib/seatHoldsDb";
 import { CREDIT_NOTHING_LEFT_LINE } from "../lib/paymentFlags";
 import { releaseUntiedEtransferHolds } from "../lib/seatHoldsDb";
+import { FULL_LINE_SIGNED_IN, FULL_LINE_SIGNED_OUT } from "../app/enroll/[cohortId]/FullGate";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1711,6 +1712,21 @@ async function main() {
     setMigrated(false);
     check("before migration 0014 there is no hold to release and nothing errors", (await releaseUntiedEtransferHolds({ cohortId: "last", email: "first@example.com", seatKeys: null }).then(() => true)));
     setMigrated(true);
+  }
+
+  console.log("\n108b-9. The full panel promises a signed-out visitor nothing it cannot keep");
+  {
+    const draw = (signedIn: boolean, heldLine: string | null = null) =>
+      words(renderToStaticMarkup(createElement(FullGate, { eyebrow: "Beginner Adult Bootcamp", signedIn, heldLine })));
+    const out = draw(false);
+    check("signed out, it says what is true: this group is full, others may have room", out.includes("This group is full") && out.includes(FULL_LINE_SIGNED_OUT) && FULL_LINE_SIGNED_OUT === "Every spot in this group is taken. Other groups may have room.");
+    check("…and promises no email and no placement to a visitor who gave no address (it did)", !/email|place you|coaches/i.test(out.slice(0, out.indexOf("Join a bootcamp"))), out);
+    check("…with the main button and the quiz as its side line after it", out.indexOf(FULL_LINE_SIGNED_OUT) < out.indexOf(JOIN_CTA_LABEL) && out.indexOf(JOIN_CTA_LABEL) < out.indexOf(`${QUIZ_SIDE_LEAD} ${QUIZ_CTA_LABEL}`));
+    const signedIn = draw(true);
+    check("signed in, the coaches' line stays, as two plain sentences", signedIn.includes("Our coaches will place you in the next group that fits your level and schedule. You'll hear by email."));
+    check("no dash in either line", ![FULL_LINE_SIGNED_OUT, FULL_LINE_SIGNED_IN].some((line) => /[—–]/.test(line)) && !/[—–]/.test(read("src/app/enroll/[cohortId]/FullGate.tsx").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")));
+    check("neither line is hype: no exclamation mark, no invented scarcity", ![FULL_LINE_SIGNED_OUT, FULL_LINE_SIGNED_IN].some((line) => /!|limited|hurry|last chance/i.test(line)));
+    check("the held panel keeps its own reason in place of either line", draw(false, seatHeldGateLine({ paymentMode: "card" })).includes("Someone else is paying for the last spot in this group.") && !draw(false, seatHeldGateLine({ paymentMode: "card" })).includes(FULL_LINE_SIGNED_OUT));
   }
 
   console.log("\nWiring");
