@@ -112,6 +112,10 @@ import {
 
 const words = (html: string) =>
   html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+import { adminMarkInviteUnpaid, cohortMembers, paidSeatsIn } from "../lib/cohortActions";
+import { getCohortById } from "../lib/cohortsDb";
+import { inviteRowPlan, paidSeatCount } from "../lib/paidSeats";
+import { enrollmentRowsToFlip } from "../lib/enrollGate";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1082,6 +1086,79 @@ async function main() {
     check("the checkout hands the claim the invitation and writes no link after it", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && !checkout.includes("linkSeatHold"));
     const sql = statements(read("supabase/migrations/0014_seat_holds.sql"));
     check("the database function writes the invitation with the hold, in the same statement", /insert into public\.seat_holds as h \(cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id, invite_id\)/.test(sql) && sql.includes("invite_id = coalesce(excluded.invite_id, h.invite_id)"));
+  }
+
+  console.log("\n14. Two same-named children on one email each flip and count as their own seat");
+  {
+    const EMAIL = "parent@example.com";
+    const seat = (id: string, at: string, over: Record<string, unknown> = {}) => ({
+      id,
+      cohort_id: "twins",
+      email: EMAIL,
+      status: "invited",
+      token: `t-${id}`,
+      expires_at: inMinutes(600).toISOString(),
+      invited_at: at,
+      payment_method: "etransfer",
+      payment_note: "Alex Kim",
+      paid_at: null,
+      participant_id: null,
+      user_id: null,
+      player_name: "Alex Kim",
+      ...over,
+    });
+    const signup = (id: string, at: string, name = "Alex Kim") => ({ id, cohort_id: "twins", contact_email: EMAIL, participant_name: name, status: "pending", created_at: at });
+    const fixture = () => ({
+      cohorts: [cohortRow("twins", { payment_mode: "etransfer", capacity_min: 2, capacity_max: 6 })],
+      cohort_invites: [seat("i-first", "2026-11-20T10:00:00.000Z"), seat("i-second", "2026-11-20T10:00:01.000Z")],
+      enrollments: [signup("e-first", "2026-11-20T10:00:00.000Z"), signup("e-second", "2026-11-20T10:00:01.000Z", "alex  kim")],
+      participants: [],
+      assessment_bookings: [],
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+    });
+    const statuses = () => rowsOf("enrollments").map((r) => `${r.id}:${r.status}`).join();
+
+    setMigrated(true);
+    setTables(fixture());
+    await quiet(() => adminMarkInvitePaid("twins", "i-first", "first transfer"));
+    check("the first child's transfer marks one sign-up paid, the other child's stays pending (both flipped)", statuses() === "e-first:paid,e-second:pending", statuses());
+    check("one seat is paid, so a group that needs two is not confirmed", (await paidSeatsIn("twins")) === 1 && (await getCohortById("twins"))?.dbStatus === "inviting");
+    await quiet(() => adminMarkInvitePaid("twins", "i-second", "second transfer"));
+    check("the second child's transfer marks the other", statuses() === "e-first:paid,e-second:paid");
+    check("two seats are paid (it counted 1) and the group confirms", (await paidSeatsIn("twins")) === 2 && (await getCohortById("twins"))?.dbStatus === "confirmed", await paidSeatsIn("twins"));
+    check("each child is a member of their own", (await cohortMembers("twins")).length === 2);
+
+    // Taking one mark back gives one seat back, not both.
+    await quiet(() => adminMarkInviteUnpaid("twins", "i-second"));
+    check("undoing one child's mark puts one sign-up back, never both", rowsOf("enrollments").filter((r) => r.status === "paid").length === 1 && (await paidSeatsIn("twins")) === 1, statuses());
+
+    // One child, sign-up saved twice: both rows are that child's, both move.
+    setTables({ ...fixture(), cohort_invites: [seat("i-only", "2026-11-20T10:00:00.000Z")] });
+    await quiet(() => adminMarkInvitePaid("twins", "i-only", null));
+    check("one child whose sign-up was saved twice has both rows marked, and is one seat", statuses() === "e-first:paid,e-second:paid" && (await paidSeatsIn("twins")) === 1, statuses());
+
+    // A differently named sibling is untouched either way.
+    setTables({ ...fixture(), enrollments: [...fixture().enrollments, signup("e-mia", "2026-11-20T10:00:02.000Z", "Mia Kim")] });
+    await quiet(() => adminMarkInvitePaid("twins", "i-first", null));
+    await quiet(() => adminMarkInvitePaid("twins", "i-second", null));
+    check("a sibling with another name is never moved or counted by either mark", rowsOf("enrollments").find((r) => r.id === "e-mia")?.status === "pending" && (await paidSeatsIn("twins")) === 2);
+
+    // The rules on their own.
+    check("two paid invites that name one player are two seats", paidSeatCount([{ email: EMAIL, status: "paid", playerName: "Alex Kim" }, { email: EMAIL, status: "paid", playerName: "alex kim" }], []) === 2);
+    check("…with or without sign-up rows in that name", paidSeatCount([{ email: EMAIL, status: "paid", playerName: "Alex Kim" }, { email: EMAIL, status: "paid", playerName: "Alex Kim" }], [{ contact_email: EMAIL, participant_name: "Alex Kim", status: "paid" }, { contact_email: EMAIL, participant_name: "Alex Kim", status: "paid" }]) === 2);
+    check("one paid invite and a sign-up saved twice is still one seat", paidSeatCount([{ email: EMAIL, status: "paid", playerName: "Alex Kim" }], [{ contact_email: EMAIL, participant_name: "Alex Kim", status: "paid" }, { contact_email: EMAIL, participant_name: "ALEX KIM", status: "paid" }]) === 1);
+    check("an invite still unpaid is no seat", paidSeatCount([{ email: EMAIL, status: "paid", playerName: "Alex Kim" }, { email: EMAIL, status: "invited", playerName: "Alex Kim" }], []) === 1);
+    const rows = [{ id: "a", participant_name: "Alex Kim", created_at: "2026-11-20T10:00:01.000Z" }, { id: "b", participant_name: "Alex Kim", created_at: "2026-11-20T10:00:00.000Z" }, { id: "c", participant_name: "Mia Kim", created_at: "2026-11-20T09:00:00.000Z" }];
+    check("with another child of that name still to pay, one row moves: the earliest", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: "Alex Kim", rows, sameNameOthers: 1 })) === JSON.stringify({ ids: ["b"], sheet: { name: "Alex Kim", limit: 1 } }));
+    check("with none, every row in the name moves, as before", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: "Alex Kim", rows })) === JSON.stringify({ ids: ["b", "a"], sheet: { name: "Alex Kim" } }));
+    check("a child with one row and a namesake still to pay keeps that row", inviteRowPlan({ namesStored: true, seatName: "Alex Kim", rows: [rows[0]], sameNameOthers: 1 }).ids.join() === "a");
+
+    // The Sheet moves the same number of rows.
+    const sheet = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["twins", "Alex Kim", EMAIL, "pending_etransfer", ""], ["twins", "Alex Kim", EMAIL, "pending_etransfer", ""], ["twins", "Mia Kim", EMAIL, "pending_etransfer", ""]] };
+    check("the Sheet marks one of the two same-named rows, the earliest", enrollmentRowsToFlip(sheet, { cohortId: "twins", email: EMAIL, from: ["pending_etransfer"], playerName: "Alex Kim", limit: 1 }).join() === "2");
+    check("…and both when one child signed up twice", enrollmentRowsToFlip(sheet, { cohortId: "twins", email: EMAIL, from: ["pending_etransfer"], playerName: "Alex Kim" }).join() === "2,3");
   }
 
   console.log("\nWiring");

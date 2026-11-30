@@ -42,6 +42,7 @@ import {
   releaseInviteHold,
 } from "@/lib/seatHoldsDb";
 import { RELEASE_SPOT_REFUSAL, inviteRoomRefusal } from "@/lib/seatHolds";
+import { normalizeParticipantName } from "@/lib/participantInput";
 import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
@@ -1233,6 +1234,40 @@ function seatNameOf(invite: Pick<InviteRef, "player_name" | "payment_note">): st
 }
 
 /**
+ * How many other invites in this cohort, for the same address, name the same
+ * player and are in one of `statuses` (backlog #108): two children with one
+ * name. A read that fails counts none, which is the rule as it was.
+ */
+async function sameNameInvites(
+  cohortId: string,
+  invite: InviteRef,
+  seatName: string | null,
+  statuses: readonly string[]
+): Promise<number> {
+  const wanted = normalizeParticipantName(seatName);
+  const email = normalizeEmail(invite.email);
+  if (!wanted || !email) return 0;
+  try {
+    const { data } = await createServiceClient()
+      .from("cohort_invites")
+      .select("*")
+      .eq("cohort_id", cohortId)
+      .eq("email", email)
+      .in("status", [...statuses]);
+    const others = ((data as InviteRef[] | null) ?? []).filter((row) => row.id !== invite.id);
+    let count = 0;
+    for (const row of others) {
+      const player = row.participant_id ? await getParticipant(row.participant_id).catch(() => null) : null;
+      if (normalizeParticipantName(player?.full_name ?? seatNameOf(row)) === wanted) count += 1;
+    }
+    return count;
+  } catch (err) {
+    console.error("Same-name invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return 0;
+  }
+}
+
+/**
  * This cohort's enrollment rows for one address, moved from `from` to `to`.
  * The address is escaped for the ilike and every candidate is re-checked
  * exactly (PostgREST reads `*` as `%`), so a wildcard in an address reaches
@@ -1250,7 +1285,7 @@ async function setEnrollmentRowsStatus(
   const supabase = createServiceClient();
   const { data, error } = await supabase
     .from("enrollments")
-    .select("id, contact_email, participant_name")
+    .select("id, contact_email, participant_name, created_at")
     .eq("cohort_id", cohortId)
     .eq("status", from)
     .ilike("contact_email", ilikePattern(target));
@@ -1259,7 +1294,7 @@ async function setEnrollmentRowsStatus(
     return nothing;
   }
   const rows = rowsWithEmail(
-    (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null }[],
+    (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null; created_at?: string | null }[],
     target,
     (r) => r.contact_email
   );
@@ -1267,12 +1302,16 @@ async function setEnrollmentRowsStatus(
   const namesStored = seatNamesStored([invite]);
   const participant =
     namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+  const seatName = participant?.full_name ?? seatNameOf(invite);
   const plan = inviteRowPlan({
     namesStored,
     // An invite recorded before 0014 has the player's name only in its
     // note: that note finds the child's row, as the e-transfer match does.
-    seatName: participant?.full_name ?? seatNameOf(invite),
+    seatName,
     rows,
+    // Two children with one name under one email (backlog #108): this mark
+    // moves one child's rows and leaves the other's.
+    sameNameOthers: namesStored ? await sameNameInvites(cohortId, invite, seatName, from === "paid" ? ["paid"] : PAYABLE_STATUSES) : 0,
   });
   const ids = plan.ids;
   if (ids.length === 0) return plan;
@@ -1337,7 +1376,7 @@ async function settleEtransferEnrollment(
           from: ["pending", "pending_etransfer"],
           to: "paid",
           participantId,
-          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name }),
+          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name, limit: plan.sheet.limit }),
         });
   if (credit) {
     for (const rowNumber of rows) {
@@ -1387,7 +1426,7 @@ export async function adminMarkInviteUnpaid(
         to: "pending_etransfer",
         ...(plan.sheet === "all"
           ? {}
-          : { participantId: invite.participant_id, playerName: plan.sheet.name }),
+          : { participantId: invite.participant_id, playerName: plan.sheet.name, limit: plan.sheet.limit }),
       });
     }
   }

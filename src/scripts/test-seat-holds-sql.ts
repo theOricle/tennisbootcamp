@@ -275,6 +275,24 @@ async function main() {
     check("the twin agrees", full.agrees && room.agrees);
   }
 
+  console.log("\nTwo same-named children under one email are two paid seats");
+  {
+    const twins = [
+      { id: uuid(41), email: "parent@example.com", status: "paid", invited_at: "2026-11-01T10:00:00Z", player_name: "Alex Kim" },
+      { id: uuid(42), email: "parent@example.com", status: "paid", invited_at: "2026-11-01T10:00:01Z", player_name: "alex  kim" },
+    ];
+    await reset({ invites: twins });
+    check("two paid invites that name one player count 2 (they counted 1)", (await paidOnRecord(C1)) === 2, await paidOnRecord(C1));
+    await reset({ invites: twins, enrollments: [{ contact_email: "parent@example.com", participant_name: "Alex Kim" }, { contact_email: "parent@example.com", participant_name: "Alex Kim" }] });
+    check("…with their two paid sign-up rows too", (await paidOnRecord(C1)) === 2);
+    await reset({ invites: [twins[0]], enrollments: [{ contact_email: "parent@example.com", participant_name: "Alex Kim" }, { contact_email: "parent@example.com", participant_name: "ALEX KIM" }] });
+    check("one paid invite and a sign-up saved twice is still one seat", (await paidOnRecord(C1)) === 1);
+    await reset({ invites: twins });
+    const full = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 2 });
+    check("so a group of two with both paid takes nobody else, and the twin agrees", full.held === false && full.agrees, full);
+    check("the function's count is the rule's count", (await paidOnRecord(C1)) === (await paidTwin(C1)));
+  }
+
   console.log("\nInvitations hold spots, capped at the free seats");
   {
     const invites = [

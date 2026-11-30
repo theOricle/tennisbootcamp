@@ -96,9 +96,10 @@ alter table public.cohort_invites add column if not exists player_name text;
 -- counted once, as the hold, by every other claim.
 --
 -- A paid seat, by contact email (the rule of src/lib/paidSeats.ts): each
--- paid enrollment row, one per player's name; each paid invite that names a
--- player with no such row; and each paid invite that names nobody, beyond
--- the rows no named invite accounts for.
+-- paid invite that names a player (two that name the same player are two
+-- seats: two children with one name); each paid enrollment row, one per
+-- player's name, that no such invite names; and each paid invite that names
+-- nobody, beyond those rows.
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
   p_email       text,
@@ -165,12 +166,12 @@ begin
      where en.cohort_id = p_cohort_id and en.status = 'paid'
        and coalesce(trim(en.contact_email), '') <> ''
   ),
-  named as (select distinct e, n from inv where n is not null),
+  named as (select e, n, count(*) as k from inv where n is not null group by e, n),
   emails as (select e from inv union select e from rws)
   select coalesce(sum(
-           (select count(*) from rws r where r.e = k.e)
-           + (select count(*) from named a where a.e = k.e
-                 and not exists (select 1 from rws r where r.e = a.e and r.n = a.n))
+           (select coalesce(sum(a.k), 0) from named a where a.e = k.e)
+           + (select count(*) from rws r where r.e = k.e
+                 and not exists (select 1 from named a where a.e = r.e and a.n = r.n))
            + greatest(
                (select count(*) from inv i where i.e = k.e and i.n is null)
                - (select count(*) from rws r where r.e = k.e

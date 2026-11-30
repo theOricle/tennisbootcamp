@@ -149,6 +149,8 @@ export async function setEnrollmentStatusByEmail(params: {
   participantId?: string | null;
   /** Only this player's rows (backlog #87), when no row carries the participant id. */
   playerName?: string | null;
+  /** At most this many of that player's rows, the earliest first (backlog #108). */
+  limit?: number;
 }): Promise<number[]> {
   try {
     const sheets = getSheets();
@@ -169,6 +171,7 @@ export async function setEnrollmentStatusByEmail(params: {
         from: params.from,
         participantId: params.participantId,
         playerName: params.playerName,
+        limit: params.limit,
       }
     );
     if (changed.length === 0) return [];

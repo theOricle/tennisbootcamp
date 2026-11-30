@@ -16,6 +16,10 @@
 //   - a paid invite that names a player with no paid row is a seat of its
 //     own (the coach marked it paid and no sign-up row was saved), also when
 //     a sibling has a paid row;
+//   - two paid invites that name the same player are two seats (backlog
+//     #108): two children with one name under one email each have a seat of
+//     their own, and each invite is one payment. Before, the second was
+//     taken for the first and a group could miss its minimum by one;
 //   - a paid invite that names nobody is taken to be one of the paid rows
 //     that no named invite accounts for, and a seat of its own only when
 //     there are not enough of those.
@@ -36,6 +40,7 @@ const PAID = "paid";
 /** Every paid seat in one group, one entry per seat. */
 export function paidSeatList(invites: readonly PaidInvite[], enrollments: readonly PaidEnrollment[]): PaidSeat[] {
   type Bucket = { invites: (string | null)[]; rows: Map<string, string | null> };
+  const keyOf = (name: string | null | undefined) => normalizeParticipantName(name);
   const byEmail = new Map<string, Bucket>();
   const bucket = (raw: string | null | undefined): Bucket | null => {
     const email = (raw ?? "").trim().toLowerCase();
@@ -63,25 +68,35 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
 
   const seats: PaidSeat[] = [];
   for (const [email, b] of byEmail) {
-    // The paid rows first, in the names the family typed.
-    const names: (string | null)[] = [...b.rows.values()];
-    const have = new Set(b.rows.keys());
-    // Then each invited player no paid row names, once.
+    // How many paid invites name each player: each is a payment, so two
+    // that name one player are two seats (two children with one name).
+    const invited = new Map<string, { name: string | null; count: number }>();
     let nameless = 0;
     for (const name of b.invites) {
-      const key = normalizeParticipantName(name);
+      const key = keyOf(name);
       if (!key) {
         nameless += 1;
         continue;
       }
-      if (have.has(key)) continue;
-      have.add(key);
-      names.push(name);
+      const seen = invited.get(key);
+      if (seen) seen.count += 1;
+      else invited.set(key, { name, count: 1 });
+    }
+    // The paid rows first, in the names the family typed: one seat each, or
+    // as many as the paid invites that name that player.
+    const names: (string | null)[] = [];
+    for (const [key, name] of b.rows) {
+      const seats = Math.max(1, invited.get(key)?.count ?? 0);
+      for (let i = 0; i < seats; i++) names.push(name);
+    }
+    // Then each invited player no paid row names.
+    for (const [key, seen] of invited) {
+      if (b.rows.has(key)) continue;
+      for (let i = 0; i < seen.count; i++) names.push(seen.name);
     }
     // Then the invites that name nobody, beyond the rows no named invite
     // accounts for.
-    const named = new Set(b.invites.map((n) => normalizeParticipantName(n)).filter(Boolean));
-    const unclaimedRows = [...b.rows.keys()].filter((key) => !named.has(key)).length;
+    const unclaimedRows = [...b.rows.keys()].filter((key) => !invited.has(key)).length;
     for (let i = unclaimedRows; i < nameless; i++) names.push(null);
     for (const name of names) seats.push({ email, participantName: name });
   }
@@ -96,9 +111,11 @@ export type InviteRowPlan = {
   ids: string[];
   /**
    * The same on the Sheet: every row for the email (`all`, as before the
-   * player's name was kept), the rows in one player's name, or none.
+   * player's name was kept), the rows in one player's name (at most `limit`
+   * of them, oldest first, when another invite names the same player), or
+   * none.
    */
-  sheet: "all" | "none" | { name: string };
+  sheet: "all" | "none" | { name: string; limit?: number };
 };
 
 /**
@@ -115,6 +132,14 @@ export type InviteRowPlan = {
  *     still counts, once, through the paid invite.
  *   - The Sheet is told the name as the row has it, so the database and the
  *     Sheet move the same rows.
+ *   - Another invite for the same email names the same player and is still
+ *     to be settled the same way (`sameNameOthers`; backlog #108): two
+ *     children with one name. Each mark then moves one child's rows and
+ *     leaves a row for each of the others, oldest first. Before, the first
+ *     mark moved both children's rows, so the second child read paid before
+ *     their transfer arrived. With no such invite every row in the name
+ *     moves, so a sign-up saved twice for one child never leaves a row
+ *     behind.
  *   - `namesStored` false is the database before migration 0014, with no
  *     name on the invite to go by: every row for the email, as before.
  */
@@ -123,13 +148,27 @@ export function inviteRowPlan(input: {
   /** The invite's player: the account's player, else the name kept on the seat. */
   seatName: string | null | undefined;
   /** The email's rows in the status being moved. */
-  rows: readonly { id: string; participant_name: string | null }[];
+  rows: readonly { id: string; participant_name: string | null; created_at?: string | null }[];
+  /**
+   * How many other invites for the same email name the same player and are
+   * still in the status this mark moves out of. Left out, none.
+   */
+  sameNameOthers?: number;
 }): InviteRowPlan {
   if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
   const wanted = normalizeParticipantName(input.seatName);
   if (wanted) {
-    const own = input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted);
-    if (own.length > 0) return { ids: own.map((r) => r.id), sheet: { name: (own[0].participant_name ?? "").trim() } };
+    const own = input.rows
+      .filter((r) => normalizeParticipantName(r.participant_name) === wanted)
+      .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
+    if (own.length > 0) {
+      const name = (own[0].participant_name ?? "").trim();
+      const others = Math.max(0, Math.floor(input.sameNameOthers ?? 0));
+      if (others === 0) return { ids: own.map((r) => r.id), sheet: { name } };
+      // One row at least, and one left for each other child of that name.
+      const take = Math.max(1, own.length - others);
+      return { ids: own.slice(0, take).map((r) => r.id), sheet: { name, limit: take } };
+    }
   }
   return { ids: [], sheet: "none" };
 }

@@ -298,6 +298,11 @@ export function enrollmentRowsToFlip(
      * household's. Left out, the pass falls back to every row, as before.
      */
     playerName?: string | null;
+    /**
+     * At most this many of the rows in that name, the earliest first
+     * (backlog #108): two children with one name are marked one at a time.
+     */
+    limit?: number;
   }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
@@ -333,7 +338,8 @@ export function enrollmentRowsToFlip(
   if (wanted) {
     const nameCol = snapshot.header.indexOf("participant_name");
     if (nameCol === -1) return [];
-    return pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
+    const named = pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
+    return typeof params.limit === "number" ? named.slice(0, Math.max(0, Math.floor(params.limit))) : named;
   }
   return pass(null);
 }
