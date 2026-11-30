@@ -94,17 +94,22 @@ grant select, insert, update on table public.payment_flags to service_role;
 -- five a day. Its count moves out of the account's user_metadata, which the
 -- account's own session can rewrite, into public.submission_limits (0011),
 -- which only the server can touch. That table's check lists the kinds of row
--- it takes; this widens the list by one, 'sign_in_link'. Every kind it took
+-- it takes; this widens the list by two. 'sign_in_link' is that count.
+-- 'etransfer_player' is the row an e-transfer records for each player after
+-- the first: it counts toward the day's email budget only, so "I've sent the
+-- e-transfer" is limited by tries and a household of five is not held to one
+-- try an hour. Every kind the table took
 -- before it still takes, so no existing row can fail the new check. Skipped
 -- when 0011 has not run (the table is not there). Until this runs the insert
--- is refused by the old check and the code counts in user_metadata, as before.
+-- is refused by the old check, and the code counts the sign-in link in
+-- user_metadata and an e-transfer once for each player, as before.
 do $$ begin
   if to_regclass('public.submission_limits') is not null then
     alter table public.submission_limits
       drop constraint if exists submission_limits_scope_check;
     alter table public.submission_limits
       add constraint submission_limits_scope_check
-      check (scope in ('intake', 'book', 'enroll', 'checkout', 'etransfer', 'newsletter', 'interest', 'sign_in_link'));
+      check (scope in ('intake', 'book', 'enroll', 'checkout', 'etransfer', 'newsletter', 'interest', 'sign_in_link', 'etransfer_player'));
   end if;
 end $$;
 
@@ -113,7 +118,7 @@ end $$;
 -- deny_rule true, once_index true, every visitor_* and account_* false,
 -- server_read, server_write and server_update true. flags_now is the number
 -- of rows: 0 right after the first run. sign_in_link_counted is true once
--- 0011's table takes the sign-in link's rows (null if 0011 has not run).
+-- 0011's table takes the two new kinds of row (null if 0011 has not run).
 select
   to_regclass('public.payment_flags') is not null                                as table_exists,
   coalesce((select c.relrowsecurity from pg_class c
@@ -136,4 +141,5 @@ select
   has_table_privilege('service_role', 'public.payment_flags', 'update')          as server_update,
   (select count(*) from public.payment_flags)                                    as flags_now,
   (select pg_get_constraintdef(c.oid) like '%sign_in_link%'
+                 and pg_get_constraintdef(c.oid) like '%etransfer_player%'
      from pg_constraint c where c.conname = 'submission_limits_scope_check')     as sign_in_link_counted;

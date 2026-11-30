@@ -16,6 +16,11 @@
 // try counts once for each player on it, because it sends two emails for each
 // player (the instructions, and the coach's notice) and one account email.
 // So every counted hit on an email form stands for at most three emails.
+// That weight is for the day's budget for our own email only, the last line
+// of the numbers above (backlog #108). Against the e-transfer form's own
+// limits it is one try, whatever the household's size: before, it counted
+// once for each player there too, so a household of five used the whole
+// hour's five on its first try.
 // A family entering two children separately on every form and retrying each
 // once sends 4 per form: inside every limit, the 12 a day per email across
 // the email forms included; one e-transfer for both children, retried once,
@@ -49,6 +54,14 @@ export type LimitScope = (typeof LIMIT_SCOPES)[number];
 
 /** The forms whose submissions send our own (transactional) email. */
 export const MAIL_SCOPES: readonly LimitScope[] = ["intake", "book", "etransfer"];
+
+/**
+ * The row an e-transfer try records for each player after the first
+ * (backlog #108; migration 0015 lets the table take it). It counts toward
+ * the day's email budget, as the try's own row does, and toward no form's
+ * own limit: a household is one try an hour's limit counts once.
+ */
+export const PLAYER_MAIL_SCOPE = "etransfer_player";
 
 export const LIMITS = {
   perAddress: { hour: 20, day: 30 },
@@ -152,8 +165,10 @@ export function limitVerdict(input: {
     if (count(input.emailHash, own, dayAgo) >= LIMITS.perEmail.day) return { allowed: false };
   }
   if (MAIL_SCOPES.includes(input.scope)) {
-    if (count(input.addressHash, MAIL_SCOPES, dayAgo) >= LIMITS.mail.addressDay) return { allowed: false };
-    if (input.emailHash && count(input.emailHash, MAIL_SCOPES, dayAgo) >= LIMITS.mail.emailDay) {
+    // Every player on an e-transfer counts here: each is two emails.
+    const mail = [...MAIL_SCOPES, PLAYER_MAIL_SCOPE];
+    if (count(input.addressHash, mail, dayAgo) >= LIMITS.mail.addressDay) return { allowed: false };
+    if (input.emailHash && count(input.emailHash, mail, dayAgo) >= LIMITS.mail.emailDay) {
       return { allowed: false };
     }
   }
@@ -177,7 +192,7 @@ export type StoredHit = { id: string; key_hash: string; scope: string; created_a
  */
 export type LimitStore = {
   /** Record these hits; their ids, or "missing" when the table is not there yet. */
-  insert(hits: { scope: LimitScope; key_hash: string }[]): Promise<string[] | "missing">;
+  insert(hits: { scope: LimitScope | typeof PLAYER_MAIL_SCOPE; key_hash: string }[]): Promise<string[] | "missing">;
   /** Every hit for these keys newer than `since` (ISO), the caller's own included. */
   readWindow(keys: string[], since: string): Promise<StoredHit[]>;
   /** Take these hits back. */
@@ -223,9 +238,15 @@ export type SubmissionTicket = {
  * limitKeyHash values.
  *
  * `weight` is how many hits the try records under each key: one, except an
- * e-transfer, which counts once for each player it covers (it emails for
- * each). A try is weighed against what was counted before it, so a household
- * of any size the routes accept gets its first try through.
+ * e-transfer, which records one for each player it covers (it emails for
+ * each). The first is the try itself, counted by the form's own limits; the
+ * rest are PLAYER_MAIL_SCOPE rows, counted by the day's email budget only
+ * (backlog #108). A try is weighed against what was counted before it, so a
+ * household of any size the routes accept gets its first try through.
+ *
+ * Until migration 0015 runs the table refuses PLAYER_MAIL_SCOPE; the try is
+ * then recorded as it was before, once for each player under the form's own
+ * scope.
  */
 export async function takeTicket(
   store: LimitStore,
@@ -244,9 +265,14 @@ export async function takeTicket(
   const keys = emailHash ? [addressHash, emailHash] : [addressHash];
 
   const weight = submissionWeight(input.weight);
-  const ids = await store.insert(
-    keys.flatMap((key_hash) => Array.from({ length: weight }, () => ({ scope: input.scope, key_hash })))
-  );
+  const hits = (playerScope: LimitScope | typeof PLAYER_MAIL_SCOPE) =>
+    keys.flatMap((key_hash) => [
+      { scope: input.scope, key_hash },
+      ...Array.from({ length: weight - 1 }, () => ({ scope: playerScope, key_hash })),
+    ]);
+  let ids = await store.insert(hits(PLAYER_MAIL_SCOPE));
+  // The table from before migration 0015 does not take the player rows.
+  if (ids === "missing" && weight > 1) ids = await store.insert(hits(input.scope));
   if (ids === "missing") return "missing";
   const own = new Set(ids);
   const release = () => store.remove(ids);

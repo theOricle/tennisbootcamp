@@ -69,6 +69,7 @@ import {
   type SignInLinkHit,
   type SignInLinkStore,
 } from "../lib/signInLink";
+import { PLAYER_MAIL_SCOPE, takeTicket, type LimitStore, type StoredHit } from "../lib/submissionLimits";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -409,6 +410,85 @@ async function main() {
     const migration = read("supabase/migrations/0015_payment_flags.sql");
     check("migration 0015 lets the table take the sign-in link's rows, and every kind it took before", ["intake", "book", "enroll", "checkout", "etransfer", "newsletter", "interest", "sign_in_link"].every((scope) => new RegExp(`check \\(scope in \\([^)]*'${scope}'`).test(migration)));
     check("the helper stays safe for the browser: no server import", !/node:crypto|server-only/.test(read("src/lib/signInLink.ts")));
+  }
+
+  console.log("\n5. \"I've sent the e-transfer\" is limited by tries, not by players");
+  {
+    /** The limits table in memory. `takesPlayers` false is the table before migration 0015. */
+    function limitTable(takesPlayers = true) {
+      const rows: StoredHit[] = [];
+      let serial = 0;
+      const store: LimitStore & { rows: StoredHit[]; at: number } = {
+        rows,
+        at: 0,
+        async insert(hits) {
+          if (!takesPlayers && hits.some((h) => h.scope === PLAYER_MAIL_SCOPE)) return "missing";
+          return hits.map((h) => {
+            const id = `l-${++serial}`;
+            rows.push({ id, key_hash: h.key_hash, scope: h.scope, created_at: new Date(store.at).toISOString() });
+            return id;
+          });
+        },
+        async readWindow(keys, since) {
+          return rows.filter((r) => keys.includes(r.key_hash) && r.created_at > since).map((r) => ({ ...r }));
+        },
+        async remove(ids) {
+          for (const id of ids) {
+            const i = rows.findIndex((r) => r.id === id);
+            if (i !== -1) rows.splice(i, 1);
+          }
+        },
+      };
+      return store;
+    }
+    const T0 = Date.parse("2026-12-01T15:00:00Z");
+    const MIN = 60 * 1000;
+    const send = async (store: ReturnType<typeof limitTable>, at: number, players: number, email = "family@example.com", address = "203.0.113.9") => {
+      store.at = at;
+      const ticket = await takeTicket(store, { secret: "stand-in", scope: "etransfer", address, email, now: at, weight: players });
+      return ticket === "missing" ? "missing" : ticket.allowed;
+    };
+
+    // A household of five, sending again inside the hour (a mistyped name, a
+    // second look at the amount).
+    const five = limitTable();
+    check("a household of five gets its first try", (await send(five, T0, 5)) === true);
+    check("…and a second inside the same hour (it was refused: five players used the hour's five)", (await send(five, T0 + 10 * MIN, 5)) === true);
+    check("the form's own count is one a try", five.rows.filter((r) => r.scope === "etransfer").length === 2 * 2);
+    check("every player still counts toward the day's email budget", five.rows.filter((r) => r.scope === PLAYER_MAIL_SCOPE).length === 2 * 2 * 4);
+    check("a third try the same day is one too many emails for one inbox", (await send(five, T0 + 20 * MIN, 5)) === true && (await send(five, T0 + 30 * MIN, 5)) === false);
+
+    // One player: the hour's five tries, as before.
+    const one = limitTable();
+    const tries: unknown[] = [];
+    for (let i = 0; i < 6; i++) tries.push(await send(one, T0 + i * MIN, 1));
+    check("one player keeps five tries an hour, and the sixth is refused", tries.join() === "true,true,true,true,true,false", tries);
+
+    // Tries, not players, against the hour: six households of two from six
+    // inboxes on one address all get through; by players that was twelve.
+    const club = limitTable();
+    const evening: unknown[] = [];
+    for (let i = 0; i < 6; i++) evening.push(await send(club, T0 + i * MIN, 2, `family${i}@example.com`));
+    check("six families of two on one Wi-Fi all get through", evening.every((ok) => ok === true), evening);
+
+    // The email budget still holds against a script: one address, households
+    // of twelve.
+    const script = limitTable();
+    const burst: unknown[] = [];
+    for (let i = 0; i < 4; i++) burst.push(await send(script, T0 + i * MIN, 12, `victim${i}@example.com`));
+    check("a script sending full households from one address is stopped by the day's email budget", burst.join() === "true,true,false,false", burst);
+    const victim = limitTable();
+    check("one inbox is never sent more than its day's budget of household emails", (await send(victim, T0, 12)) === true && (await send(victim, T0 + MIN, 12, "family@example.com", "198.51.100.7")) === false);
+
+    // Before migration 0015 the table refuses the player rows: counted as it was.
+    const before = limitTable(false);
+    check("before the migration a household still gets its first try", (await send(before, T0, 5)) === true);
+    check("…recorded once for each player under the form's own kind, as before", before.rows.every((r) => r.scope === "etransfer") && before.rows.length === 10);
+    check("…so the second try inside the hour is refused, as before", (await send(before, T0 + 10 * MIN, 5)) === false);
+    check("a table that is not there at all still reads as not set up", (await takeTicket({ insert: async () => "missing", readWindow: async () => [], remove: async () => {} }, { secret: "s", scope: "etransfer", address: "a", email: "e@example.com", now: T0, weight: 3 })) === "missing");
+
+    check("the route still weighs the try by its players, for the email budget", /checkSubmissionLimit\(\s*req,\s*"etransfer",\s*String\(enrollmentMeta\.contactEmail\),\s*sent\.length\s*\)/.test(read("src/app/api/enroll/etransfer/route.ts")));
+    check("migration 0015 lets the table take the player rows", /check \(scope in \([^)]*'etransfer_player'/.test(read("supabase/migrations/0015_payment_flags.sql")));
   }
 
   console.log("\nWiring");

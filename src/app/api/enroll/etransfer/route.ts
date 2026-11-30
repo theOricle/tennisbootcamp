@@ -182,8 +182,9 @@ export async function POST(req: NextRequest) {
     // Repeated submissions (backlog #84): counted once the fields, the gate
     // and the contact check pass, before the records are read or any invite
     // row, Sheet write or email. A refusal of the route's own below gives
-    // the try back. It counts once for each player (safety review): each one
-    // is two emails, so a try for a household is weighed as that many.
+    // the try back. Against this form's own limits it is one try, whatever
+    // the household's size (backlog #108); against the day's email budget it
+    // counts once for each player, since each one is two emails.
     const ticket = await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);
     if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
