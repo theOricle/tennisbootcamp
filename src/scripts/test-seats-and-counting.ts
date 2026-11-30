@@ -407,10 +407,10 @@ async function main() {
     check("taking one mark back moves only that child's row", undo.ok && status("eLeo") === "pending" && status("eMaya") === "paid" && (await paidSeatsIn("sib2")) === 1);
 
     const rows = [{ id: "a", participant_name: "Maya Chen" }, { id: "b", participant_name: "Leo Chen" }];
-    check("plan: a named invite moves its player's rows only, on the Sheet too, in the name the row has", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: " maya  chen ", rows, otherNames: ["Leo Chen"] })) === JSON.stringify({ ids: ["a"], sheet: { name: "Maya Chen" } }));
-    check("plan: an invite that names nobody takes the one row no other invite names", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: ["Leo Chen"] }).ids.join() === "a");
-    check("plan: …and none when it cannot tell whose row is whose", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).ids.length === 0 && inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).sheet === "none");
-    check("plan: before migration 0014 every row for the email moves, as it did", JSON.stringify(inviteRowPlan({ namesStored: false, seatName: null, rows, otherNames: [] })) === JSON.stringify({ ids: ["a", "b"], sheet: "all" }));
+    check("plan: a named invite moves its player's rows only, on the Sheet too, in the name the row has", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: " maya  chen ", rows })) === JSON.stringify({ ids: ["a"], sheet: { name: "Maya Chen" } }));
+    check("plan: an invite that names nobody moves no row: a leftover row can be a sibling's", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: null, rows: [rows[0]] })) === JSON.stringify({ ids: [], sheet: "none" }));
+    check("plan: a named invite with no row in its player's name moves none, in the database and on the Sheet", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: "Leo Chen", rows: [rows[0]] })) === JSON.stringify({ ids: [], sheet: "none" }));
+    check("plan: before migration 0014 every row for the email moves, as it did", JSON.stringify(inviteRowPlan({ namesStored: false, seatName: null, rows })) === JSON.stringify({ ids: ["a", "b"], sheet: "all" }));
     const snapshot = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["sib2", "Maya Chen", "family@example.com", "pending_etransfer", ""], ["sib2", "Leo Chen", "family@example.com", "pending_etransfer", ""]] };
     check("the Sheet flip by name moves one child's row", enrollmentRowsToFlip(snapshot, { cohortId: "sib2", email: "family@example.com", from: ["pending_etransfer"], playerName: "leo chen" }).join() === "3");
     check("…and without a name it moves both, as before", enrollmentRowsToFlip(snapshot, { cohortId: "sib2", email: "family@example.com", from: ["pending_etransfer"] }).join() === "2,3");
@@ -511,12 +511,13 @@ async function main() {
     setTables(tables());
     const two = await quiet(() => createInvites("adm", ["x@example.com", "y@example.com"]));
     check("with one spot free, one of two invitations goes out", two.sent === 1 && rowsOf("cohort_invites").length === 2 && rowsOf("cohort_invites").some((r) => r.email === "x@example.com"));
-    check("…and the coach is told who was not invited, and the two ways on", two.errors.includes("Not invited: y@example.com. This group had 1 spot free. Invite 1 player, or raise the capacity."), two.errors);
+    check("…and the coach is told who was not invited, that the player just invited took the last spot, and a step they can take", two.errors.includes("Not invited: y@example.com. The player you just invited took the last free spot. Invite this player again when a spot opens."), two.errors);
     const none = await quiet(() => createInvites("adm", ["z@example.com"]));
-    check("with no spot free, none goes out", none.sent === 0 && rowsOf("cohort_invites").length === 2 && none.errors.includes("Not invited: z@example.com. This group has no spots free. Raise the capacity to invite more players."), none.errors);
+    check("with no spot free, none goes out", none.sent === 0 && rowsOf("cohort_invites").length === 2 && none.errors.includes("Not invited: z@example.com. This group has no free spots. Invite this player again when a spot opens."), none.errors);
     const again = await quiet(() => createInvites("adm", ["held@example.com"]));
     check("a second invitation to a player who already holds one still goes out, and holds no second spot", again.sent === 1 && (await readHeldSeats(["adm"]))?.adm === 2);
-    check("the words for more than one", inviteRoomRefusal(2, ["Leo Park", "c@example.com"]) === "Not invited: Leo Park, c@example.com. This group had 2 spots free. Invite up to 2 players, or raise the capacity.");
+    check("the words for more than one", inviteRoomRefusal(2, ["Leo Park", "c@example.com"]) === "Not invited: Leo Park, c@example.com. The 2 players you just invited took the last free spots. Invite them again when a spot opens.");
+    check("it points to no spot that is gone and to no step the block's page lacks", [inviteRoomRefusal(0, ["a"]), inviteRoomRefusal(1, ["a"]), inviteRoomRefusal(3, ["a", "b"])].every((line) => !/capacity|invite up to|invite \d/i.test(line)));
     const actions = read("src/lib/cohortActions.ts");
     check("players ticked by name go through the same check", /export async function createInvitesForParticipants\([\s\S]*?const result = await createInvites\(cohortId, emails, pairedIds\);/.test(actions));
     // Before the migration an invitation holds nothing in the count, and none is refused.
@@ -546,12 +547,33 @@ async function main() {
     check("the note finds the child's row: hers reads paid, her sibling's stays pending", marked.ok && status("eMaya") === "paid" && status("eLeo") === "pending", [status("eMaya"), status("eLeo")]);
     check("…and the paid seat counts once", (await paidSeatsIn("old")) === 1 && rowsOf("cohorts")[0].status === "inviting");
 
-    // The account has "Maya Chen"; the family typed "Maya C." on the sign-up.
-    const typed = [{ id: "a", participant_name: "Maya C." }, { id: "b", participant_name: "Leo Chen" }];
-    const plan = inviteRowPlan({ namesStored: true, seatName: "Maya Chen", rows: typed, otherNames: ["Leo Chen"] });
-    check("a name typed another way: the one row no other invite names moves, in the database and on the Sheet alike", JSON.stringify(plan) === JSON.stringify({ ids: ["a"], sheet: { name: "Maya C." } }));
+    // Leo's invite is marked paid; the only pending row under the email is his sister's, a walk-in no invite names.
+    const named = (id: string, name: string | null) => ({ id, cohort_id: "walkrow", email: "family@example.com", user_id: null, participant_id: null, token: `t-${id}`, status: "invited", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: null, paid_at: null, player_name: name });
+    const walkRow = (name: string) => ({ id: "eRow", cohort_id: "walkrow", contact_email: "family@example.com", participant_name: name, status: "pending", user_id: null });
+    const setUp = (invite: ReturnType<typeof named>, row: ReturnType<typeof walkRow>, capacity = 6) =>
+      setTables({ cohorts: [cohortRow("walkrow", { payment_mode: "etransfer", capacity_min: 2, capacity_max: capacity })], cohort_invites: [invite], enrollments: [row], cohort_sessions: [], assessment_bookings: [], seat_holds: [], participants: [] });
+    const rowStatus = () => rowsOf("enrollments")[0].status;
+
+    setUp(named("iLeo", "Leo Chen"), walkRow("Maya Chen"));
+    const leo = await quiet(() => adminMarkInvitePaid("walkrow", "iLeo", null));
+    check("Leo marked paid beside Maya's pending walk-in row leaves Maya pending", leo.ok && rowStatus() === "pending");
+    const listed = await quiet(() => cohortMembers("walkrow"));
+    check("…the count is 1, only Leo is listed as paid, and the block is not confirmed", (await paidSeatsIn("walkrow")) === 1 && listed.map((m) => m.participantName).join() === "Leo Chen" && rowsOf("cohorts")[0].status === "inviting");
+
+    // The family typed "Leonardo Chen" on the sign-up; the invite names "Leo Chen".
+    setUp(named("iLeo", "Leo Chen"), walkRow("Leonardo Chen"), 1);
+    const typedOther = await quiet(() => adminMarkInvitePaid("walkrow", "iLeo", null));
+    check("a row typed another way than the invite's name stays unmoved, and the count is 1", typedOther.ok && rowStatus() === "pending" && (await paidSeatsIn("walkrow")) === 1);
+    const oneSeat = (await readHeldDetail(["walkrow"]))?.walkrow ?? null;
+    const refused = await holdSeatsForPayment(seatHoldStore, { cohortId: "walkrow", email: "new@example.com", kind: "etransfer", seatKeys: ["n:new"], capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(600) });
+    check("…and the cards and the claim agree: the one seat is paid, through the invite", oneSeat?.paidOnRecord === 1 && seatsFromSnapshot(sheet("walkrow", 0), "walkrow", 1, oneSeat) === 0 && blockSeatsFromSnapshot([{ id: "walkrow", capacityMax: 1 }], sheet("walkrow", 0), { walkrow: oneSeat! }).walkrow === 0 && refused.status === "taken");
+
+    // An invitation sent to the email alone names nobody: the same sibling's row, the same rule.
+    setUp(named("iAny", null), walkRow("Maya Chen"));
+    const unnamed = await quiet(() => adminMarkInvitePaid("walkrow", "iAny", null));
+    check("an invite that names nobody leaves a row under the email alone too, and counts once", unnamed.ok && rowStatus() === "pending" && (await paidSeatsIn("walkrow")) === 1);
     const tab = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["old", "Maya C.", "family@example.com", "pending_etransfer", ""], ["old", "Leo Chen", "family@example.com", "pending_etransfer", ""]] };
-    check("…the Sheet moves that same row", plan.sheet !== "all" && plan.sheet !== "none" && enrollmentRowsToFlip(tab, { cohortId: "old", email: "family@example.com", from: ["pending_etransfer"], playerName: plan.sheet.name }).join() === "2");
+    check("the Sheet flip by name moves only the row in that name", enrollmentRowsToFlip(tab, { cohortId: "old", email: "family@example.com", from: ["pending_etransfer"], playerName: "Leo Chen" }).join() === "3" && enrollmentRowsToFlip(tab, { cohortId: "old", email: "family@example.com", from: ["pending_etransfer"], playerName: "Maya Chen" }).length === 0);
 
     // A paid seat the Sheet has no row for (the coach marked an invite paid): the cards count it as the claim does.
     setTables({ cohorts: [cohortRow("same", { capacity_max: 2 })], cohort_invites: [{ id: "p1", cohort_id: "same", email: "a@example.com", user_id: null, participant_id: null, status: "paid", invited_at: "2026-11-20T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), player_name: "Maya Chen" }], enrollments: [{ id: "e1", cohort_id: "same", contact_email: "b@example.com", participant_name: "Ivy Stone", status: "paid" }], seat_holds: [], participants: [] });

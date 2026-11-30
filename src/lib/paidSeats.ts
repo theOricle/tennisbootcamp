@@ -108,13 +108,13 @@ export type InviteRowPlan = {
  * both read paid, both counted, and a block could confirm a seat early.
  *
  *   - The invite names its player: the rows in that name, and no others.
- *   - It names nobody (an invitation sent to the email alone), or no row is
- *     in its player's name (the family typed the name another way than the
- *     account has it): the one row that no other invite for the email names,
- *     when there is exactly one; otherwise none, and the seat still counts
- *     through the paid invite.
- *   - The Sheet is told the name as that row has it, so the database and the
- *     Sheet move the same row and the cards and the seat claim agree.
+ *   - No row is in its player's name (the family typed the name another
+ *     way, or no sign-up row was saved), or the invite names nobody: no row
+ *     moves. A row left over under the email can be a sibling's, a walk-in
+ *     no invite names, so it is never taken for this invite's. The seat
+ *     still counts, once, through the paid invite.
+ *   - The Sheet is told the name as the row has it, so the database and the
+ *     Sheet move the same rows.
  *   - `namesStored` false is the database before migration 0014, with no
  *     name on the invite to go by: every row for the email, as before.
  */
@@ -124,8 +124,6 @@ export function inviteRowPlan(input: {
   seatName: string | null | undefined;
   /** The email's rows in the status being moved. */
   rows: readonly { id: string; participant_name: string | null }[];
-  /** The players the email's other invites in this cohort name. */
-  otherNames: readonly (string | null | undefined)[];
 }): InviteRowPlan {
   if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
   const wanted = normalizeParticipantName(input.seatName);
@@ -133,11 +131,7 @@ export function inviteRowPlan(input: {
     const own = input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted);
     if (own.length > 0) return { ids: own.map((r) => r.id), sheet: { name: (own[0].participant_name ?? "").trim() } };
   }
-  const taken = new Set(input.otherNames.map((n) => normalizeParticipantName(n)).filter(Boolean));
-  const free = input.rows.filter((r) => !taken.has(normalizeParticipantName(r.participant_name)));
-  if (free.length !== 1) return { ids: [], sheet: "none" };
-  const name = (free[0].participant_name ?? "").trim();
-  return { ids: [free[0].id], sheet: name ? { name } : input.rows.length === 1 ? "all" : "none" };
+  return { ids: [], sheet: "none" };
 }
 
 /** How many paid seats a group has: what the minimum-to-run is weighed against. */

@@ -1228,24 +1228,12 @@ async function setEnrollmentRowsStatus(
   const namesStored = seatNamesStored([invite]);
   const participant =
     namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
-  let otherNames: (string | null)[] = [];
-  if (namesStored) {
-    const { data: others } = await supabase
-      .from("cohort_invites")
-      .select("*")
-      .eq("cohort_id", cohortId)
-      .eq("email", target)
-      .neq("id", invite.id);
-    // A row from before 0014 kept the name in its note (seatNameOf).
-    otherNames = ((others as InviteRef[] | null) ?? []).map((o) => seatNameOf(o));
-  }
   const plan = inviteRowPlan({
     namesStored,
     // An invite recorded before 0014 has the player's name only in its
     // note: that note finds the child's row, as the e-transfer match does.
     seatName: participant?.full_name ?? seatNameOf(invite),
     rows,
-    otherNames,
   });
   const ids = plan.ids;
   if (ids.length === 0) return plan;

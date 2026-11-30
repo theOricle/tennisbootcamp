@@ -461,15 +461,22 @@ export function seatHeldGateLine(block: HoldTerms, by: SeatBlocker = "payment"):
 
 /**
  * What the coach reads when an invitation would go beyond the free seats:
- * who was not invited, how many spots were free, and the two ways on.
+ * who was not invited, why (no spot was free, or the players just invited
+ * took the last of them: `freeSeats` is what was free before this batch),
+ * and the step that is theirs to take. It is read after the batch, when no
+ * spot is free any more, and a block's capacity cannot be changed from its
+ * page, so it points to neither.
  */
 export function inviteRoomRefusal(freeSeats: number, notInvited: readonly string[]): string {
   const free = Math.max(0, Math.floor(freeSeats));
   const who = `Not invited: ${notInvited.join(", ")}.`;
-  if (free === 0) return `${who} This group has no spots free. Raise the capacity to invite more players.`;
-  return free === 1
-    ? `${who} This group had 1 spot free. Invite 1 player, or raise the capacity.`
-    : `${who} This group had ${free} spots free. Invite up to ${free} players, or raise the capacity.`;
+  const why =
+    free === 0
+      ? "This group has no free spots."
+      : free === 1
+        ? "The player you just invited took the last free spot."
+        : `The ${free} players you just invited took the last free spots.`;
+  return `${who} ${why} Invite ${notInvited.length === 1 ? "this player" : "them"} again when a spot opens.`;
 }
 
 /** Under "Continue to Payment" on a card group: how long the spot is held. */
