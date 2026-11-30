@@ -20,7 +20,9 @@
 //      level", backlog #88); with none listed, nothing else to do.
 // A held spot or a waiting e-transfer counts until its block's first class,
 // the group cards' own rule (beforeFirstClass, backlog #88), never the start
-// date the coach typed.
+// date the coach typed: a held spot to the minute, as the cards, so "Claim
+// my spot" never leads to a sign-up page that has closed; a waiting
+// e-transfer by the day.
 // Every other dated item on the account (another held spot, an assessment,
 // each group's next class) is listed under it in "Coming up"
 // (src/lib/dashboardCalm.ts), which leaves out the one the step shows
@@ -29,7 +31,7 @@
 import type { Cohort } from "@/types/cohort";
 import { formatDollars, numberInWords } from "@/content/programs";
 import { hasAnyAvailability } from "@/lib/availability";
-import { beforeFirstClass, firstClassStart } from "@/lib/cohortVisibility";
+import { beforeFirstClass, firstClassStart, torontoNow } from "@/lib/cohortVisibility";
 import { JOIN_CTA_HREF, JOIN_CTA_LABEL } from "@/lib/mainAction";
 import { dayNameForDate } from "@/lib/makeup";
 import { etransferMemo } from "@/lib/paymentTransitions";
@@ -398,17 +400,29 @@ function replacesHold(kept: DashInvite, next: DashInvite): boolean {
 /**
  * A block a held spot or a waiting e-transfer still counts in: not cancelled
  * or completed, and its first class still to come by the group cards' own
- * rule (beforeFirstClass, src/lib/cohortVisibility.ts; backlog #88), read by
- * the day. A block typed to start on a Monday whose class is on Saturdays
- * keeps its held spot all week, as it keeps its card.
+ * rule (beforeFirstClass, src/lib/cohortVisibility.ts; backlog #88). A block
+ * typed to start on a Monday whose class is on Saturdays keeps its held spot
+ * all week, as it keeps its card. `when` is a moment on the Toronto clock,
+ * "YYYY-MM-DDTHH:MM" (read to the minute), or a bare date (read by the day).
  */
-function cohortIsLive(cohort: Cohort | undefined, today: string): cohort is Cohort {
+function cohortIsLive(cohort: Cohort | undefined, when: string): cohort is Cohort {
   return (
     !!cohort &&
     cohort.dbStatus !== "cancelled" &&
     cohort.dbStatus !== "completed" &&
-    beforeFirstClass(cohort, today)
+    beforeFirstClass(cohort, when)
   );
+}
+
+/**
+ * The moment a held spot is read at: the Toronto clock to the minute, as the
+ * cards read it (torontoNow), so a spot leaves the next step the minute its
+ * block's first class begins, when the sign-up page behind "Claim my spot"
+ * stops taking it (backlog #88). The day alone when `now` is not a time.
+ */
+function holdMoment(input: Pick<NextStepInput, "now" | "today">): string {
+  const at = new Date(input.now);
+  return Number.isNaN(at.getTime()) ? input.today : torontoNow(at);
 }
 
 /**
@@ -475,7 +489,10 @@ export function nothingOnFile(account: {
   );
 }
 
-/** Step 1's held spots, the soonest hold first: invited, not by e-transfer, in a live cohort. */
+/**
+ * Step 1's held spots, the soonest hold first: invited, not by e-transfer, in
+ * a live cohort, read to the minute (holdMoment).
+ */
 export function openHolds(
   input: AccountVoice & Pick<NextStepInput, "enrollments" | "invites" | "now" | "today">,
   cohortById: ReadonlyMap<string, Cohort>
@@ -485,18 +502,23 @@ export function openHolds(
       .filter((e) => enrollmentIsActive(enrollmentState(e, cohortById.get(e.cohort_id))))
       .map((e) => e.cohort_id)
   );
+  const moment = holdMoment(input);
   return input.invites
     .filter(
       (i) =>
         holdIsOpen(i, input.now) &&
         i.payment_method !== "etransfer" &&
-        cohortIsLive(cohortById.get(i.cohort_id), input.today) &&
+        cohortIsLive(cohortById.get(i.cohort_id), moment) &&
         !(paidCohorts.has(i.cohort_id) && input.voice === "you")
     )
     .sort((a, b) => a.expires_at.localeCompare(b.expires_at));
 }
 
-/** Step 2's waiting e-transfers: sent, not yet confirmed, in a live cohort (a lapsed hold included). */
+/**
+ * Step 2's waiting e-transfers: sent, not yet confirmed, in a live cohort (a
+ * lapsed hold included), read by the day: the step sends nobody to the
+ * sign-up page, and the transfer stays on it through its first class's day.
+ */
 function isWaitingTransfer(invite: DashInvite, cohort: Cohort | undefined, today: string): boolean {
   return transferIsWaiting(invite) && cohortIsLive(cohort, today);
 }

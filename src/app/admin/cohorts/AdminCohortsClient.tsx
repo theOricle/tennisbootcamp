@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Cohort } from "@/types/cohort";
-import { BOOTCAMP_AUDIENCE, COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
+import { COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
 import { scheduledEndDate, addDaysISO } from "@/lib/makeup";
 import { blockScheduleParts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { TierLine, TierRangeBadges } from "@/components/tiers";
@@ -16,6 +16,7 @@ import { artFocusForCohort } from "@/lib/plates/variant";
 import { COHORT_STATUS_LABELS, programTitleFor, statusLabel } from "@/lib/adminLabels";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { loadCohortList, type LoadProblem } from "@/lib/adminLoad";
+import { YOUTH_LEVELS_LINE, asksBothLevels, youthLevelsRefusal } from "@/lib/youthLevels";
 import type { SessionSlot } from "@/types/cohort";
 
 type AdminCohort = Cohort & { paidCount: number };
@@ -48,16 +49,6 @@ function fmtDate(iso: string): string {
 }
 
 type SlotDraft = { day: SessionSlot["day"]; start: string; end: string };
-
-/**
- * Does the new-block form ask for both levels? On a youth group, yes
- * (backlog #88): a youth block with only a minimum is never saved, so the
- * cards, the approval step and payment all read the band the coach meant.
- * Adult groups are unchanged.
- */
-export function asksBothLevels(programId: string): boolean {
-  return BOOTCAMP_AUDIENCE[programId] === "Youth";
-}
 
 /**
  * One weekly class in the new-cohort form (backlog #104). On a phone it is a
@@ -184,7 +175,8 @@ function CreateCohortForm({
     [startDate, weeks, slots]
   );
 
-  // A youth group asks for both levels (backlog #88).
+  // A youth group asks for both levels (backlog #88; src/lib/youthLevels.ts,
+  // the rule the create route holds too).
   const youthGroup = asksBothLevels(programId);
 
   function setSlot(i: number, patch: Partial<SlotDraft>) {
@@ -194,9 +186,10 @@ function CreateCohortForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     // The browser asks for both levels first (`required`); this holds the
-    // same line wherever it does not.
-    if (youthGroup && (!levelMin || !levelMax)) {
-      setError("A youth group needs both levels.");
+    // same line wherever it does not, as the create route does.
+    const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);
+    if (levelsRefusal) {
+      setError(levelsRefusal);
       return;
     }
     setBusy(true);
@@ -315,7 +308,7 @@ function CreateCohortForm({
         </div>
         {youthGroup && (
           <p id="new-cohort-levels-youth" className="col-span-2 -mt-1 text-xs text-white/60">
-            A youth group needs both levels.
+            {YOUTH_LEVELS_LINE}
           </p>
         )}
       </div>

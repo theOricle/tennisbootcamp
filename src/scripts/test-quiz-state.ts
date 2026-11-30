@@ -491,7 +491,8 @@ check("the privacy policy names the cookie: first-party, what it holds, a year, 
 
 console.log("Who is this for? — the chooser");
 const chooser = read("src/components/participants/WhoIsThisFor.tsx");
-check("signed out: new player first, the sign-in line second, back to the same page", chooser.includes("signInHref") && chooser.includes("Sign in to choose your player →") && at(chooser, "+ Add another person") < at(chooser, 'Have an account?{" "}'));
+// Re-pinned for backlog #88: the line reads with no arrow after its words.
+check("signed out: new player first, the sign-in line second, back to the same page", chooser.includes("signInHref") && chooser.includes("Sign in to choose your player") && !chooser.includes("Sign in to choose your player →") && at(chooser, "+ Add another person") < at(chooser, 'Have an account?{" "}'));
 check("signed in: age group and level or provisional tier on each row", chooser.includes("AGE_BAND_LABELS[p.ageBand]") && chooser.includes("`Provisional: ${provisional.name}`") && chooser.includes("selfLevel?: string | null"));
 check("rows disabled with their reason; an invited player locked", chooser.includes("disabledReasons?: Record<string, string>") && chooser.includes("lockedIds?: readonly string[]") && chooser.includes("if (locked(id) && value.selectedIds.includes(id)) return;") && chooser.includes("This invitation is for them"));
 check("a ticked row that gained a reason (a player added with a band outside the group, once the account reloaded) stays live and can be unticked, so 'Untick them to continue.' is a way out", chooser.includes("if (!canPick(id) && !value.selectedIds.includes(id)) return;") && !chooser.includes("if (!canPick(id)) return;") && chooser.includes("disabled={!pickable && !selected}") && !chooser.includes("disabled={!pickable}\n"));

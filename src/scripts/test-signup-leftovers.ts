@@ -7,12 +7,16 @@
 //   1. The confirmation page names the group as its card does, never the
 //      coach's block label, with the card's dates and class days and times.
 //   2. The dashboard's held spot follows the cards' first-class rule: it
-//      stays the day after a typed Monday, and says the first class's date.
+//      stays the day after a typed Monday, says the first class's date, and
+//      on that class's day is read to the minute, as the cards are.
 //   3. A class's start time compares as a time: "9:00" begins at 9am.
 //   4. The sign-up page's unreachable "Price will be confirmed…" is gone.
-//   5. The Adult Bootcamps paragraph names the five levels, from the ladder.
-//   6. The admin new-block form asks for both levels on a youth group.
-//   7. No arrow after a link's or a button's words on the sign-up pages.
+//   5. Adult Bootcamps: its paragraph and its Levels note say one thing, the
+//      groups go by level over the ladder's span, checked against its groups.
+//   6. The admin new-block form asks for both levels on a youth group, and
+//      its create route refuses one without, in the same words.
+//   7. No arrow after a link's or a button's words on the sign-up pages,
+//      the chooser's sign-in line included.
 //   8. The sign-up page heads the block with the group's name.
 //   9. The sign-up page's box reads "Classes", not "Sessions".
 //  10. The voice brief says where the per-class line and the card's price
@@ -48,9 +52,10 @@ import {
   COHORT_WEEKS,
   GROUP_PRICE,
   SESSION_PRICE_LABEL,
+  groupsForProgram,
   programs,
 } from "../content/programs";
-import { TIERS } from "../lib/tiers";
+import { TIER_LADDER_SPAN, TIERS } from "../lib/tiers";
 import { firstClassStart, isCohortPublic, isCohortRenderable } from "../lib/cohortVisibility";
 import { formatCohortPrice } from "../lib/cohorts";
 import { blockFacts, groupForBlock, perClassFigure, perClassLine } from "../lib/groupBlocks";
@@ -60,9 +65,9 @@ import { enrollConfirmation, otherPlayerLine } from "../lib/paymentConfirmation"
 import { parseEtransferDetails, readEtransferRaw, saveEtransferDetails, type HandoffStorage } from "../lib/etransferHandoff";
 import { EnrollWizard, EtransferStep, etransferDetailsStillDue } from "../app/enroll/[cohortId]/EnrollWizard";
 import { EtransferDetailsSection } from "../components/enroll/EtransferDetails";
-import { asksBothLevels } from "../app/admin/cohorts/AdminCohortsClient";
 import { DashboardView, type DashboardViewProps } from "../app/dashboard/DashboardView";
 import EnrollConfirmedPage from "../app/enroll/[cohortId]/confirmed/page";
+import ProgramDetailPage from "../app/programs/[slug]/page";
 import type { CohortRow } from "../lib/cohortsDb";
 import type { PlayerRecord } from "../lib/players";
 import type { Cohort } from "../types/cohort";
@@ -283,9 +288,29 @@ async function main() {
     const step = nextStepFor(input({}));
     return step.detail.startsWith(`${ADULT_GROUP}. ${CARD_DAYS}, starting Jan 16. `) && !step.detail.includes("Jan 11");
   }, () => nextStepFor(input({})).detail);
-  check("…on every day up to the first class, by the day; the day after it, no held spot", () =>
+  check("…on every day up to the first class; the day after it, no held spot", () =>
     ["2027-01-13", "2027-01-15", "2027-01-16"].every((day) => nextStepFor(input({ today: day, now: `${day}T05:00:00.000Z`, invites: [{ ...hold, expires_at: `${day}T23:00:00.000Z` }] })).kind === "invite") &&
     nextStepFor(input({ today: "2027-01-17", now: "2027-01-17T05:00:00.000Z", invites: [{ ...hold, expires_at: "2027-01-17T23:00:00.000Z" }] })).kind !== "invite"
+  );
+  // The first class is Saturday Jan 16 at 1pm in Toronto, 18:00 UTC (EST).
+  const onTheDay = (now: string) =>
+    input({ today: "2027-01-16", now, invites: [{ ...hold, expires_at: "2027-01-16T23:00:00.000Z" }, { ...hold, id: "inv_two", token: "tok_two", expires_at: "2027-01-16T23:30:00.000Z" }] });
+  check("on the first class's day the held spot is read to the minute, as the cards: there at 12:59pm, gone at 1pm when its sign-up page closes", () =>
+    nextStepFor(onTheDay("2027-01-16T17:59:00.000Z")).kind === "invite" &&
+    isCohortRenderable(ADULT, "2027-01-16T12:59") &&
+    nextStepFor(onTheDay("2027-01-16T18:00:00.000Z")).kind !== "invite" &&
+    !isCohortRenderable(ADULT, "2027-01-16T13:00") &&
+    nextStepFor(onTheDay("2027-01-16T19:30:00.000Z")).kind !== "invite",
+    () => `${nextStepFor(onTheDay("2027-01-16T17:59:00.000Z")).kind} / ${nextStepFor(onTheDay("2027-01-16T18:00:00.000Z")).kind}`
+  );
+  check("…and Coming up drops the other held spot at the same minute", () =>
+    comingUp({ ...onTheDay("2027-01-16T17:59:00.000Z"), shown: { inviteId: hold.id } }).some((i) => i.id === "hold-inv_two") &&
+    !comingUp({ ...onTheDay("2027-01-16T18:00:00.000Z"), shown: { inviteId: hold.id } }).some((i) => i.id === "hold-inv_two")
+  );
+  check("…the page hands the step the instant, and the rule reads it on the Toronto clock", () =>
+    read("src/app/dashboard/page.tsx").includes("const now = new Date().toISOString();") &&
+    code("src/lib/dashboardState.ts").includes("return Number.isNaN(at.getTime()) ? input.today : torontoNow(at);") &&
+    code("src/lib/dashboardState.ts").includes("cohortIsLive(cohortById.get(i.cohort_id), moment)")
   );
   check("…a waiting e-transfer stays as long, and Coming up lists a second held spot by the same rule", () => {
     const sent = { ...hold, payment_method: "etransfer" as const, payment_note: "Sam Patel" };
@@ -316,23 +341,67 @@ async function main() {
   });
   check("…the page itself never gets that far: a block with no price is refused first", () => read("src/app/enroll/[cohortId]/page.tsx").includes("if (priceRefusal(cohort)) {"));
 
-  // ── 5. Adult Bootcamps names the five levels ──────────────────────────────
-  console.log("5. The Adult Bootcamps paragraph names the five levels");
+  // ── 5. Adult Bootcamps: one true thing about its groups ───────────────────
+  console.log("5. Adult Bootcamps: the paragraph and the Levels note say one thing, the ladder's span");
   const adults = programs.find((p) => p.id === "bootcamps")!;
-  const names = TIERS.map((t) => t.name);
-  check("the five, low to high, in one list", () =>
-    names.length === 5 && adults.longDescription.includes(`The groups go by level: ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}. Players 16 and up are welcome.`),
-    () => adults.longDescription
+  const span = `${TIERS[0].name} to ${TIERS[TIERS.length - 1].name}`;
+  check("the paragraph and the note say the same: the groups go by level, over the ladder's span", () =>
+    span === TIER_LADDER_SPAN &&
+    adults.longDescription.includes(`The groups go by level, from ${span}. Players 16 and up are welcome.`) &&
+    adults.levelNote === `Groups by level, from ${span}`,
+    () => `${adults.longDescription} | ${adults.levelNote}`
   );
+  check("…which covers every level the program's own groups carry, and lists no subset of them", () => {
+    const own = groupsForProgram("bootcamps").map((g) => g.level);
+    const low = TIERS[0].id;
+    const high = TIERS[TIERS.length - 1].id;
+    return (
+      own.length > 0 &&
+      own.every((level) => level !== null && level >= low && level <= high) &&
+      ![adults.longDescription, adults.levelNote ?? ""].some((line) => /Beginner, Intermediate and Advanced|Beginner, Novice/.test(line))
+    );
+  });
   check("…read from the ladder, never typed", () => {
     const src = code("src/content/programs.ts");
-    return src.includes("const LEVEL_NAMES = TIERS.map((t) => t.name);") && src.includes("`The groups go by level: ${ALL_LEVELS}. Players 16 and up are welcome.") && !src.includes("Beginner, Intermediate and Advanced. Players") && !src.includes("Beginner, Novice, Intermediate");
+    return src.includes("const ADULT_GROUPS_BY_LEVEL = `by level, from ${TIER_LADDER_SPAN}`;") && src.includes("`The groups go ${ADULT_GROUPS_BY_LEVEL}. Players 16 and up are welcome.") && src.includes("levelNote: `Groups ${ADULT_GROUPS_BY_LEVEL}`,") && !/Beginner, (Intermediate|Novice)/.test(src);
   });
+  {
+    setSignupReads({ tables: { cohorts: [] } });
+    const page = await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }).then(render).catch((e) => `ERROR ${e}`);
+    const text = words(page);
+    const levels = (() => {
+      const from = page.indexOf('<h2 id="levels"');
+      return from < 0 ? "" : words(page.slice(from, page.indexOf("</section>", from)));
+    })();
+    check("on /programs/bootcamps: the paragraph and the Levels note read the same span, beside the tags of the groups it shows", () =>
+      text.includes(`The groups go by level, from ${span}.`) &&
+      levels.startsWith("Levels in this program Beginner, Intermediate and Advanced") &&
+      levels.includes(`Groups by level, from ${span}.`) &&
+      !text.includes("Beginner, Intermediate and Advanced groups"),
+      () => levels || text.slice(0, 300)
+    );
+  }
 
   // ── 6. The admin form asks for both levels on a youth group ───────────────
   console.log("6. The admin new-block form asks for both levels on a youth group");
+  // Read when this point runs, so code from before the rule existed fails here alone.
+  const rule = await import("../lib/youthLevels").catch(() => null);
+  const YOUTH_LEVELS_LINE = rule?.YOUTH_LEVELS_LINE;
+  const asksBothLevels = (programId: string) => rule!.asksBothLevels(programId);
+  const youthLevelsRefusal = (...args: Parameters<NonNullable<typeof rule>["youthLevelsRefusal"]>) => rule!.youthLevelsRefusal(...args);
   check("a youth program asks for both levels; an adult one and private lessons do not", () =>
     asksBothLevels("youth-programs") && !asksBothLevels("bootcamps") && !asksBothLevels("private-lessons") && BOOTCAMP_AUDIENCE["youth-programs"] === "Youth"
+  );
+  check("…the one rule refuses a youth block with one level or none, in the form's words, and lets the rest through", () =>
+    YOUTH_LEVELS_LINE === "A youth group needs both levels." &&
+    youthLevelsRefusal("youth-programs", 2, null) === YOUTH_LEVELS_LINE &&
+    youthLevelsRefusal("youth-programs", null, 2.5) === YOUTH_LEVELS_LINE &&
+    youthLevelsRefusal("youth-programs", "", "") === YOUTH_LEVELS_LINE &&
+    youthLevelsRefusal("youth-programs", undefined, 2.5) === YOUTH_LEVELS_LINE &&
+    youthLevelsRefusal("youth-programs", 2, 2.5) === null &&
+    youthLevelsRefusal("youth-programs", "2", "2.5") === null &&
+    youthLevelsRefusal("bootcamps", 2, null) === null &&
+    youthLevelsRefusal("bootcamps", null, null) === null
   );
   {
     const form = read("src/app/admin/cohorts/AdminCohortsClient.tsx");
@@ -340,21 +409,34 @@ async function main() {
     check("both level selects are required on a youth group, tied to one line that says so", () =>
       (levels.match(/required=\{youthGroup\}/g) ?? []).length === 2 &&
       (levels.match(/aria-describedby=\{youthGroup \? "new-cohort-levels-youth" : undefined\}/g) ?? []).length === 2 &&
-      levels.includes('<p id="new-cohort-levels-youth" className="col-span-2 -mt-1 text-xs text-white/60">\n            A youth group needs both levels.\n          </p>') &&
+      levels.includes('<p id="new-cohort-levels-youth" className="col-span-2 -mt-1 text-xs text-white/60">\n            {YOUTH_LEVELS_LINE}\n          </p>') &&
       form.includes("const youthGroup = asksBothLevels(programId);"),
       () => levels.slice(0, 400)
     );
     check("…and the form never sends a youth block with one level missing, wherever the browser does not stop it", () => {
       const submit = form.slice(form.indexOf("async function submit"), form.indexOf("setBusy(true);", form.indexOf("async function submit")));
-      return submit.includes('if (youthGroup && (!levelMin || !levelMax)) {\n      setError("A youth group needs both levels.");\n      return;\n    }') && form.indexOf("if (youthGroup") < form.indexOf('fetch("/api/admin/cohorts"');
+      return submit.includes("const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);\n    if (levelsRefusal) {\n      setError(levelsRefusal);\n      return;\n    }") && form.indexOf("youthLevelsRefusal(programId") < form.indexOf('fetch("/api/admin/cohorts"');
     });
     check("…an adult group's form is unchanged: nothing required, no line", () => !asksBothLevels("bootcamps") && levels.includes("{youthGroup && ("));
+    const route = code("src/app/api/admin/cohorts/route.ts");
+    const parse = route.slice(route.indexOf("function parseInput("), route.indexOf("export async function POST("));
+    check("the create route refuses the same block, with the form's words, before anything is created", () =>
+      route.includes('import { youthLevelsRefusal } from "@/lib/youthLevels";') &&
+      parse.includes("const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);\n  if (levelsRefusal) return levelsRefusal;") &&
+      parse.indexOf("youthLevelsRefusal(") < parse.indexOf("return {\n    programId,") &&
+      route.includes('if (typeof input === "string") {\n      return NextResponse.json({ error: input }, { status: 400 });\n    }\n    const result = await createCohort(input);'),
+      () => parse.slice(-600)
+    );
   }
 
   // ── 7. No arrow after a link's or a button's words on the sign-up pages ───
   console.log("7. No arrow typed after a link's or a button's words on the sign-up pages");
   const SIGN_UP_FILES = ["src/app/enroll/[cohortId]/EnrollWizard.tsx", "src/app/enroll/[cohortId]/page.tsx", "src/app/enroll/[cohortId]/confirmed/page.tsx"];
   check("no right arrow in what the three files render", () => SIGN_UP_FILES.every((f) => !code(f).includes("→")), () => SIGN_UP_FILES.filter((f) => code(f).includes("→")).join(", "));
+  check("…nor in the chooser the sign-up page shows signed out: Sign in to choose your player", () => {
+    const chooser = code("src/components/participants/WhoIsThisFor.tsx");
+    return !chooser.includes("→") && /Have an account\?\{" "\}\s*<Link[\s\S]*?>\s*Sign in to choose your player\s*<\/Link>/.test(chooser);
+  });
   check("the wizard's button reads Continue, Continue to Payment and I've sent the e-transfer, each with no arrow", () => {
     const src = code("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     return (
