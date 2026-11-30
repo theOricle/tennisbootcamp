@@ -11,7 +11,7 @@
 //   3. A payment that lands on an assessment hold that already expired is
 //      never dropped: the booking comes back when the slot is still free,
 //      else it is marked cancelled-but-paid and logged plainly for the coach.
-//      No email.
+//      The family and the coach are emailed (backlog #108).
 //   4. No new email: the reversal paths send nothing.
 //
 // Pure: it calls pure functions and reads source files. No network, no
@@ -279,7 +279,10 @@ console.log("Source — every reversal is a guarded move and sends no email");
   check("the late-payment path exists", lateBody.length > 0);
   check("it restores out of expired only", lateBody.includes('.eq("status", "expired")'));
   check("a taken slot is logged plainly for the coach", lateBody.includes("console.error(") && lateBody.includes("Refund it or book another time by hand"));
-  check("…and sends no email", /send[A-Z]\w*\(/.test(lateBody), false);
+  // Backlog #108: the family and the coach are told the time was taken, by
+  // the delivery whose guarded mark landed (test-payment-records.ts runs
+  // it). Those two emails and no other.
+  check("…and tells the family and the coach, and sends nothing else", [...lateBody.matchAll(/send[A-Z]\w*\(/g)].map((m) => m[0]), ["sendAssessmentSlotTakenEmail(", "sendAssessmentSlotTakenAdminEmail("]);
   const sheet = read("src/lib/enrollmentSheet.ts");
   check("the Sheet flip reads before it writes", sheet.includes("export async function flipPaymentRows(") && sheet.includes("paymentRowsToMove("));
 }

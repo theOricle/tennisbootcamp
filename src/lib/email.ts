@@ -3,7 +3,11 @@ import { Resend } from "resend";
 import type { Recommendation } from "@/lib/recommend";
 import { formatResendError } from "@/lib/emailResult";
 import { CONTACT_EMAIL } from "@/content/business";
-import { buildDoublePaymentAdminEmail } from "@/lib/paymentNoticeBodies";
+import {
+  buildAssessmentSlotTakenAdminEmail,
+  buildAssessmentSlotTakenEmail,
+  buildDoublePaymentAdminEmail,
+} from "@/lib/paymentNoticeBodies";
 import {
   buildLinkEmail,
   buildRecommendationEmail,
@@ -429,5 +433,38 @@ export async function sendDoublePaymentAdminEmail(
     await deliver({ to: INBOX, ...email });
   } catch (err) {
     console.error("Second-payment admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * To the family (backlog #108): their assessment was paid for after its hold
+ * had run out and the time was taken. Says our coaches will move the booking
+ * or refund the $20. Throws on a failed send; the caller catches.
+ */
+export async function sendAssessmentSlotTakenEmail(
+  params: { to: string } & Parameters<typeof buildAssessmentSlotTakenEmail>[0]
+): Promise<void> {
+  const { to, ...rest } = params;
+  const email = buildAssessmentSlotTakenEmail(rest);
+  if (!process.env.RESEND_API_KEY) {
+    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    return;
+  }
+  await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
+}
+
+/** To the coach's inbox, for the same booking. Never throws. */
+export async function sendAssessmentSlotTakenAdminEmail(
+  params: Parameters<typeof buildAssessmentSlotTakenAdminEmail>[0]
+): Promise<void> {
+  try {
+    const { adminUrl, ...email } = buildAssessmentSlotTakenAdminEmail(params);
+    if (!process.env.RESEND_API_KEY) {
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      return;
+    }
+    await deliver({ to: INBOX, ...email });
+  } catch (err) {
+    console.error("Slot-taken admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }

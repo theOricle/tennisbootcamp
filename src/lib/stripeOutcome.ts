@@ -269,6 +269,20 @@ export function latePaymentPlan(status: string | null): "restore" | "nothing" | 
 }
 
 /**
+ * A booking that kept its payment and holds no time (backlog #108): the
+ * payment landed after the hold had run out and the time was taken. The
+ * admin list says so on the booking, with the coach's step. A refund or a
+ * dispute takes `paid` away, and a test booking never had it.
+ */
+export function paidWithoutSlot(booking: { status: string; paid: boolean }): boolean {
+  return booking.status === "cancelled" && booking.paid === true;
+}
+
+/** The one line the admin's booking card shows for such a booking. */
+export const SLOT_TAKEN_ADMIN_LINE =
+  "Paid, but the time was taken before the payment landed. Move this booking to another time or refund the payment in Stripe. The family has been told to expect one or the other.";
+
+/**
  * A reversal's database write that failed must not pass for done (safety
  * review): logged only, the row stayed paid and Stripe was told all was well.
  * Throwing answers the webhook's delivery with a 500, so Stripe sends it

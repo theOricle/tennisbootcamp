@@ -92,6 +92,10 @@ import {
   reversalNote,
   reversalReleasesInvite,
 } from "../lib/stripeOutcome";
+import { confirmBooking } from "../lib/assessments";
+import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "../lib/stripeOutcome";
+import { buildAssessmentSlotTakenAdminEmail, buildAssessmentSlotTakenEmail } from "../lib/paymentNoticeBodies";
+import { BookingCard, type Booking as AdminBookingRow } from "../app/admin/assessments/AdminAssessmentsClient";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -748,6 +752,89 @@ async function main() {
     check("a very long name is still whole after twelve payment lines", crowded.split(" · ").includes(longName) && crowded.length <= 500);
     check("a short note reads as it always did", cardPaidNote("cs_live_1", "Maya Chen") === "Paid by card (Stripe cs_live_1) · Maya Chen" && cardPaidNote("cs_live_1", null) === "Paid by card (Stripe cs_live_1)" && duplicatePaymentNote("cs_live_2", "  ") === "Second card payment on this invite (Stripe cs_live_2): refund it in Stripe if it was a mistake");
     check("the module no longer slices a note at 500 whatever it holds", !/\.slice\(0, 500\)/.test(read("src/lib/stripeOutcome.ts")));
+  }
+
+  console.log("\n9. A card payment on a lapsed assessment hold whose time was taken: the family and the coach are told");
+  {
+    const BOOKING = "55555555-5555-4555-8555-555555555555";
+    const fixture = () => ({
+      assessment_blocks: [{ id: "blk1", block_date: "2026-12-05", start_time: "10:00", end_time: "12:00", slot_minutes: 20, location_label: null, active: true }],
+      assessment_bookings: [
+        // The 15-minute hold ran out and was swept to expired.
+        { id: BOOKING, block_id: "blk1", slot_start: "10:20", name: "Leo Reyes", email: "parent@example.com", phone: null, user_id: null, self_level: null, availability: null, status: "expired", stripe_session_id: null, paid: false, level_result: null, coach_notes: null, credit_status: "unused", request_note: null, participant_id: null, created_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-01T15:15:00.000Z" },
+      ],
+      participants: [],
+      profiles: [],
+    });
+    /** One delivery of the payment's event, with what the site would have emailed. */
+    async function land(sessionId: string) {
+      const lines: string[] = [];
+      const saved = { log: console.log, warn: console.warn, error: console.error };
+      console.log = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+      console.warn = console.error = () => {};
+      try {
+        const booked = await confirmBooking(BOOKING, { stripeSessionId: sessionId, paid: true });
+        return { booked, emails: lines.filter((l) => l.startsWith("[STUB EMAIL")) };
+      } finally {
+        Object.assign(console, saved);
+      }
+    }
+    // Someone else holds the time: the database's one-hold-per-time rule
+    // refuses to book this one again.
+    const slotTaken = () =>
+      setWriteFailure((table, op, payload) =>
+        table === "assessment_bookings" && op === "update" && (payload as Record<string, unknown>)?.status === "booked"
+          ? { code: "23505", message: 'duplicate key value violates unique constraint "assessment_bookings_active_slot"' }
+          : null
+      );
+
+    setTables(fixture());
+    slotTaken();
+    const first = await land("cs_live_late");
+    const booking = () => rowsOf("assessment_bookings")[0];
+    check("the payment is kept on a booking that holds no time, and nobody is booked", first.booked === null && booking().status === "cancelled" && booking().paid === true && booking().stripe_session_id === "cs_live_late", booking());
+    const toFamily = first.emails.find((l) => l.includes("for parent@example.com"));
+    const toCoach = first.emails.find((l) => l.includes("→ info@tennisbootcamp.ca"));
+    check("the family is emailed that the time was taken (nobody was told)", Boolean(toFamily) && /assessment time on .*Dec.* was taken/.test(toFamily ?? ""), first.emails);
+    check("the coach is emailed too", Boolean(toCoach) && (toCoach ?? "").includes("Paid assessment, time taken: Leo Reyes"), first.emails);
+    check("no booking confirmation goes out for a time they do not have", first.emails.length === 2 && !first.emails.some((l) => /booked:/.test(l)));
+    check("nothing is refunded and no $20 credit is spent by the site", booking().credit_status === "unused" && booking().paid === true);
+
+    const again = await land("cs_live_late");
+    check("the event delivered again emails nobody twice", again.emails.length === 0 && booking().status === "cancelled", again.emails);
+    setWriteFailure(null);
+
+    check("the admin's list reads such a booking as paid with no time", paidWithoutSlot(booking() as never) && !paidWithoutSlot({ status: "cancelled", paid: false }) && !paidWithoutSlot({ status: "booked", paid: true }) && !paidWithoutSlot({ status: "refunded", paid: false }));
+    const card = (status: string, paid: boolean) =>
+      renderToStaticMarkup(
+        createElement(BookingCard, {
+          booking: { ...(booking() as never as AdminBookingRow), status, paid, block_date: "2026-12-05", block_start: "10:00", location_label: null },
+          onChanged: () => {},
+        })
+      );
+    check("the booking's card says so, with the coach's step", card("cancelled", true).includes(SLOT_TAKEN_ADMIN_LINE) && SLOT_TAKEN_ADMIN_LINE.includes("Move this booking to another time or refund the payment in Stripe."));
+    check("…and no other booking's card does", !card("cancelled", false).includes("data-slot-taken") && !card("booked", true).includes("data-slot-taken"));
+
+    // The time is still free: booked again, as before, and the ordinary
+    // confirmation goes.
+    setTables(fixture());
+    const free = await land("cs_live_free");
+    check("when the time is still free the booking is restored and confirmed, as before", free.booked !== null && booking().status === "booked" && free.emails.some((l) => /booked:/.test(l)) && !free.emails.some((l) => /was taken|time taken/.test(l)), free.emails);
+
+    const family = buildAssessmentSlotTakenEmail({ name: "Dana <i>Reyes</i>", participantName: "Leo <b>Reyes</b>", dateLabel: "Sat, Dec 5", timeLabel: "10:20am", holdMinutes: 15, price: "$20" });
+    check("the family's email states the fact in its subject", family.subject === "Leo's assessment time on Sat, Dec 5 was taken");
+    check("it says the payment went through and the player is not booked", family.text.includes("Your $20 payment for Leo's assessment went through, but Leo is not booked for Sat, Dec 5 at 10:20am."));
+    check("it says why, by the hold's own length", family.text.includes("A time is held for 15 minutes while it is paid for."));
+    check("it says our coaches will move the booking or refund the $20", family.text.includes("Our coaches will move Leo's booking to another time or refund your $20."));
+    check("it gives the way to a person, greets by first name and signs off as the team", family.text.includes("info@tennisbootcamp.ca") && family.text.startsWith("Hi Dana,") && family.text.trimEnd().endsWith("See you on the court,\nThe Tennis Bootcamp coaching team"));
+    check("it promises no automatic refund, no deadline and uses no exclamation mark", !/automatic|within \d|!/.test(family.text));
+    check("the HTML says the same and escapes what was typed", family.html.includes("Our coaches will move Leo&#x27;s booking to another time or refund your $20.") || family.html.includes("Our coaches will move Leo&#39;s booking to another time or refund your $20."), family.html.slice(0, 0));
+    check("…with no typed markup let through", !/<i>|<b>/.test(family.html.replace(/<br\/>|<strong[^>]*>|<\/strong>/g, "")));
+    const self = buildAssessmentSlotTakenEmail({ name: "Dana Reyes", participantName: null, dateLabel: "Sat, Dec 5", timeLabel: "10:20am", holdMinutes: 15, price: "$20" });
+    check("booked for themselves, it speaks to them", self.subject === "Your assessment time on Sat, Dec 5 was taken" && self.text.includes("for your assessment went through, but you are not booked"));
+    const coach = buildAssessmentSlotTakenAdminEmail({ payerEmail: "parent@example.com", playerName: "Leo <b>Reyes</b>", dateLabel: "Sat, Dec 5", timeLabel: "10:20am", holdMinutes: 15, price: "$20", bookingId: BOOKING, sessionId: "cs_live_late" });
+    check("the coach's email says what happened, the step, and that the family expects it", coach.text.includes("The booking is cancelled with the payment kept, and nothing has been refunded.") && coach.text.includes("Move the booking to another time or refund the $20 in Stripe.") && coach.text.includes("The family has been emailed that you will do one or the other.") && coach.text.includes("cs_live_late") && coach.adminUrl.endsWith("/admin/assessments"));
+    check("…with the typed name escaped", !coach.html.includes("<b>Reyes</b>"));
   }
 
   console.log("\nWiring");

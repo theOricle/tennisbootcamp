@@ -8,6 +8,7 @@ import { BOOKING_STATUS_LABELS, selfEstimateLine, statusLabel } from "@/lib/admi
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { adminRead, couldNotLoad, keepOnFailure, problemOf, signedOutAmong, type LoadProblem } from "@/lib/adminLoad";
 import { KEEP_PAID, MARK_UNPAID, UNDO_PAID, unmarkPaidLine } from "@/lib/assessmentPaid";
+import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "@/lib/stripeOutcome";
 
 // ─── Types (mirror the admin API payloads) ────────────────────────────────────
 
@@ -476,6 +477,18 @@ export function BookingCard({
           )}
         </div>
       </div>
+
+      {/* Paid after its hold ran out, and the time was taken (backlog #108):
+          the money is kept and nobody is booked, so the card says whose
+          step it is. */}
+      {paidWithoutSlot(booking) && (
+        <p
+          className="mt-3 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2 text-sm text-yellow-200"
+          data-slot-taken=""
+        >
+          {SLOT_TAKEN_ADMIN_LINE}
+        </p>
+      )}
 
       {undoing && booking.paid && (
         <UnmarkPaidConfirm

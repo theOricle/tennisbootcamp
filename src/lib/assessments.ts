@@ -6,6 +6,8 @@ import {
 } from "@/lib/assessmentSheet";
 import {
   sendBookingConfirmationEmail,
+  sendAssessmentSlotTakenAdminEmail,
+  sendAssessmentSlotTakenEmail,
   sendAssessmentCompleteEmail,
   sendAssessmentRequestReceivedEmail,
   sendAssessmentRequestAdminEmail,
@@ -15,6 +17,7 @@ import { issueActivationLink } from "@/lib/supabase/enrollmentActions";
 import { emailBelongsToAccount, ilikePattern, rowsWithEmail } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { bookingPaymentPlan, latePaymentPlan, writeBookingState } from "@/lib/stripeOutcome";
+import { assessmentPriceCents } from "@/lib/payments";
 import { guestPlayer, linkedBookingPlayer, linkedLevelApplies } from "@/lib/guestAccount";
 import { settleGuestSubmission } from "@/lib/household";
 import type { ParticipantInput } from "@/lib/participantInput";
@@ -753,8 +756,12 @@ async function recordTestBooking(bookingId: string, stripeSessionId: string | nu
  *                          one-active-hold-per-slot index refuses it when
  *                          someone else holds the slot).
  *   expired, slot taken  → cancelled with the money kept (guarded), a plain
- *                          log line and a row in the assessments tab for the
- *                          coach to refund or rebook. No email.
+ *                          log line and a row in the assessments tab. The
+ *                          family is emailed that the time was taken and
+ *                          that our coaches will move the booking or refund
+ *                          it, the coach is emailed too, and the admin list
+ *                          says so on the booking (backlog #108). No refund
+ *                          is made here.
  *   anything else        → nothing (a redelivery, or the coach's own call).
  *   no booking           → a plain log line.
  */
@@ -820,6 +827,34 @@ async function settleLatePayment(
     paid: opts.paid,
     creditStatus: row.credit_status,
     participantId: row.participant_id ?? null,
+  });
+  // Nobody is left unaware (backlog #108): the family is told the time was
+  // taken and that our coaches will move the booking or refund the money,
+  // and the coach is told to do one or the other. Sent by the one delivery
+  // whose guarded mark above landed, so never twice. Nothing is refunded
+  // here. A send that fails is logged; the admin list still shows the line.
+  const household = await bookingHousehold(row).catch(() => null);
+  const cents = assessmentPriceCents();
+  const notice = {
+    dateLabel: block ? formatBlockDate(block.block_date) : "the day you chose",
+    timeLabel: row.slot_start ? formatSlotTime(row.slot_start) : "the time you chose",
+    holdMinutes: Math.round(PENDING_TTL_MS / 60000),
+    price: `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`,
+  };
+  await sendAssessmentSlotTakenEmail({
+    to: row.email,
+    name: household?.accountName ?? row.name,
+    participantName: household?.participantName ?? row.name,
+    ...notice,
+  }).catch((err) =>
+    console.error("Slot-taken email to the family failed (non-blocking):", err instanceof Error ? err.name : typeof err)
+  );
+  await sendAssessmentSlotTakenAdminEmail({
+    payerEmail: row.email,
+    playerName: household?.participantName ?? row.name,
+    bookingId,
+    sessionId: opts.stripeSessionId,
+    ...notice,
   });
   return null;
 }
