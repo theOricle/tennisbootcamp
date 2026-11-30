@@ -99,6 +99,19 @@ import { BookingCard, type Booking as AdminBookingRow } from "../app/admin/asses
 import { recordEtransferIntent } from "../lib/cohortActions";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
 import { etransferCreditReserver, linkSeatHold, seatHoldStore } from "../lib/seatHoldsDb";
+import { adminReleaseHold } from "../lib/cohortActions";
+import { readHeldDetail } from "../lib/seatHoldsDb";
+import {
+  RELEASE_SPOT_BUTTON,
+  RELEASE_SPOT_CONFIRM,
+  RELEASE_SPOT_KEEP,
+  RELEASE_SPOT_REFUSAL,
+  releaseSpotLine,
+  seatsTaken,
+} from "../lib/seatHolds";
+
+const words = (html: string) =>
+  html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -952,6 +965,87 @@ async function main() {
     check("the route hands each player's hold to the step that quotes", route.includes("reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string)"));
     const sql = statements(read("supabase/migrations/0014_seat_holds.sql"));
     check("the database function keeps a renewed hold's $20 when the renewal names none", sql.includes("credit_booking_id = coalesce(excluded.credit_booking_id, h.credit_booking_id)") && !/credit_booking_id = null\s+returning/.test(sql));
+  }
+
+  console.log("\n11. The coach can release an e-transfer spot early, after a confirm step");
+  {
+    const fixture = () => ({
+      cohorts: [cohortRow("last", { payment_mode: "etransfer", capacity_max: 1, capacity_min: 1 })],
+      cohort_invites: [],
+      participants: [],
+      enrollments: [],
+      assessment_bookings: [],
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+    });
+    /** "I've sent the e-transfer" for one typed player, as the route does it. */
+    async function sendTransfer(email: string, name: string) {
+      const hold = await holdSeatsForPayment(seatHoldStore, {
+        cohortId: "last",
+        email,
+        kind: "etransfer",
+        seatKeys: seatKeys([{ name }]),
+        capacityMax: 1,
+        paidSeats: 0,
+        expiresAt: inMinutes(48 * 60),
+      });
+      if (hold.status !== "held") return { hold, intent: null };
+      const intent = await quiet(() => recordEtransferIntent({ cohortId: "last", contactEmail: email, participantName: name, accountId: null }));
+      if (intent.ok) await linkSeatHold(hold.seats[0].id, { inviteId: intent.inviteId, expiresAt: intent.inviteExpiresAt });
+      return { hold, intent };
+    }
+
+    setMigrated(true);
+    setTables(fixture());
+    const first = await sendTransfer("first@example.com", "Maya Chen");
+    const inviteId = first.intent?.ok ? first.intent.inviteId : "";
+    const second = await sendTransfer("second@example.com", "Leo Park");
+    check("the last spot is held for the first family's e-transfer, and the next family is refused", first.hold.status === "held" && second.hold.status === "taken");
+
+    const released = await quiet(() => adminReleaseHold("last", inviteId));
+    const invite = () => rowsOf("cohort_invites").find((r) => r.id === inviteId) as Record<string, unknown>;
+    check("the coach releases it", released.ok && invite().status === "expired" && new Date(String(invite().expires_at)).getTime() <= Date.now(), invite());
+    check("its seat hold counts for nobody from that moment", rowsOf("seat_holds").filter((h) => h.status === "held").length === 0);
+    const held = await readHeldDetail(["last"]);
+    check("the cards and the sign-up page see the spot as open", held !== null && seatsTaken({ capacityMax: 1, paidRows: 0, held: held.last }).paying + seatsTaken({ capacityMax: 1, paidRows: 0, held: held.last }).invited === 0, held);
+    const third = await sendTransfer("second@example.com", "Leo Park");
+    check("…and the next family gets it", third.hold.status === "held" && third.intent?.ok === true);
+    check("a second release of the same spot is refused, nothing changes twice", (await quiet(() => adminReleaseHold("last", inviteId))).error === RELEASE_SPOT_REFUSAL);
+
+    // What it leaves alone.
+    setTables({ ...fixture(), cohorts: [cohortRow("last", { payment_mode: "etransfer", capacity_max: 2, capacity_min: 2 })], enrollments: [{ id: "e-maya", cohort_id: "last", contact_email: "first@example.com", participant_name: "Maya Chen", status: "pending" }] });
+    const kept = await sendTransfer("first@example.com", "Maya Chen");
+    const keptId = kept.intent?.ok ? kept.intent.inviteId : "";
+    await quiet(() => adminReleaseHold("last", keptId));
+    check("the family's sign-up stays as it was", rowsOf("enrollments")[0].status === "pending" && rowsOf("cohort_invites").length === 1);
+    const late = await quiet(() => adminMarkInvitePaid("last", keptId, "arrived after all"));
+    check("…and a transfer that arrives later can still be marked paid", late.ok && rowsOf("cohort_invites")[0].status === "paid" && rowsOf("enrollments")[0].status === "paid", late);
+    check("a paid spot cannot be released", (await quiet(() => adminReleaseHold("last", keptId))).ok === false);
+
+    // Only an e-transfer on its way: never a plain invitation.
+    setTables({ ...fixture(), cohort_invites: [{ id: "i-plain", cohort_id: "last", email: "invited@example.com", status: "invited", token: "t", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: null, payment_note: null, paid_at: null, participant_id: null, user_id: null, player_name: null }] });
+    check("an invitation with no e-transfer on its way is not released here", (await quiet(() => adminReleaseHold("last", "i-plain"))).ok === false && rowsOf("cohort_invites")[0].status === "invited");
+    check("an invite of another group is not found", (await quiet(() => adminReleaseHold("other", "i-plain"))).ok === false);
+
+    // Before migration 0014: no holds to release, the invitation still lapses.
+    setMigrated(false);
+    setTables({ cohorts: [cohortRow("last", { payment_mode: "etransfer" })], cohort_invites: [{ id: "i-old", cohort_id: "last", email: "first@example.com", status: "invited", token: "t", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: "Maya Chen", paid_at: null, participant_id: null, user_id: null }], enrollments: [], participants: [], cohort_sessions: [], assessment_bookings: [] });
+    const before = await quiet(() => adminReleaseHold("last", "i-old"));
+    check("before the migration the release still works, with no error", before.ok && rowsOf("cohort_invites")[0].status === "expired");
+    setMigrated(true);
+
+    // The page: the button on the row, then the confirm step.
+    const row = (over: Partial<AdminInviteRow>): AdminInviteRow => ({ id: "i1", email: "first@example.com", participant_name: "Maya Chen", token: "t", status: "invited", invited_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-03T15:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: null, amountDueCents: 21000, ...over });
+    const draw = (over: Partial<AdminInviteRow>, initialMode: "idle" | "releasing" = "idle") =>
+      words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "last", invite: row(over), onChanged: () => {}, initialMode })));
+    check("a spot held for an e-transfer shows the button", draw({}).includes(RELEASE_SPOT_BUTTON));
+    check("a plain invitation, a paid one and an expired one do not", ![draw({ payment_method: null }), draw({ status: "paid" }), draw({ status: "expired" })].some((html) => html.includes("Release spot")));
+    const confirm = draw({}, "releasing");
+    check("the confirm step says what changes now, what stays, and that the family is not emailed", confirm.includes("Maya Chen's spot opens to other players now, instead of on") && confirm.includes("Their sign-up stays, and you can still mark it paid if the transfer arrives while a spot is free.") && confirm.includes("The family is not emailed."), confirm);
+    check("…with the two buttons, and the row's other buttons put away", confirm.includes(RELEASE_SPOT_CONFIRM) && confirm.includes(RELEASE_SPOT_KEEP) && !confirm.includes("Mark paid…"));
+    check("the line reads right without a name or a time", releaseSpotLine("", null) === "This player's spot opens to other players now. Their sign-up stays, and you can still mark it paid if the transfer arrives while a spot is free. The family is not emailed.");
+    check("nothing is released on the first click: the API is asked only by the confirm button", read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx").split('action: "release_hold"').length === 2 && read("src/app/api/admin/cohorts/[id]/route.ts").includes('action === "release_hold"'));
   }
 
   console.log("\nWiring");

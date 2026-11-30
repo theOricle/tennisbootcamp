@@ -563,3 +563,26 @@ export function seatHoldCookie(
     maxAge: Math.max(0, Math.floor(opts.maxAgeSeconds)),
   };
 }
+
+// ─── The coach releases an e-transfer spot early (backlog #108) ──────────────
+
+/** On the invite's row, beside "Mark paid…": opens the confirm step. */
+export const RELEASE_SPOT_BUTTON = "Release spot…";
+
+/** The confirm step's two buttons. */
+export const RELEASE_SPOT_CONFIRM = "Release spot";
+export const RELEASE_SPOT_KEEP = "Keep held";
+
+/**
+ * What the coach reads before releasing: what changes now, what stays, and
+ * that the family hears nothing from the site. `until` is when the hold
+ * would have run out on its own, already in words, or null.
+ */
+export function releaseSpotLine(player: string, until: string | null): string {
+  const who = player.trim() || "This player";
+  const when = until ? `, instead of on ${until}` : "";
+  return `${who}'s spot opens to other players now${when}. Their sign-up stays, and you can still mark it paid if the transfer arrives while a spot is free. The family is not emailed.`;
+}
+
+/** Refused: only an e-transfer spot that is still held can be released. */
+export const RELEASE_SPOT_REFUSAL = "Only a spot still held for an e-transfer can be released. Refresh the page.";

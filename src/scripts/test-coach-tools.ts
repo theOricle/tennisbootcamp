@@ -263,8 +263,9 @@ async function main() {
     return !!actions && row.includes("max-sm:flex-col") && actions[1].split(/\s+/).includes("max-sm:flex-wrap");
   });
   const buttonTexts = (html: string) => [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => words(m[1]));
-  check('a payable row: "Mark paid…" first, then "Send account email"', () =>
-    JSON.stringify(buttonTexts(actions?.[2] ?? "")) === JSON.stringify(["Mark paid…", "Send account email"])
+  // Backlog #108: a spot held for an e-transfer also offers "Release spot…", last.
+  check('a payable row: "Mark paid…" first, then "Send account email", then "Release spot…"', () =>
+    JSON.stringify(buttonTexts(actions?.[2] ?? "")) === JSON.stringify(["Mark paid…", "Send account email", "Release spot…"])
   , () => JSON.stringify(buttonTexts(actions?.[2] ?? "")));
   check('a paid row: "Undo" first, then "Send account email"', () => {
     const paidActions = /<div class="[^"]*" data-invite-actions="">([\s\S]*?)<\/div>/.exec(paidHtml)?.[1] ?? "";

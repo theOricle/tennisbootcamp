@@ -17,6 +17,7 @@ import {
   adminMarkInvitePaid,
   adminMarkInviteUnpaid,
   adminRecordInviteCredit,
+  adminReleaseHold,
   inviteAmountDueCents,
   type CohortInput,
 } from "@/lib/cohortActions";
@@ -235,6 +236,20 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
       return NextResponse.json({ ok: true, recorded: result.recorded === true });
+    }
+
+    // Release an e-transfer spot before its hold runs out (backlog #108):
+    // the page asks the coach to confirm first. Nobody is emailed.
+    if (action === "release_hold") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      if (!inviteId) {
+        return NextResponse.json({ error: "Pick the invite." }, { status: 400 });
+      }
+      const result = await adminReleaseHold(id, inviteId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
     }
 
     // The coach has looked at a flagged payment (backlog #108): its line

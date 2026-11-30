@@ -34,8 +34,14 @@ import {
   type PaidEnrollment,
   type PaidInvite,
 } from "@/lib/paidSeats";
-import { markInviteHoldPaid, readHeldDetail, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
-import { inviteRoomRefusal } from "@/lib/seatHolds";
+import {
+  markInviteHoldPaid,
+  readHeldDetail,
+  readReservedCredits,
+  reholdInvite,
+  releaseInviteHold,
+} from "@/lib/seatHoldsDb";
+import { RELEASE_SPOT_REFUSAL, inviteRoomRefusal } from "@/lib/seatHolds";
 import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
@@ -1388,6 +1394,45 @@ export async function adminMarkInviteUnpaid(
   // The seat is no longer paid: its hold stands again until its own time
   // runs out, and the cohort pages show the count as it is now (backlog #87).
   await reholdInvite(inviteId);
+  revalidateCohortPages();
+  return { ok: true };
+}
+
+/**
+ * The coach releases an e-transfer spot before its hold runs out (backlog
+ * #108): a family chose "I've sent the e-transfer" and the transfer is not
+ * coming, or the coach wants the spot for the next player now. The
+ * invitation reads expired from this moment and its seat hold is released,
+ * so the cards, the sign-up page and the next payment all see the spot as
+ * open. Guarded on the invitation still being held for an e-transfer.
+ *
+ * Nothing else moves: the family's sign-up rows stay, nobody is emailed, and
+ * an expired invitation can still be marked paid if the transfer arrives
+ * (the same rule as a hold that lapsed on its own). Works before migration
+ * 0014 too: there is no hold to release then, and the invitation expires.
+ */
+export async function adminReleaseHold(
+  cohortId: string,
+  inviteId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "invited" || invite.payment_method !== "etransfer") {
+    return { ok: false, error: RELEASE_SPOT_REFUSAL };
+  }
+  const supabase = createServiceClient();
+  const { data: released, error } = await supabase
+    .from("cohort_invites")
+    .update({ status: "expired", expires_at: new Date().toISOString() })
+    .eq("id", inviteId)
+    .eq("cohort_id", cohortId)
+    .eq("status", "invited")
+    .eq("payment_method", "etransfer")
+    .select("id")
+    .maybeSingle();
+  if (error) return { ok: false, error: "Couldn't release that spot. Try again, or email info@tennisbootcamp.ca." };
+  if (!released) return { ok: false, error: RELEASE_SPOT_REFUSAL };
+  await releaseInviteHold(inviteId);
   revalidateCohortPages();
   return { ok: true };
 }

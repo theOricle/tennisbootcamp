@@ -12,6 +12,12 @@ import { dayNameForDate } from "@/lib/makeup";
 import { perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { accountEmailOffered } from "@/lib/enrollPlayers";
 import {
+  RELEASE_SPOT_BUTTON,
+  RELEASE_SPOT_CONFIRM,
+  RELEASE_SPOT_KEEP,
+  releaseSpotLine,
+} from "@/lib/seatHolds";
+import {
   COHORT_STATUS_LABELS,
   INVITE_STATUS_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -214,14 +220,17 @@ export function InviteItem({
   invite,
   onChanged,
   initialCredit = null,
+  initialMode = "idle",
 }: {
   cohortId: string;
   invite: InviteRow;
   onChanged: () => void;
+  /** The step open under the row as first drawn; the page leaves it out. */
+  initialMode?: "idle" | "paying" | "undoing" | "releasing";
   /** The row's $20 line as first drawn; the page leaves it out. */
   initialCredit?: "missing" | "recorded" | "failed" | null;
 }) {
-  const [mode, setMode] = useState<"idle" | "paying" | "undoing">("idle");
+  const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing">(initialMode);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -275,6 +284,8 @@ export function InviteItem({
   }
 
   const payable = invite.status === "invited" || invite.status === "expired";
+  // A spot held for an e-transfer on its way can be released early (#108).
+  const releasable = invite.status === "invited" && invite.payment_method === "etransfer";
   const method = invite.payment_method ? METHOD_LABEL[invite.payment_method] : null;
 
   let meta: string;
@@ -400,6 +411,16 @@ export function InviteItem({
               Send account email
             </button>
           )}
+          {/* Last, and quiet: it gives a held spot away (backlog #108). */}
+          {releasable && mode === "idle" && (
+            <button
+              type="button"
+              onClick={() => setMode("releasing")}
+              className="min-h-[44px] rounded-full border border-white/20 px-3 text-xs font-semibold text-white/60 transition hover:border-red-400/50 hover:text-red-200 max-sm:px-4 max-sm:text-sm"
+            >
+              {RELEASE_SPOT_BUTTON}
+            </button>
+          )}
         </div>
       </div>
 
@@ -437,6 +458,36 @@ export function InviteItem({
               className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
             >
               Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "releasing" && (
+        <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+          <p className="text-sm leading-relaxed text-white/80">
+            {releaseSpotLine(invite.participant_name || invite.email, invite.expires_at ? fmtDateTime(invite.expires_at) : null)}
+          </p>
+          {error && <p className="text-sm text-red-300">{error}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void post({ action: "release_hold", inviteId: invite.id })}
+              className="min-h-[44px] flex-1 rounded-full bg-red-400/80 px-4 py-2 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40"
+            >
+              {busy ? "Saving…" : RELEASE_SPOT_CONFIRM}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode("idle");
+                setError(null);
+              }}
+              className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
+            >
+              {RELEASE_SPOT_KEEP}
             </button>
           </div>
         </div>

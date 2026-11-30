@@ -243,6 +243,11 @@ export function markInviteHoldPaid(inviteId: string): Promise<void> {
   );
 }
 
+/** The coach released an e-transfer spot early: its hold counts for nobody from now. */
+export function releaseInviteHold(inviteId: string): Promise<void> {
+  return updateHolds("Invite hold release", { status: "released" }, { inviteId, from: ["held"] });
+}
+
 /** The coach took a paid mark back: the hold stands again until its own time runs out. */
 export function reholdInvite(inviteId: string): Promise<void> {
   return updateHolds("Invite hold restore", { status: "held", paid_at: null }, { inviteId, from: ["paid"] });
