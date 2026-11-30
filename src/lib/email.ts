@@ -22,12 +22,15 @@ import {
   buildPaymentUnmatchedAdminEmail,
   moneyCAD,
   type CohortInviteParams,
+  type EmailGroup,
 } from "@/lib/emailBodies";
 
-export type { Subject } from "@/lib/emailBodies";
+export type { EmailGroup, Subject } from "@/lib/emailBodies";
 
 // Bodies live in emailBodies.ts (pure, rendered by test-privacy.ts); this
-// file only sends them.
+// file only sends them. Every email a family receives about a group takes
+// `group`, the group as its card names it (emailGroup, src/lib/groupForEmail.ts;
+// backlog #109), and never the coach's block label.
 const FROM = "Tennis Bootcamp <noreply@send.tennisbootcamp.ca>";
 const INBOX = "info@tennisbootcamp.ca";
 
@@ -184,9 +187,14 @@ export async function sendAssessmentRequestAdminEmail(params: {
  * so the invitee sees which tier band the group is for.
  */
 export async function sendCohortInviteEmail(
-  params: CohortInviteParams & {
+  params: Omit<
+    CohortInviteParams,
+    "group" | "levelLabel" | "programTitle" | "cohortLabel" | "dayTimeLabel" | "startDateLabel"
+  > & {
     /** The account holder — every email goes to them. */
     to: string;
+    /** The group as its card names it, with its class days and dates. */
+    group: EmailGroup;
   }
 ): Promise<void> {
   const { to, ...rest } = params;
@@ -205,9 +213,8 @@ export async function sendCohortConfirmedEmail(params: {
   to: string;
   /** Which player on the account is in, when that isn't the holder. */
   participantName?: string | null;
-  cohortLabel: string;
-  programTitle: string;
-  startDateLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   sessionLines: string[]; // "Tue Sep 8 · 6–7pm"
 }): Promise<void> {
   const { to, ...rest } = params;
@@ -225,7 +232,8 @@ export async function sendCohortConfirmedEmail(params: {
  */
 export async function sendSessionCancelledEmail(params: {
   to: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   dateLabel: string;      // "Wednesday, July 30"
   reasonLine: string;     // one plain sentence
   makeup: { dateLabel: string; newEndDateLabel: string } | null;
@@ -270,12 +278,13 @@ export async function sendAssessmentCompleteEmail(params: {
 export async function sendEtransferInstructionsEmail(params: {
   to: string;
   firstName: string;
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   priceCents: number;
   creditCents: number;   // 0 when no unused assessment credit
   amountCents: number;   // price − credit
   recipientEmail: string;
+  /** The message for the transfer: the player's name and the block's label, which the coach matches payments by. */
   memo: string;
   cardUrl: string | null; // enroll link (with invite token) for "pay by card instead"; null while card payments are not live
 }): Promise<void> {
@@ -297,8 +306,9 @@ export async function sendEtransferInstructionsEmail(params: {
  * a receipt and a confirmation in the same beat.
  *
  * `amountCents` is the after-credit figure the coach was told to expect
- * (inviteAmountDueCents); it is never recomputed here. The email names no
- * dates and no group size — those aren't real until the cohort confirms.
+ * (inviteAmountDueCents); it is never recomputed here. The email names the
+ * group with the class days and dates its card showed (backlog #109), and no
+ * group size.
  */
 export async function sendPaymentReceivedEmail(params: {
   /** The account holder — every email goes to them. */
@@ -306,7 +316,8 @@ export async function sendPaymentReceivedEmail(params: {
   /** Which player on the account the payment is for. */
   participantName?: string | null;
   programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   /** What actually arrived, after any assessment credit. */
   amountCents: number;
 }): Promise<void> {
@@ -332,8 +343,8 @@ export async function sendEnrolledEmail(params: {
   name: string;
   /** The player, when that isn't the holder. */
   participantName?: string | null;
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   paid: boolean;
 }): Promise<void> {
   const { to, ...rest } = params;
@@ -354,8 +365,8 @@ export async function sendEnrolledEmail(params: {
 export async function sendAccountSetupEmail(params: {
   to: string;
   playerNames: readonly string[];
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates. */
+  group: EmailGroup;
   paid: boolean;
   link: string;
 }): Promise<void> {

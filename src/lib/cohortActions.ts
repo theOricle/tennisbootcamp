@@ -22,6 +22,7 @@ import {
 } from "@/lib/players";
 import { programs } from "@/content/programs";
 import { cohortWhereLine } from "@/lib/locationCatalog";
+import { emailGroup } from "@/lib/groupForEmail";
 import { creditsForSeats, markCreditApplied } from "@/lib/assessmentCredit";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
@@ -340,12 +341,8 @@ export async function createInvites(
       await sendCohortInviteEmail({
         to: email,
         participantName: participant?.full_name ?? null,
-        levelLabel: cohortLevelLabel(cohort),
         tierNames,
-        programTitle: programTitle(cohort.programId),
-        cohortLabel: cohort.label,
-        dayTimeLabel: cohortDayTimeLabel(cohort),
-        startDateLabel: fmtDateShort(cohort.startDate),
+        group: emailGroup(cohort),
         weeks: cohort.weeks,
         priceCents: cohort.priceCents,
         creditCents: credit ? Math.min(credit.creditCents, cohort.priceCents) : 0,
@@ -1077,7 +1074,7 @@ async function sendMarkPaidReceipt(
       to: invite.email,
       participantName: participant?.full_name ?? null,
       programTitle: programTitle(cohort.programId),
-      cohortLabel: cohort.label,
+      group: emailGroup(cohort),
       amountCents,
     });
     return { status: "sent" };
@@ -1457,8 +1454,7 @@ export async function recordEtransferIntent(params: {
   await sendEtransferInstructionsEmail({
     to: email,
     firstName,
-    programTitle: programTitle(cohort.programId),
-    cohortLabel: cohort.label,
+    group: emailGroup(cohort),
     priceCents: cohort.priceCents,
     creditCents,
     amountCents,
@@ -1518,9 +1514,7 @@ export async function maybeConfirmCohort(cohortId: string): Promise<void> {
     await sendCohortConfirmedEmail({
       to: member.email,
       participantName: member.participantName,
-      cohortLabel: cohort.label,
-      programTitle: programTitle(cohort.programId),
-      startDateLabel: fmtDateShort(cohort.startDate),
+      group: emailGroup(cohort),
       sessionLines: lines,
     }).catch((err) =>
       console.error(`Confirmed email to ${member.email} failed (non-blocking):`, err)
@@ -1631,7 +1625,7 @@ export async function cancelSession(
   for (const to of emails) {
     await sendSessionCancelledEmail({
       to,
-      cohortLabel: cohort.label,
+      group: emailGroup(cohort),
       dateLabel: fmtDateLong(row.session_date),
       reasonLine: REASON_LINES[reason] ?? REASON_LINES.other,
       makeup: makeupDate

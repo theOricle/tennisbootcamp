@@ -10,7 +10,7 @@ import {
 } from "@/lib/supabase/enrollmentActions";
 import { inviteLinkFromMetadata } from "@/lib/checkoutInvite";
 import { getCohortById } from "@/lib/cohortsDb";
-import { programs } from "@/content/programs";
+import { emailGroup } from "@/lib/groupForEmail";
 import { flipPaymentRows, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { settleEnrollmentPayment } from "@/lib/paymentSettlement";
 import { reverseCheckoutSession } from "@/lib/paymentReversal";
@@ -201,8 +201,7 @@ export async function POST(req: NextRequest) {
             // link.
             const ownerId = await enrollmentRowsOwner(paidEnrollmentIds);
             const enrolled = {
-              programTitle: programs.find((p) => p.id === cohort?.programId)?.title ?? "your program",
-              cohortLabel: cohort?.label ?? cohortId,
+              group: emailGroup(cohort),
               paid: true,
             };
             if (contactEmail && !supabaseEnrollmentId) {

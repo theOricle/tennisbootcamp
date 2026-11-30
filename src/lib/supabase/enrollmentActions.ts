@@ -1,5 +1,5 @@
 import "server-only";
-import { sendAccountSetupEmail, sendEnrolledEmail, sendLinkEmail } from "@/lib/email";
+import { sendAccountSetupEmail, sendEnrolledEmail, sendLinkEmail, type EmailGroup } from "@/lib/email";
 import { findUserIdByEmail } from "@/lib/players";
 import {
   emailBelongsToAccount,
@@ -311,8 +311,8 @@ export type EnrollmentNotice = {
   /** An admin's deliberate resend: the once-per-cohort rule is skipped. */
   force?: boolean;
   enrolled: {
-    programTitle: string;
-    cohortLabel: string;
+    /** The group as its card names it, with its class days and dates (emailGroup). */
+    group: EmailGroup;
     /** The player, when known; read from the row when not. */
     participantName?: string | null;
     /**
@@ -364,8 +364,7 @@ export async function notifyEnrollmentAccount(params: EnrollmentNotice): Promise
     sendAccountSetupEmail({
       to: email,
       playerNames: names,
-      programTitle: params.enrolled.programTitle,
-      cohortLabel: params.enrolled.cohortLabel,
+      group: params.enrolled.group,
       paid: params.enrolled.paid,
       link,
     });
@@ -408,8 +407,7 @@ export async function notifyEnrollmentAccount(params: EnrollmentNotice): Promise
     to: email,
     name: (profile as { full_name?: string | null } | null)?.full_name ?? "",
     participantName,
-    programTitle: params.enrolled.programTitle,
-    cohortLabel: params.enrolled.cohortLabel,
+    group: params.enrolled.group,
     paid: params.enrolled.paid,
   });
   return userId;
@@ -425,8 +423,8 @@ export async function notifyEnrollmentAccount(params: EnrollmentNotice): Promise
 export async function resendAccountEmail(params: {
   email: string;
   cohortId: string;
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates (emailGroup). */
+  group: EmailGroup;
   playerNames: readonly string[];
   paid: boolean;
 }): Promise<{ status: "sent" } | { status: "failed"; detail: string }> {
@@ -438,8 +436,7 @@ export async function resendAccountEmail(params: {
       cohortId: params.cohortId,
       force: true,
       enrolled: {
-        programTitle: params.programTitle,
-        cohortLabel: params.cohortLabel,
+        group: params.group,
         participantName: params.playerNames[0] ?? null,
         playerNames: params.playerNames,
         paid: params.paid,
