@@ -125,6 +125,7 @@ import { fmtHoldDeadline } from "../lib/dashboardState";
 import { adminMatchSignup, listInvites, unmatchedSignups } from "../lib/cohortActions";
 import { MATCH_SIGNUP_CONFIRM, MATCH_SIGNUP_LEAD, accountRowsWithPaidSeats, paidInviteOf } from "../lib/paidSeats";
 import { enrollmentState } from "../lib/dashboardState";
+import { paymentRowsToMove } from "../lib/enrollGate";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1368,6 +1369,68 @@ async function main() {
     check("the confirm step says what changes and the one condition", confirm.includes("Leonardo R.'s sign-up will read paid for this spot and take the name Leo Reyes. Do this only if it is the same player. No other sign-up changes.") && confirm.includes(MATCH_SIGNUP_CONFIRM), confirm);
     check("a paid invite whose row is matched shows none of it", !words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: { ...adminRow, unmatchedRows: [] }, onChanged: () => {} }))).includes(MATCH_SIGNUP_LEAD));
     check("the dashboard page draws its rows through the rule", read("src/app/dashboard/page.tsx").includes("accountRowsWithPaidSeats<DashboardEnrollment>("));
+  }
+
+  console.log("\n108b-1. A payment with no database rows whose Sheet rows were refunded settles nothing when its event comes again");
+  {
+    /** A payment whose checkout saved no rows, against a real Sheet snapshot and the real row rule. */
+    function payment(status: string) {
+      const snapshot = { header: ["cohort_id", "contact_email", "status"], rows: [["c1", "parent@example.com", status]] };
+      const w = { credits: 0, invites: 0, confirmations: 0, emails: 0, holds: 0 };
+      const deps: SettlementDeps = {
+        readEnrollmentStatuses: async () => [],
+        flipSheetRows: async (params) => {
+          const plan = paymentRowsToMove(snapshot, { ...params, ...(params.guardReversed ? { reversedUnless: params.to } : {}) });
+          if (plan.reversed) return { moved: [], own: plan.own, unresolved: plan.unresolved, reversed: true };
+          for (const n of plan.rows) snapshot.rows[n - 2][2] = params.to;
+          return { moved: plan.rows, own: plan.own, unresolved: plan.unresolved };
+        },
+        settleHolds: async () => void (w.holds += 1),
+        applyCredit: async () => void (w.credits += 1),
+        recordSheetCredit: async () => {},
+        requiresInvite: async () => false,
+        settleInvite: async () => {
+          w.invites += 1;
+          return { matched: true };
+        },
+        flagDuplicate: async () => {},
+        moveEnrollments: async () => [],
+        emailUnmatched: async () => {},
+        notifyAccount: async () => void (w.emails += 1),
+        confirmCohort: async () => void (w.confirmations += 1),
+        log: () => {},
+        warn: () => {},
+      };
+      const input: SettlementInput = { sessionId: "cs_live_refunded", outcome: "paid", cohortId: "c1", contactEmail: "parent@example.com", sheetRows: [2], enrollmentIds: [], creditBookingIds: ["b1"], perCreditCents: 2000, participantIds: [], holdIds: ["h1"] };
+      return { w, snapshot, deliver: () => settleEnrollmentPayment(deps, input) };
+    }
+
+    for (const reversal of ["refunded", "disputed"]) {
+      const p = payment(reversal);
+      const again = await p.deliver();
+      check(`rows ${reversal} first: the completed event delivered again is left alone`, again.stage === "reversed" && again.spoke === false, again);
+      check("…the $20 is not spent, the released invite is not marked paid again, the group is not confirmed, nobody is emailed", p.w.credits === 0 && p.w.invites === 0 && p.w.confirmations === 0 && p.w.emails === 0 && p.w.holds === 0, p.w);
+      check("…and the Sheet row still reads as the reversal left it", p.snapshot.rows[0][2] === reversal);
+    }
+
+    // The whole life of one payment: settled, redelivered, refunded, redelivered.
+    const life = payment("pending");
+    const first = await life.deliver();
+    const retry = await life.deliver();
+    check("a real first delivery settles, and its retry still walks every guarded step (point 7)", first.stage === "settled" && retry.stage === "redelivery" && life.w.credits === 2 && life.w.invites === 2 && life.w.confirmations === 2 && life.w.emails === 1, life.w);
+    life.snapshot.rows[0][2] = "refunded";
+    const after = await life.deliver();
+    check("after its refund, one more delivery of the completed event does nothing", after.stage === "reversed" && life.w.credits === 2 && life.w.invites === 2 && life.w.confirmations === 2 && life.w.emails === 1, life.w);
+
+    // A payment that has database rows is guarded by them, as before, and asks no guard of the Sheet.
+    let asked: boolean | undefined;
+    const withRows = payment("pending");
+    await settleEnrollmentPayment(
+      { readEnrollmentStatuses: async () => ["pending"], flipSheetRows: async (params) => { asked = params.guardReversed; return null; }, applyCredit: async () => {}, recordSheetCredit: async () => {}, requiresInvite: async () => false, settleInvite: async () => ({ matched: true }), flagDuplicate: async () => {}, moveEnrollments: async (ids) => [...ids], emailUnmatched: async () => {}, notifyAccount: async () => {}, confirmCohort: async () => {}, log: () => {}, warn: () => {} },
+      { sessionId: "cs_live_rows", outcome: "paid", cohortId: "c1", contactEmail: "parent@example.com", sheetRows: [2], enrollmentIds: ["e1"], creditBookingIds: [], perCreditCents: 0, participantIds: [] }
+    );
+    check("a payment with database rows keeps its own guard and its Sheet move as it was", asked === false && withRows.w.credits === 0);
+    check("the Sheet's own flip passes the guard through", read("src/lib/enrollmentSheet.ts").includes("...(params.guardReversed ? { reversedUnless: params.to } : {})") && read("src/app/api/webhooks/stripe/route.ts").includes("flipSheetRows: flipPaymentRows,"));
   }
 
   console.log("\nWiring");

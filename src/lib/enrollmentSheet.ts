@@ -84,6 +84,8 @@ export type PaymentRowsMoved = {
   own: number[];
   /** Remembered rows that are not this payment's own and were left alone. */
   unresolved: number[];
+  /** With `guardReversed`: a refund or dispute got to the rows first, and nothing was moved. */
+  reversed?: boolean;
 };
 
 /**
@@ -105,6 +107,12 @@ export async function flipPaymentRows(params: {
   from: readonly string[];
   to: string;
   relocate?: boolean;
+  /**
+   * Move nothing when one of the payment's own rows reads neither a status
+   * in `from` nor `to` (backlog #108): a completed payment delivered again
+   * after its refund must not settle anything.
+   */
+  guardReversed?: boolean;
 }): Promise<PaymentRowsMoved | null> {
   const sheets = getSheets();
   const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
@@ -117,7 +125,11 @@ export async function flipPaymentRows(params: {
     range: `${TAB}!A:P`,
   });
   const all = (res.data.values ?? []) as string[][];
-  const plan = paymentRowsToMove({ header: all[0] ?? [], rows: all.slice(1) }, params);
+  const plan = paymentRowsToMove(
+    { header: all[0] ?? [], rows: all.slice(1) },
+    { ...params, ...(params.guardReversed ? { reversedUnless: params.to } : {}) }
+  );
+  if (plan.reversed) return { moved: [], own: plan.own, unresolved: plan.unresolved, reversed: true };
   if (plan.rows.length > 0) {
     await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId,

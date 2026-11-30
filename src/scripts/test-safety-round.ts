@@ -324,7 +324,7 @@ sections.push(function point1() {
     const hook = read("src/app/api/webhooks/stripe/route.ts");
     // The settle steps live in src/lib/paymentSettlement.ts since point 3.
     const settle = read("src/lib/paymentSettlement.ts");
-    check("the webhook settles through the guarded flip, with the session's cohort and email", hook.includes("flipSheetRows: flipPaymentRows,") && hook.includes("sheetRows: paidRows,") && /deps\.flipSheetRows\(\{\s*rowNumbers: input\.sheetRows,\s*cohortId,\s*email: input\.contactEmail,\s*from,\s*to,\s*\}\)/.test(settle));
+    check("the webhook settles through the guarded flip, with the session's cohort and email", hook.includes("flipSheetRows: flipPaymentRows,") && hook.includes("sheetRows: paidRows,") && /deps\.flipSheetRows\(\{\s*rowNumbers: input\.sheetRows,\s*cohortId,\s*email: input\.contactEmail,\s*from,\s*to,[\s\S]*?guardReversed: sheetIsClaim,\s*\}\)/.test(settle)); // 108b: plus the reversed guard for a payment with no database rows
     check("…out of the statuses its outcome allows", settle.includes("const from = settleFrom(input.outcome);") && settle.includes("deps.moveEnrollments(input.enrollmentIds, from, to)"));
     check("…and writes the credit only onto a row of its own", settle.includes("sheet.own.includes(target)"));
     check("the webhook tells a reversal whether the event is live", hook.includes("reverseCheckoutSession(session, kind, { livemode: event.livemode === true })"));

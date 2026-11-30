@@ -81,7 +81,9 @@ export type SettlementDeps = {
     email: string;
     from: readonly string[];
     to: string;
-  }): Promise<{ moved: number[]; own: number[]; unresolved: number[] } | null>;
+    /** Move nothing, and answer `reversed`, when a refund or dispute got to the rows first. */
+    guardReversed?: boolean;
+  }): Promise<{ moved: number[]; own: number[]; unresolved: number[]; reversed?: boolean } | null>;
   /**
    * What becomes of the payment's seat holds (backlog #87): paid seats on
    * live money (the paid rows carry the count from here), free again on a
@@ -170,13 +172,25 @@ export async function settleEnrollmentPayment(
   // 1. The Sheet rows: they carry the seat count. Each is moved only when it
   // still carries this payment's cohort and contact email and a status the
   // payment expects; a test payment expects pending only.
+  // A checkout that saved no enrollment rows has only the Sheet to go by.
+  const sheetIsClaim = input.enrollmentIds.length === 0;
   const sheet = await deps.flipSheetRows({
     rowNumbers: input.sheetRows,
     cohortId,
     email: input.contactEmail,
     from,
     to,
+    // A payment with no database rows has only its Sheet rows to say it was
+    // reversed (108b): the guard above read none. When a refund or dispute
+    // reached those rows first, nothing is moved and nothing below runs,
+    // exactly as for a payment whose database rows were reversed. A first
+    // delivery and its retries read pending or paid there, and go on.
+    guardReversed: sheetIsClaim,
   });
+  if (sheet?.reversed) {
+    deps.log(`[stripe webhook] session ${sessionId}: its Sheet rows were reversed before this event, nothing settled`);
+    return { stage: "reversed", spoke: false };
+  }
   if (sheet && sheet.unresolved.length > 0) {
     deps.warn(
       `[stripe webhook] session ${sessionId}: ${sheet.unresolved.length} Sheet row(s) do not carry this payment's cohort and email, so they were not moved`
@@ -201,7 +215,6 @@ export async function settleEnrollmentPayment(
   // with it: its error is kept, the delivery finishes, and the error is
   // thrown at the end, so Stripe delivers again and the retry repeats the
   // guarded steps and sends nothing twice.
-  const sheetIsClaim = input.enrollmentIds.length === 0;
   const deferred: { error: unknown }[] = [];
   const step = async (run: () => Promise<void>): Promise<void> => {
     if (!sheetIsClaim) return run();

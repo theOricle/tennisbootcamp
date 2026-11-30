@@ -428,6 +428,12 @@ export type PaymentRowPlan = {
   own: number[];
   /** Remembered rows that are not this payment's and could not be found again. */
   unresolved: number[];
+  /**
+   * Asked to guard (`reversedUnless`), and one of the payment's own rows
+   * reads something other than a status the move expects or the one it
+   * settles to: a refund or a dispute got there first. Nothing is moved.
+   */
+  reversed?: boolean;
 };
 
 /**
@@ -453,6 +459,13 @@ export function paymentRowsToMove(
     email: string | null | undefined;
     from: readonly string[];
     relocate?: boolean;
+    /**
+     * The status this move settles to (backlog #108). Given, the move is
+     * guarded as a payment with database rows is: when any of its own rows
+     * reads neither a status in `from` nor this one, the payment was
+     * reversed first, and nothing is moved.
+     */
+    reversedUnless?: string;
   }
 ): PaymentRowPlan {
   const remembered = [...new Set(params.rowNumbers.filter((n) => Number.isInteger(n) && n >= 2))];
@@ -480,6 +493,16 @@ export function paymentRowsToMove(
     }
     own.push(n);
     if (params.from.includes(statusOf(row))) rows.push(n);
+  }
+  if (
+    params.reversedUnless !== undefined &&
+    own.some((n) => {
+      const status = statusOf(snapshot.rows[n - 2]);
+      return status !== params.reversedUnless && !params.from.includes(status);
+    })
+  ) {
+    const asc = (a: number, b: number) => a - b;
+    return { rows: [], own: own.sort(asc), unresolved: strays.sort(asc), reversed: true };
   }
 
   let unresolved = strays;
