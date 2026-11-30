@@ -82,6 +82,16 @@ import {
 } from "../lib/paymentFlags";
 import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
 import type { SettlementDeps } from "../lib/paymentSettlement";
+import {
+  cardPaidNote,
+  duplicatePaymentNote,
+  duplicateReversedNote,
+  noteNamesDuplicate,
+  noteSettledBy,
+  noteWithoutMarks,
+  reversalNote,
+  reversalReleasesInvite,
+} from "../lib/stripeOutcome";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -704,6 +714,40 @@ async function main() {
     check("a payment with database rows still stops at the failed credit, before its claim", threw && moved === 0 && emails === 0);
     const retried = await settleEnrollmentPayment(withRows, rowsInput);
     check("…and its retry makes the claim and speaks once", retried.stage === "settled" && moved === 1 && emails === 1);
+  }
+
+  console.log("\n8. A payment note never cuts into a name");
+  {
+    const session = (n: number) => `cs_live_${String(n).padStart(2, "0")}${"a".repeat(48)}`;
+    const NAME = "Maya Chen-Okafor";
+    // An e-transfer seat's note holds the player's name. A card payment
+    // settles it, then one second payment after another is noted on it.
+    let note = cardPaidNote(session(0), NAME);
+    for (let i = 1; i <= 12; i++) note = duplicatePaymentNote(session(i), note);
+    const entries = note.split(" · ");
+    check("after twelve payment lines the name is still whole (the slice cut it after about six)", entries.includes(NAME) && noteWithoutMarks(note) === NAME, noteWithoutMarks(note));
+    check("the note stays inside its 500 characters", note.length <= 500, note.length);
+    check("every entry left is a whole line, none cut short", entries.every((e) => e === NAME || /^(Paid by card \(Stripe cs_\w+\)|Second card payment on this invite \(Stripe cs_\w+\): refund it in Stripe if it was a mistake)$/.test(e)), entries);
+    check("the newest line is first", noteNamesDuplicate(note, session(12)) && entries[0].includes(session(12)));
+    check("the line that says which payment settled the invite is never the one dropped", noteSettledBy(note) === session(0));
+    check("…so that payment's refund still gives the invite back, and a second payment's refund does not", reversalReleasesInvite(note, session(0), true) && !reversalReleasesInvite(note, session(12), true) && !reversalReleasesInvite(note, session(3), true));
+    check("the oldest second-payment lines are the ones that went", !noteNamesDuplicate(note, session(1)) && noteNamesDuplicate(note, session(11)));
+
+    const reversed = duplicateReversedNote("refunded", session(12), note);
+    check("rewriting a line for a refund keeps the name whole too", reversed.split(" · ").includes(NAME) && reversed.includes(`Second card payment refunded in Stripe (${session(12)})`) && reversed.length <= 500);
+    const released = reversalNote("refunded", note);
+    check("…and so does the line a released invite carries", released.startsWith("Card payment refunded in Stripe") && released.split(" · ").includes(NAME) && released.length <= 500);
+
+    // What a person wrote is never dropped or cut, even when it is long.
+    const words = `e-transfer received Dec 1, ref C1A2B3. ${"Parent called twice about the amount. ".repeat(12)}`.trim();
+    const long = cardPaidNote(session(1), words);
+    check("only several hundred characters of typed text can pass the cap, and then the end reads as shortened", words.length > 400 && long.length <= 500 && long.endsWith("…") && long.startsWith("Paid by card (Stripe "), long.length);
+    const longName = "Maximiliana Alexandrina Featherstonehaugh-Cholmondeley de la Fontaine";
+    let crowded = cardPaidNote(session(0), longName);
+    for (let i = 1; i <= 12; i++) crowded = duplicatePaymentNote(session(i), crowded);
+    check("a very long name is still whole after twelve payment lines", crowded.split(" · ").includes(longName) && crowded.length <= 500);
+    check("a short note reads as it always did", cardPaidNote("cs_live_1", "Maya Chen") === "Paid by card (Stripe cs_live_1) · Maya Chen" && cardPaidNote("cs_live_1", null) === "Paid by card (Stripe cs_live_1)" && duplicatePaymentNote("cs_live_2", "  ") === "Second card payment on this invite (Stripe cs_live_2): refund it in Stripe if it was a mistake");
+    check("the module no longer slices a note at 500 whatever it holds", !/\.slice\(0, 500\)/.test(read("src/lib/stripeOutcome.ts")));
   }
 
   console.log("\nWiring");
