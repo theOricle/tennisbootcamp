@@ -14,6 +14,7 @@
 //      then the seat holds           paid on live money, released on a test
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
+//      then a seat paid twice        recorded once, the coach told once (#108)
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
 //   6. The cohort's confirmation     guarded on draft or inviting
@@ -80,7 +81,9 @@ export type SettlementDeps = {
     email: string;
     from: readonly string[];
     to: string;
-  }): Promise<{ moved: number[]; own: number[]; unresolved: number[] } | null>;
+    /** Move nothing, and answer `reversed`, when a refund or dispute got to the rows first. */
+    guardReversed?: boolean;
+  }): Promise<{ moved: number[]; own: number[]; unresolved: number[]; reversed?: boolean } | null>;
   /**
    * What becomes of the payment's seat holds (backlog #87): paid seats on
    * live money (the paid rows carry the count from here), free again on a
@@ -104,6 +107,16 @@ export type SettlementDeps = {
   ): Promise<{ matched?: boolean; alreadyPaid?: boolean; duplicateInviteId?: string } | null>;
   /** Note a second payment on an invite for the coach; guarded. Never throws. */
   flagDuplicate(inviteId: string): Promise<void>;
+  /**
+   * Record a card payment for a seat that was already paid, and tell the
+   * coach once (backlog #108). Called on every delivery of a live payment,
+   * after the invites: it reads the group's records, so it gives the same
+   * answer each time, and writes each record once. `duplicateInviteIds` are
+   * the invites step 3 found already paid by something else. Never throws.
+   * When it is given, it also writes the invite's note, and `flagDuplicate`
+   * is not called.
+   */
+  noteDoublePayments?(duplicateInviteIds: readonly string[]): Promise<void>;
   /** The claim: the rows this call moved out of `from`. */
   moveEnrollments(ids: readonly string[], from: readonly string[], to: string): Promise<string[]>;
   /** Tell the coach one player's payment settled onto no invite. Never throws. */
@@ -159,13 +172,25 @@ export async function settleEnrollmentPayment(
   // 1. The Sheet rows: they carry the seat count. Each is moved only when it
   // still carries this payment's cohort and contact email and a status the
   // payment expects; a test payment expects pending only.
+  // A checkout that saved no enrollment rows has only the Sheet to go by.
+  const sheetIsClaim = input.enrollmentIds.length === 0;
   const sheet = await deps.flipSheetRows({
     rowNumbers: input.sheetRows,
     cohortId,
     email: input.contactEmail,
     from,
     to,
+    // A payment with no database rows has only its Sheet rows to say it was
+    // reversed (108b): the guard above read none. When a refund or dispute
+    // reached those rows first, nothing is moved and nothing below runs,
+    // exactly as for a payment whose database rows were reversed. A first
+    // delivery and its retries read pending or paid there, and go on.
+    guardReversed: sheetIsClaim,
   });
+  if (sheet?.reversed) {
+    deps.log(`[stripe webhook] session ${sessionId}: its Sheet rows were reversed before this event, nothing settled`);
+    return { stage: "reversed", spoke: false };
+  }
   if (sheet && sheet.unresolved.length > 0) {
     deps.warn(
       `[stripe webhook] session ${sessionId}: ${sheet.unresolved.length} Sheet row(s) do not carry this payment's cohort and email, so they were not moved`
@@ -178,27 +203,44 @@ export async function settleEnrollmentPayment(
     await deps.settleHolds(input.holdIds, plan.settleInvites);
   }
   const sheetMoved = sheet === null ? null : sheet.moved.length;
-  // A checkout that saved no enrollment rows has only the Sheet to go by: a
-  // delivery that moved nothing there is a retry of one already handled.
-  if (
-    statuses.length === 0 &&
-    !isFirstDelivery({ dbRows: 0, dbMoved: 0, sheetRows: input.sheetRows.length, sheetMoved })
-  ) {
-    deps.log(`[stripe webhook] session ${sessionId} already settled: redelivery, nothing changed`);
-    return { stage: "redelivery", spoke: false };
-  }
+  // A checkout that saved no enrollment rows has only the Sheet to go by, so
+  // the Sheet move above is its claim (backlog #108). Before, a delivery
+  // that moved nothing there returned at this point, taking it for a retry
+  // of one already handled. But the first delivery may have moved the Sheet
+  // rows and then failed on the credit write: the retry then skipped the
+  // credit, the invites, the account email and the confirmation for good.
+  // Now every delivery walks the guarded steps below, as a payment with
+  // rows does. And because the claim has already been made by the time
+  // those steps run, a step that throws must not take the one-time emails
+  // with it: its error is kept, the delivery finishes, and the error is
+  // thrown at the end, so Stripe delivers again and the retry repeats the
+  // guarded steps and sends nothing twice.
+  const deferred: { error: unknown }[] = [];
+  const step = async (run: () => Promise<void>): Promise<void> => {
+    if (!sheetIsClaim) return run();
+    try {
+      await run();
+    } catch (error) {
+      deferred.push({ error });
+      deps.warn(
+        `[stripe webhook] session ${sessionId}: a step failed after its rows were marked, the rest still ran and the event will be delivered again`
+      );
+    }
+  };
 
   // 2. The $20 credits, live money only: a test payment spends none. One per
   // player, in the order the rows were appended, and written beside a Sheet
   // row only when step 1 found that row to be this payment's own.
   if (plan.applyCredits) {
-    for (const [i, bookingId] of input.creditBookingIds.entries()) {
-      await deps.applyCredit(bookingId);
-      const target = input.sheetRows[i] ?? input.sheetRows[0];
-      if (target && (sheet === null || sheet.own.includes(target))) {
-        await deps.recordSheetCredit(target, (input.perCreditCents / 100).toFixed(2));
+    await step(async () => {
+      for (const [i, bookingId] of input.creditBookingIds.entries()) {
+        await deps.applyCredit(bookingId);
+        const target = input.sheetRows[i] ?? input.sheetRows[0];
+        if (target && (sheet === null || sheet.own.includes(target))) {
+          await deps.recordSheetCredit(target, (input.perCreditCents / 100).toFixed(2));
+        }
       }
-    }
+    });
   }
 
   // 3. The invites, live money only: a test payment settles none, so it can
@@ -210,7 +252,7 @@ export async function settleEnrollmentPayment(
   // Invites this payment found already paid by something else: a second
   // payment, which the coach is told about once, in the invite's note.
   const duplicates: string[] = [];
-  if (plan.settleInvites && cohortId) {
+  if (plan.settleInvites && cohortId) await step(async () => {
     const requiresInvite = await deps.requiresInvite();
     const playerCount = Math.max(1, input.participantIds.length, input.sheetRows.length);
     let priorInviteProof = false;
@@ -248,6 +290,17 @@ export async function settleEnrollmentPayment(
       }
       if (signal.email) unmatched.push({ playerIndex: i + 1, playerCount });
     }
+  });
+
+  // A seat that was already paid before this payment (backlog #108): the
+  // coach marked its e-transfer, or another card payment settled it. This
+  // payment's rows may all read paid already, so the claim below moves
+  // nothing and this delivery "speaks" for nothing. The record is therefore
+  // written here, on every delivery, from the group's own records: once per
+  // payment and player, whichever delivery gets there first.
+  const noteDoublePayments = deps.noteDoublePayments;
+  if (plan.settleInvites && cohortId && noteDoublePayments) {
+    await step(() => noteDoublePayments(duplicates));
   }
 
   // 4. The claim: every player's enrollment row, in one guarded statement
@@ -263,7 +316,7 @@ export async function settleEnrollmentPayment(
 
   // 5. What must not repeat, from the delivery that made the claim only.
   if (speaks) {
-    for (const inviteId of duplicates) await deps.flagDuplicate(inviteId);
+    if (!deps.noteDoublePayments) for (const inviteId of duplicates) await deps.flagDuplicate(inviteId);
     for (const player of unmatched) await deps.emailUnmatched(player);
     await deps.notifyAccount({ rowStatus: to, notify: plan.notifyAccount });
   } else {
@@ -274,7 +327,11 @@ export async function settleEnrollmentPayment(
 
   // 6. The cohort's confirmation, after the rows read paid so its email
   // reaches every player on this payment. Guarded: one caller confirms.
-  if (plan.settleInvites && cohortId) await deps.confirmCohort();
+  if (plan.settleInvites && cohortId) await step(() => deps.confirmCohort());
+
+  // A step failed after the claim was already made (see `step`): everything
+  // else is done, and the failure goes back to Stripe so it delivers again.
+  if (deferred.length > 0) throw deferred[0].error;
 
   return { stage: speaks ? "settled" : "redelivery", spoke: speaks };
 }

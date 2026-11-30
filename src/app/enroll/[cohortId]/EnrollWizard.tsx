@@ -1179,6 +1179,8 @@ export function EnrollWizard({
   const [saved, setSaved] = useState<{
     rowNumber: number | null;
     consentAgreedAt: string;
+    /** The enroll step's proof that this browser saved the rows (backlog #108). */
+    rowToken: string | null;
   } | null>(null);
   // Sheet row per player, so the e-transfer step and the credit write can
   // address each seat without appending a second set of rows.
@@ -1397,7 +1399,7 @@ export function EnrollWizard({
   }
 
   // Step 1 of payment: save the enrollment to Google Sheets (once).
-  async function saveEnrollment(): Promise<{ rowNumber: number | null; consentAgreedAt: string }> {
+  async function saveEnrollment(): Promise<{ rowNumber: number | null; consentAgreedAt: string; rowToken: string | null }> {
     if (saved) return saved;
     const consentAgreedAt = new Date().toISOString();
     const enrollRes = await fetch("/api/enroll", {
@@ -1441,13 +1443,17 @@ export function EnrollWizard({
       if (typeof n === "number") rows[p.key] = n;
     });
     setSavedRows(rows);
-    const result = { rowNumber: enrollData.rowNumber ?? null, consentAgreedAt };
+    const result = {
+      rowNumber: enrollData.rowNumber ?? null,
+      consentAgreedAt,
+      rowToken: typeof enrollData.rowToken === "string" ? enrollData.rowToken : null,
+    };
     setSaved(result);
     return result;
   }
 
   // Step 2 of payment (card): create the checkout session and redirect.
-  async function goToCheckout(row: { rowNumber: number | null; consentAgreedAt: string }) {
+  async function goToCheckout(row: { rowNumber: number | null; consentAgreedAt: string; rowToken: string | null }) {
     const checkoutRes = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1457,6 +1463,7 @@ export function EnrollWizard({
         priceCents: cohort.priceCents,
         inviteToken: inviteToken ?? undefined,
         enrollmentRowNumber: row.rowNumber,
+        rowToken: row.rowToken ?? undefined,
         enrollmentMeta: enrollmentMeta(row.consentAgreedAt),
         ...bot.payload(),
       }),

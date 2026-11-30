@@ -16,7 +16,6 @@ import {
 } from "@/lib/enrollGate";
 import { getSeatsRemaining } from "@/lib/seatCount";
 import {
-  SEAT_HELD_HEADING,
   SEAT_HOLD_COOKIE,
   holdIdsFromCookie,
   seatHeldGateLine,
@@ -43,6 +42,7 @@ import {
 import { isAgeBand } from "@/lib/ageBand";
 import { TrackedButton } from "@/components/ui/TrackedButton";
 import { EnrollWizard, type EtransferInfo, type InvitedPlayer } from "./EnrollWizard";
+import { FullGate, GateShell, primaryButton, secondaryButton } from "./FullGate";
 
 export const dynamic = "force-dynamic";
 
@@ -66,27 +66,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-const primaryButton =
-  "inline-flex min-h-[44px] items-center rounded-full bg-[#B4E655] px-6 text-sm font-semibold text-[#061427] transition hover:brightness-110";
-const secondaryButton =
-  "inline-flex min-h-[44px] items-center rounded-full bg-white/10 px-6 text-sm font-semibold text-white transition hover:bg-white/15";
 const inlineLink =
   "rounded font-semibold text-[#B4E655] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E655]/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[#061427]";
-
-function GateShell({ eyebrow, children }: { eyebrow: string; children: React.ReactNode }) {
-  return (
-    <main className="min-h-screen bg-[#061427] text-white">
-      <div className="mx-auto max-w-xl px-6 py-20">
-        <div className="rounded-3xl border border-white/10 bg-white/5 p-8 text-center">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B4E655]">
-            {eyebrow}
-          </p>
-          {children}
-        </div>
-      </div>
-    </main>
-  );
-}
 
 // Friendly gate for private cohorts: expired/invalid token, or no access path.
 // `signInHref` is set when the cohort admits by level and nobody is signed in
@@ -153,59 +134,6 @@ function InviteGate({ expired, signInHref }: { expired: boolean; signInHref: str
           and you&apos;re through.
         </p>
       )}
-    </GateShell>
-  );
-}
-
-// Every seat is taken (audit M33). Before this the page answered a full
-// cohort with a 404, which read as a broken link to a player holding a live
-// invitation; the dashboard list no longer offers full groups either. The
-// eyebrow names the group as its card does (backlog #88), never the coach's
-// block label.
-function FullGate({
-  eyebrow,
-  signedIn,
-  heldLine = null,
-}: {
-  eyebrow: string;
-  signedIn: boolean;
-  /**
-   * Every open spot is held while someone pays, and none of them is paid for
-   * yet (backlog #87): the page says so, and when a spot can come back,
-   * instead of "This group is full".
-   */
-  heldLine?: string | null;
-}) {
-  return (
-    <GateShell eyebrow={eyebrow}>
-      <h1 className="mt-3 text-2xl font-semibold">{heldLine ? SEAT_HELD_HEADING : "This group is full"}</h1>
-      <p className="mt-3 text-sm leading-relaxed text-white/65">
-        {heldLine ?? (
-          <>
-            Our coaches will place you in the next group that fits your level and
-            schedule — you&apos;ll hear by email.
-          </>
-        )}
-      </p>
-      {!signedIn && (
-        <p className="mt-3 text-sm leading-relaxed text-white/65">
-          Not on our list yet? The 2-minute quiz puts you on it.
-        </p>
-      )}
-      <div className="mt-6 flex flex-wrap justify-center gap-3">
-        {signedIn ? (
-          <Link href="/dashboard" className={primaryButton}>
-            Open your dashboard
-          </Link>
-        ) : (
-          <TrackedButton variant="primary" href="/intake" track="quiz" source="enroll-full">
-            Take the 2-minute quiz
-          </TrackedButton>
-        )}
-        <Link href="/programs" className={secondaryButton}>
-          Browse Programs
-        </Link>
-      </div>
     </GateShell>
   );
 }

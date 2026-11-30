@@ -16,6 +16,10 @@ import {
   cohortPayments,
   adminMarkInvitePaid,
   adminMarkInviteUnpaid,
+  adminRecordInviteCredit,
+  adminReleaseHold,
+  adminMatchSignup,
+  unmatchedSignups,
   inviteAmountDueCents,
   type CohortInput,
 } from "@/lib/cohortActions";
@@ -23,6 +27,8 @@ import { resendAccountEmail } from "@/lib/supabase/enrollmentActions";
 import { ACCOUNT_EMAIL_NOT_OFFERED, accountEmailOffered } from "@/lib/enrollPlayers";
 import { directStatusRefusal } from "@/lib/cohortOpening";
 import { emailGroup } from "@/lib/groupForEmail";
+import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
+import { inviteSeatName } from "@/lib/paidSeats";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -57,12 +63,19 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     await ensureCohortSessions(id);
   }
 
-  const [rawInvites, sessions, members, payments] = await Promise.all([
+  const [rawInvites, sessions, members, payments, flags] = await Promise.all([
     listInvites(id),
     listSessions(id),
     cohortMembers(id),
     cohortPayments(id),
+    // Payments that need the coach's look (backlog #108): a seat paid twice.
+    // Empty until migration 0015 runs.
+    listOpenPaymentFlags(id),
   ]);
+
+  // A paid seat whose sign-up row was typed another way (backlog #108): the
+  // waiting rows the coach may match to it by hand.
+  const unmatched = await unmatchedSignups(id, rawInvites);
 
   // Amount still owed per unpaid invite (price − assessment credit) so the
   // coach can match an e-transfer against it. Paid rows show their record.
@@ -74,6 +87,10 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       paid_at: i.paid_at ?? null,
       amountDueCents:
         i.status === "paid" ? null : await inviteAmountDueCents(i, cohort),
+      unmatchedRows: unmatched.get(i.id) ?? [],
+      // The seat's player as the server names it (108b): what a hand match
+      // will write, and never the email shown for an invite that names nobody.
+      seat_name: inviteSeatName(i),
     }))
   );
 
@@ -90,6 +107,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     // Card payments by their state (backlog #84): a test payment is labelled
     // a test and holds no seat.
     payments,
+    flags,
   });
 }
 
@@ -208,7 +226,73 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       }
       // The payment is recorded either way; the receipt outcome rides along so
       // the admin sees whether the player was emailed (backlog #15).
-      return NextResponse.json({ ok: true, receipt: result.receipt ?? null });
+      // `creditNotRecorded`: the seat is marked, but the write that marks
+      // the player's $20 as used failed (backlog #108). The page says so.
+      return NextResponse.json({
+        ok: true,
+        receipt: result.receipt ?? null,
+        creditNotRecorded: result.creditNotRecorded === true,
+      });
+    }
+
+    // "Record the $20" (backlog #108): the credit write of a mark-paid,
+    // again. Guarded on unused, so a second click records nothing twice.
+    if (action === "record_credit") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      if (!inviteId) {
+        return NextResponse.json({ error: "Pick the invite." }, { status: 400 });
+      }
+      const result = await adminRecordInviteCredit(id, inviteId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({
+        ok: true,
+        recorded: result.recorded === true,
+        // No unused $20 was left: nothing was written, and the page says so.
+        nothingLeft: result.nothingLeft === true,
+      });
+    }
+
+    // The coach matches a waiting sign-up row to a paid seat by hand
+    // (backlog #108), after the page's confirm step.
+    if (action === "match_signup") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      const enrollmentId = String(body.enrollmentId ?? "").trim();
+      if (!inviteId || !enrollmentId) {
+        return NextResponse.json({ error: "Pick the invite and the sign-up." }, { status: 400 });
+      }
+      const result = await adminMatchSignup(id, inviteId, enrollmentId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // Release an e-transfer spot before its hold runs out (backlog #108):
+    // the page asks the coach to confirm first. Nobody is emailed.
+    if (action === "release_hold") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      if (!inviteId) {
+        return NextResponse.json({ error: "Pick the invite." }, { status: 400 });
+      }
+      const result = await adminReleaseHold(id, inviteId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // The coach has looked at a flagged payment (backlog #108): its line
+    // leaves the page. Nothing else changes: no payment, seat or note.
+    if (action === "close_flag") {
+      const flagId = String(body.flagId ?? "").trim();
+      if (!flagId) return NextResponse.json({ error: "Pick the line." }, { status: 400 });
+      const closed = await closePaymentFlag(id, flagId);
+      if (!closed) {
+        return NextResponse.json({ error: "That line was already cleared. Refresh the page." }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
     }
 
     if (action === "mark_unpaid") {

@@ -20,6 +20,7 @@ import {
 import { tooManyPlayers } from "@/lib/participantInput";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
+import { issueRowToken } from "@/lib/enrollRowToken";
 
 const TAB = "enrollments";
 
@@ -275,6 +276,16 @@ export async function POST(req: NextRequest) {
       // Kept for callers that only ever enrolled one person.
       rowNumber: rowNumbers[0] ?? null,
       rowNumbers,
+      // Proof for /api/checkout that these rows were saved by this browser
+      // (backlog #108): signed out, a card checkout takes a row only with
+      // it. Short-lived, and good for this cohort, email and rows only.
+      rowToken: issueRowToken({
+        secret: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        cohortId,
+        email: typeof body.contactEmail === "string" ? body.contactEmail : null,
+        rowNumbers,
+        now: Date.now(),
+      }),
       participants: resolved.map((r, i) => ({
         ...r,
         rowNumber: rowNumbers[i] ?? null,

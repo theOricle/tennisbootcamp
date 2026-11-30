@@ -298,6 +298,19 @@ export function enrollmentRowsToFlip(
      * household's. Left out, the pass falls back to every row, as before.
      */
     playerName?: string | null;
+    /**
+     * At most this many of the rows in that name, the earliest first
+     * (backlog #108): two children with one name are marked one at a time.
+     */
+    limit?: number;
+    /**
+     * A flip that never falls back (backlog #108), for a paid mark whose
+     * sign-up row was not found by name:
+     *   participant  only rows that carry the participant id, else none;
+     *   single       the email's one row in `from`, and only when there is
+     *                exactly one; else none.
+     */
+    only?: "participant" | "single";
   }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
@@ -325,6 +338,11 @@ export function enrollmentRowsToFlip(
 
   const scopeTo =
     params.participantId && participantCol !== -1 ? params.participantId.trim() : null;
+  if (params.only === "participant") return scopeTo ? pass(scopeTo) : [];
+  if (params.only === "single") {
+    const all = pass(null);
+    return all.length === 1 ? all : [];
+  }
   if (scopeTo) {
     const scoped = pass(scopeTo);
     if (scoped.length > 0) return scoped;
@@ -333,7 +351,8 @@ export function enrollmentRowsToFlip(
   if (wanted) {
     const nameCol = snapshot.header.indexOf("participant_name");
     if (nameCol === -1) return [];
-    return pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
+    const named = pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
+    return typeof params.limit === "number" ? named.slice(0, Math.max(0, Math.floor(params.limit))) : named;
   }
   return pass(null);
 }
@@ -409,6 +428,12 @@ export type PaymentRowPlan = {
   own: number[];
   /** Remembered rows that are not this payment's and could not be found again. */
   unresolved: number[];
+  /**
+   * Asked to guard (`reversedUnless`), and one of the payment's own rows
+   * reads something other than a status the move expects or the one it
+   * settles to: a refund or a dispute got there first. Nothing is moved.
+   */
+  reversed?: boolean;
 };
 
 /**
@@ -434,6 +459,13 @@ export function paymentRowsToMove(
     email: string | null | undefined;
     from: readonly string[];
     relocate?: boolean;
+    /**
+     * The status this move settles to (backlog #108). Given, the move is
+     * guarded as a payment with database rows is: when any of its own rows
+     * reads neither a status in `from` nor this one, the payment was
+     * reversed first, and nothing is moved.
+     */
+    reversedUnless?: string;
   }
 ): PaymentRowPlan {
   const remembered = [...new Set(params.rowNumbers.filter((n) => Number.isInteger(n) && n >= 2))];
@@ -461,6 +493,16 @@ export function paymentRowsToMove(
     }
     own.push(n);
     if (params.from.includes(statusOf(row))) rows.push(n);
+  }
+  if (
+    params.reversedUnless !== undefined &&
+    own.some((n) => {
+      const status = statusOf(snapshot.rows[n - 2]);
+      return status !== params.reversedUnless && !params.from.includes(status);
+    })
+  ) {
+    const asc = (a: number, b: number) => a - b;
+    return { rows: [], own: own.sort(asc), unresolved: strays.sort(asc), reversed: true };
   }
 
   let unresolved = strays;

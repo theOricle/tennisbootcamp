@@ -13,7 +13,7 @@ import {
   type SeatHold,
   type SeatHoldStore,
 } from "@/lib/seatHolds";
-import { paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
+import { paidInviteOf, paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
 
 // The reads and writes behind src/lib/seatHolds.ts (backlog #87), on the
 // service-role client. Every one of them answers "not set up" (null, or
@@ -116,11 +116,7 @@ export async function readHeldDetail(
         paidOnRecord: paidSeatCount(
           invites
             .filter((i) => i.cohort_id === id)
-            .map((i) => ({
-              email: i.email,
-              status: i.status,
-              playerName: names.get(i.participant_id ?? "") ?? i.player_name ?? null,
-            })),
+            .map((i) => paidInviteOf(i, names.get(i.participant_id ?? "") ?? i.player_name ?? null)),
           enrollments.filter((e) => e.cohort_id === id)
         ),
       } satisfies HeldSeats,
@@ -243,6 +239,11 @@ export function markInviteHoldPaid(inviteId: string): Promise<void> {
   );
 }
 
+/** The coach released an e-transfer spot early: its hold counts for nobody from now. */
+export function releaseInviteHold(inviteId: string): Promise<void> {
+  return updateHolds("Invite hold release", { status: "released" }, { inviteId, from: ["held"] });
+}
+
 /** The coach took a paid mark back: the hold stands again until its own time runs out. */
 export function reholdInvite(inviteId: string): Promise<void> {
   return updateHolds("Invite hold restore", { status: "held", paid_at: null }, { inviteId, from: ["paid"] });
@@ -251,23 +252,173 @@ export function reholdInvite(inviteId: string): Promise<void> {
 /**
  * Tie an e-transfer hold to the invite its player's transfer lands on: the
  * hold then runs out when the invite's own hold does (the time the dashboard
- * and the invitation email name), and carries the $20 the amount used.
+ * and the invitation email name), and reserves the $20 the amount takes off.
+ *
+ * Answers whether that $20 is this hold's (backlog #108). The reservation is
+ * one guarded write against "one live hold per $20": when another open
+ * payment reserved the booking at the same moment the write is refused, and
+ * the answer is false, so the caller quotes the amount without the $20.
+ * Before, the refusal was swallowed and the family was quoted a $20 a card
+ * checkout was taking off at that instant. True when no $20 was asked for,
+ * and when holds are not set up (nothing reserves anything then, as before).
  */
 export async function linkSeatHold(
   holdId: string,
   link: { inviteId: string; expiresAt?: string | null; creditBookingId?: string | null }
-): Promise<void> {
+): Promise<{ creditReserved: boolean }> {
   const patch: Record<string, unknown> = { invite_id: link.inviteId };
   if (link.expiresAt && new Date(link.expiresAt).getTime() > Date.now()) patch.expires_at = link.expiresAt;
   await updateHolds("Seat hold link", patch, { ids: [holdId], from: ["held"] });
-  // On its own: one live hold per $20, so this write is refused when another
-  // open payment reserved the booking at the same moment, and the link above
-  // still stands.
-  if (link.creditBookingId) {
+  if (!link.creditBookingId || !configured()) return { creditReserved: true };
+  // On its own statement, so a refusal leaves the link above standing.
+  try {
+    // A hold on this $20 whose time has run out reserves nothing, but it
+    // still reads "held" until some claim sweeps it, and the claim that
+    // sweeps is another group's (108b). Left there it refused this
+    // reservation, and the family was quoted the full price with their $20
+    // unused. It is released first, as the claim releases it.
+    const { error: sweepError } = await createServiceClient()
+      .from("seat_holds")
+      .update({ status: "released" })
+      .eq("credit_booking_id", link.creditBookingId)
+      .eq("status", "held")
+      .lt("expires_at", new Date().toISOString())
+      .neq("id", holdId);
+    if (sweepError) logFailure("Lapsed credit hold release", sweepError);
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .update({ credit_booking_id: link.creditBookingId })
+      .eq("id", holdId)
+      .eq("status", "held")
+      .select("id");
+    if (error) {
+      if (notSetUp(error)) return { creditReserved: true };
+      // 23505: another open payment holds this $20. Anything else: it cannot
+      // be shown to be reserved, so it is not quoted.
+      if (error.code !== "23505") logFailure("Seat hold credit", error);
+      return { creditReserved: false };
+    }
+    // No row: the hold is no longer live, so it reserves nothing.
+    return { creditReserved: ((data as { id: string }[] | null) ?? []).length > 0 };
+  } catch (err) {
+    console.error("Seat hold credit failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return { creditReserved: false };
+  }
+}
+
+/**
+ * What the e-transfer step hands recordEtransferIntent for one player's
+ * hold: it ties the hold to the invite and reserves the $20 before the
+ * amount is told or emailed, and answers whether the $20 is the player's.
+ */
+export function etransferCreditReserver(
+  holdId: string
+): (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean> {
+  return async (creditBookingId, invite) =>
+    (await linkSeatHold(holdId, { inviteId: invite.id, expiresAt: invite.expiresAt, creditBookingId })).creditReserved;
+}
+
+// ─── A request that fails part-way gives back only what it took (108b) ───────
+
+/** One of the payer's holds as it stood before a request renewed it. */
+export type PriorHold = {
+  id: string;
+  kind: string;
+  expires_at: string;
+  credit_booking_id: string | null;
+  invite_id: string | null;
+};
+
+/**
+ * The payer's own live holds for these seats, read before a claim renews
+ * them: a second "I've sent the e-transfer" renews the hold the first one
+ * took. Empty when holds are not set up or the read fails.
+ */
+export async function readOwnLiveHolds(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[];
+}): Promise<PriorHold[]> {
+  if (!configured() || input.seatKeys.length === 0) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, kind, expires_at, credit_booking_id, invite_id, seat_key, status")
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("status", "held")
+      .in("seat_key", [...input.seatKeys]);
+    if (error) {
+      logFailure("Own holds read", error);
+      return [];
+    }
+    const now = Date.now();
+    return ((data as PriorHold[] | null) ?? [])
+      .filter((h) => new Date(h.expires_at).getTime() > now)
+      .map((h) => ({
+        id: h.id,
+        kind: h.kind,
+        expires_at: h.expires_at,
+        credit_booking_id: h.credit_booking_id ?? null,
+        invite_id: h.invite_id ?? null,
+      }));
+  } catch (err) {
+    console.error("Own holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/**
+ * Give back the holds of a request that failed before they were recorded.
+ * A hold the request took new is released. A hold it only renewed was the
+ * family's already, from an earlier "I've sent the e-transfer": it is put
+ * back exactly as it stood, with its time, its invitation and its $20.
+ * Before, the renewed hold was released with the rest, and a retry that
+ * failed half-way cost the family their held spot and their reserved $20.
+ */
+export async function giveBackSeatHolds(ids: readonly string[], prior: readonly PriorHold[]): Promise<void> {
+  const before = new Map(prior.map((h) => [h.id, h]));
+  await releaseSeatHolds(ids.filter((id) => !before.has(id)));
+  for (const id of ids) {
+    const was = before.get(id);
+    if (!was) continue;
     await updateHolds(
-      "Seat hold credit",
-      { credit_booking_id: link.creditBookingId },
-      { ids: [holdId], from: ["held"] }
+      "Seat hold restore",
+      { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+      { ids: [id], from: ["held"] }
     );
+  }
+}
+
+/**
+ * Release an e-transfer hold that was never tied to its invite (108b): the
+ * write that ties the two can fail, and the hold then went on counting
+ * after the coach released the spot. It is found the way the claim made
+ * it: this group, this email, an e-transfer hold with no invite on it, for
+ * this player's seat. `seatKeys` null: every such hold under the email (the
+ * caller has checked the email has no other e-transfer on its way here).
+ * Never throws.
+ */
+export async function releaseUntiedEtransferHolds(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[] | null;
+}): Promise<void> {
+  if (!configured()) return;
+  if (input.seatKeys && input.seatKeys.length === 0) return;
+  try {
+    let q = createServiceClient()
+      .from("seat_holds")
+      .update({ status: "released" })
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("kind", "etransfer")
+      .eq("status", "held")
+      .is("invite_id", null);
+    if (input.seatKeys) q = q.in("seat_key", [...input.seatKeys]);
+    const { error } = await q;
+    logFailure("Untied hold release", error);
+  } catch (err) {
+    console.error("Untied hold release failed (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }

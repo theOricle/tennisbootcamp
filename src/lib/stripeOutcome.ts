@@ -269,6 +269,20 @@ export function latePaymentPlan(status: string | null): "restore" | "nothing" | 
 }
 
 /**
+ * A booking that kept its payment and holds no time (backlog #108): the
+ * payment landed after the hold had run out and the time was taken. The
+ * admin list says so on the booking, with the coach's step. A refund or a
+ * dispute takes `paid` away, and a test booking never had it.
+ */
+export function paidWithoutSlot(booking: { status: string; paid: boolean }): boolean {
+  return booking.status === "cancelled" && booking.paid === true;
+}
+
+/** The one line the admin's booking card shows for such a booking. */
+export const SLOT_TAKEN_ADMIN_LINE =
+  "Paid, but the time was taken before the payment landed. Move this booking to another time or refund the payment in Stripe. The family has been told to expect one or the other.";
+
+/**
  * A reversal's database write that failed must not pass for done (safety
  * review): logged only, the row stayed paid and Stripe was told all was well.
  * Throwing answers the webhook's delivery with a 500, so Stripe sends it
@@ -307,9 +321,44 @@ const duplicateReversedLine = (kind: ReversalKind, sessionId: string) =>
 const reversalLine = (kind: ReversalKind) =>
   kind === "refunded" ? "Card payment refunded in Stripe" : "Card payment disputed in Stripe";
 
+/** A payment note is kept to about this many characters. */
+const NOTE_CAP = 500;
+
+/**
+ * Join a note's entries, newest first, inside the cap, without ever cutting
+ * into one (backlog #108). Before, the note was sliced at 500 characters, so
+ * after about six payment lines the slice landed inside the last entry: the
+ * player's name the family typed, or the coach's words, read "Maya Ch".
+ *
+ * When the entries do not fit, whole payment lines go, oldest first. Never
+ * the newest line, never anything a person wrote (a name, the coach's note),
+ * and never the line that says which payment settled the invite: a refund
+ * reads it to know whose invite to give back. Only when what is left is
+ * still over the cap, which takes several hundred characters of typed text
+ * (a player's name is nowhere near it), is the end shortened, and then it
+ * ends in an ellipsis so it reads as shortened.
+ */
+function fitNote(entries: readonly string[]): string {
+  const kept = entries.map((part) => part.trim()).filter(Boolean);
+  const length = () => kept.join(NOTE_SEPARATOR).length;
+  while (length() > NOTE_CAP) {
+    const settledAt = kept.findIndex((part) => SETTLED_MARK.test(part));
+    let drop = -1;
+    for (let i = kept.length - 1; i >= 1; i--) {
+      if (i !== settledAt && isMarkLine(kept[i])) {
+        drop = i;
+        break;
+      }
+    }
+    if (drop === -1) break;
+    kept.splice(drop, 1);
+  }
+  const note = kept.join(NOTE_SEPARATOR);
+  return note.length > NOTE_CAP ? `${note.slice(0, NOTE_CAP - 1).trimEnd()}…` : note;
+}
+
 function noteWith(line: string, existing: string | null | undefined): string {
-  const rest = (existing ?? "").trim();
-  return (rest ? `${line}${NOTE_SEPARATOR}${rest}` : line).slice(0, 500);
+  return fitNote([line, ...(existing ?? "").split(NOTE_SEPARATOR)]);
 }
 
 /** The note a card payment writes with the flip that settles an invite. */
@@ -379,7 +428,7 @@ export function duplicateReversedNote(
   if (start === -1) return noteWith(line, note);
   // Replace that payment's own line, up to the next one.
   const next = note.indexOf(NOTE_SEPARATOR, start);
-  return `${note.slice(0, start)}${line}${next === -1 ? "" : note.slice(next)}`.slice(0, 500);
+  return fitNote(`${note.slice(0, start)}${line}${next === -1 ? "" : note.slice(next)}`.split(NOTE_SEPARATOR));
 }
 
 /**
@@ -405,6 +454,11 @@ const MARK_LINES: readonly RegExp[] = [
   return new RegExp(`^${literal.replace(SESSION_SLOT, STRIPE_SESSION)}$`);
 });
 
+/** Whether one entry of a note is a line the writers above put there. */
+function isMarkLine(part: string): boolean {
+  return MARK_LINES.some((mark) => mark.test(part.trim()));
+}
+
 /**
  * A payment note with the lines above taken out: what the family or the
  * coach wrote there (the player's name from an e-transfer intent, the coach's
@@ -418,6 +472,6 @@ export function noteWithoutMarks(note: string | null | undefined): string | null
   const kept = (note ?? "")
     .split(NOTE_SEPARATOR)
     .map((part) => part.trim())
-    .filter((part) => part && !MARK_LINES.some((mark) => mark.test(part)));
+    .filter((part) => part && !isMarkLine(part));
   return kept.length > 0 ? kept.join(NOTE_SEPARATOR) : null;
 }

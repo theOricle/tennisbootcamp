@@ -70,7 +70,9 @@ alter table public.cohort_invites add column if not exists player_name text;
 -- Answers {"held": false, "by": "invite" | "payment"} when the seats do not
 -- fit ("invite": an invited player's held spot is in the way), and otherwise
 -- {"held": true, "seats": [{"key", "id", "credit"}]}. "credit" is null when
--- the $20 asked for is already reserved by another open payment.
+-- the $20 asked for is already reserved by another open payment. A person's
+-- own hold that is renewed keeps the $20 it had reserved when the renewal
+-- names none.
 --
 -- Counted against the group:
 --   - its paid seats (above);
@@ -89,10 +91,17 @@ alter table public.cohort_invites add column if not exists player_name text;
 --     (p_invite_ids), whatever email they type, and any under their own
 --     email, one for each other seat claimed.
 --
+-- The first player's hold is tied to the invitation whose link the payer
+-- holds (p_invite_ids[1]) as it is taken, so from that moment the spot is
+-- counted once, as the hold, by every other claim.
+--
 -- A paid seat, by contact email (the rule of src/lib/paidSeats.ts): each
--- paid enrollment row, one per player's name; each paid invite that names a
--- player with no such row; and each paid invite that names nobody, beyond
--- the rows no named invite accounts for.
+-- paid invite that names a player (two that name the same player are two
+-- seats: two children with one name); each paid enrollment row, one per
+-- player's name, that no such invite names; each paid invite that names
+-- nobody and was marked paid by e-transfer (the coach's mark on it moves no
+-- row, so it is a seat of its own); and each other paid invite that names
+-- nobody, beyond those rows.
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
   p_email       text,
@@ -116,6 +125,7 @@ declare
   v_own_id  integer;
   v_paid    integer;
   v_credit  uuid;
+  v_invite  uuid;
   v_id      uuid;
   v_seats   jsonb := '[]'::jsonb;
   i         integer;
@@ -146,7 +156,8 @@ begin
   -- The paid seats, from the database's own records.
   with inv as (
     select lower(trim(i.email)) as e,
-           nullif(lower(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n
+           nullif(lower(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n,
+           i.payment_method as m
       from public.cohort_invites i
       left join public.participants p on p.id = i.participant_id
      where i.cohort_id = p_cohort_id and i.status = 'paid'
@@ -158,14 +169,15 @@ begin
      where en.cohort_id = p_cohort_id and en.status = 'paid'
        and coalesce(trim(en.contact_email), '') <> ''
   ),
-  named as (select distinct e, n from inv where n is not null),
+  named as (select e, n, count(*) as k from inv where n is not null group by e, n),
   emails as (select e from inv union select e from rws)
   select coalesce(sum(
-           (select count(*) from rws r where r.e = k.e)
-           + (select count(*) from named a where a.e = k.e
-                 and not exists (select 1 from rws r where r.e = a.e and r.n = a.n))
+           (select coalesce(sum(a.k), 0) from named a where a.e = k.e)
+           + (select count(*) from rws r where r.e = k.e
+                 and not exists (select 1 from named a where a.e = r.e and a.n = r.n))
+           + (select count(*) from inv i where i.e = k.e and i.n is null and i.m = 'etransfer')
            + greatest(
-               (select count(*) from inv i where i.e = k.e and i.n is null)
+               (select count(*) from inv i where i.e = k.e and i.n is null and i.m is distinct from 'etransfer')
                - (select count(*) from rws r where r.e = k.e
                      and not exists (select 1 from named a where a.e = r.e and a.n = r.n)),
                0)
@@ -231,24 +243,36 @@ begin
       v_credit := null;
     end if;
 
+    -- The invitation whose link the payer holds is tied to the first
+    -- player's hold here, inside the claim (backlog #108). Before, the
+    -- payment route tied it in a second write after the claim: until that
+    -- write landed (or if it failed) the spot was counted twice, as the hold
+    -- and as the invitation, and the next invited player could be refused.
+    v_invite := case when i = 1 and p_invite_ids is not null then p_invite_ids[1] else null end;
+
     begin
-      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id)
-      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, v_credit)
+      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id, invite_id)
+      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, v_credit, v_invite)
       on conflict (cohort_id, email, seat_key) where status = 'held'
       do update set kind = excluded.kind,
                     expires_at = excluded.expires_at,
-                    credit_booking_id = excluded.credit_booking_id
+                    invite_id = coalesce(excluded.invite_id, h.invite_id),
+                    -- A renewal that names no $20 keeps the one the hold
+                    -- already reserved: "I've sent the e-transfer" chosen a
+                    -- second time must not free the family's $20 for another
+                    -- open payment to take (backlog #108).
+                    credit_booking_id = coalesce(excluded.credit_booking_id, h.credit_booking_id)
       returning h.id into v_id;
     exception when unique_violation then
       -- The $20 was reserved by a payment in another group at this moment:
       -- the seat is still held, without it.
       v_credit := null;
-      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id)
-      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, null)
+      insert into public.seat_holds as h (cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id, invite_id)
+      values (p_cohort_id, p_email, p_seat_keys[i], p_kind, 'held', p_expires_at, null, v_invite)
       on conflict (cohort_id, email, seat_key) where status = 'held'
       do update set kind = excluded.kind,
                     expires_at = excluded.expires_at,
-                    credit_booking_id = null
+                    invite_id = coalesce(excluded.invite_id, h.invite_id)
       returning h.id into v_id;
     end;
 

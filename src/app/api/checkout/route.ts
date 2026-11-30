@@ -29,7 +29,7 @@ import {
   seatHoldCookie,
   seatKeys,
 } from "@/lib/seatHolds";
-import { linkSeatHold, readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
+import { readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
@@ -53,6 +53,7 @@ import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { flipPaymentRows } from "@/lib/enrollmentSheet";
 import { settleFrom } from "@/lib/stripeOutcome";
+import { ROW_PROOF_ERROR, rowsWithoutProof } from "@/lib/enrollRowToken";
 
 type CheckoutParticipant = {
   name?: string;
@@ -103,12 +104,15 @@ export async function POST(req: NextRequest) {
       programTitle,
       inviteToken,
       enrollmentRowNumber,
+      rowToken,
       enrollmentMeta,
     }: {
       cohortId: string;
       programTitle?: string;
       inviteToken?: string;
       enrollmentRowNumber: number;
+      /** The enroll step's proof that this browser saved the rows (backlog #108). */
+      rowToken?: string;
       enrollmentMeta?: EnrollmentMeta;
     } = body;
 
@@ -240,6 +244,26 @@ export async function POST(req: NextRequest) {
       .filter((n): n is number => typeof n === "number" && n > 0);
     const chargeCents = seatCents * players.length;
 
+    // Backlog #108: signed out, the contact email is only typed, so the rows
+    // this payment would mark paid must be shown to be this browser's own:
+    // the enroll step's signed, short-lived token names them. A typed email
+    // and a row number alone attach nothing. Signed in, the email is the
+    // account's own and the Sheet check below is the proof. The try stays
+    // counted, as for a row that is not the payer's.
+    const unproven = rowsWithoutProof({
+      signedIn: Boolean(signedIn),
+      secret: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      production: process.env.NODE_ENV === "production",
+      token: typeof rowToken === "string" ? rowToken : null,
+      cohortId,
+      email: typedEmail,
+      rowNumbers: Array.from(new Set([enrollmentRowNumber, ...rowNumbers])),
+      now: Date.now(),
+    });
+    if (unproven.length > 0) {
+      return NextResponse.json({ error: ROW_PROOF_ERROR }, { status: 400 });
+    }
+
     // Backlog #38: one read of the enrollments tab answers two questions
     // before any money moves — is there a seat for every player (the page's
     // own seat rule), and are the row numbers the browser sent the payer's
@@ -342,7 +366,8 @@ export async function POST(req: NextRequest) {
         paidSeats,
         expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
         // The invitation whose link the payer holds is theirs, whatever
-        // email they typed: it never counts against them.
+        // email they typed: it never counts against them, and the claim
+        // ties the first player's hold to it.
         inviteIds: inviteId ? [inviteId] : [],
       });
       if (hold.status === "taken") {
@@ -351,9 +376,10 @@ export async function POST(req: NextRequest) {
       }
       if (hold.status === "held") {
         heldSeatIds = hold.seats.map((seat) => seat.id);
-        // The first player's hold stands for the invitation from here, so
-        // the spot is counted once while they pay.
-        if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });
+        // The first player's hold stands for the invitation from this
+        // moment: the claim itself ties the two (backlog #108), so the spot
+        // is counted once while they pay, with no second write to wait on
+        // or to fail.
         decided = decided.map((seat, i) =>
           seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null
         );

@@ -33,6 +33,7 @@ import { hasLevel, placedSpanFor, type PlacedSpan } from "@/lib/tiers";
 import { rosterVoice, trainingRoster } from "@/lib/householdView";
 import { creditLine, heldCohortIds, nextStepFor, nothingOnFile, welcomeHeading } from "@/lib/dashboardState";
 import { accountQuizStatus } from "@/lib/quizStatus";
+import { accountRowsWithPaidSeats, accountSeatName } from "@/lib/paidSeats";
 import { DashboardView, type DashboardEnrollment } from "./DashboardView";
 import { DashboardErrorState, DashboardSkeleton } from "./DashboardStates";
 
@@ -81,7 +82,7 @@ async function DashboardContent({
   }
 
   const firstName = self?.full_name?.trim().split(/\s+/)[0] || userEmail || "";
-  const rows = (enrollments ?? []) as DashboardEnrollment[];
+  const ownRows = (enrollments ?? []) as DashboardEnrollment[];
   const today = todayIso();
   const now = new Date().toISOString();
   const participantIds = players.map((p) => p.id);
@@ -106,6 +107,34 @@ async function DashboardContent({
     })),
   ]);
   const credits = creditView.ready;
+
+  // A seat the coach marked paid reads paid here too (backlog #108), also
+  // when its sign-up row was typed another way than the account's player's
+  // name, or no row was saved at all: the row follows the paid invite on
+  // this page only (accountRowsWithPaidSeats). Nothing is written.
+  const nameById = new Map(players.map((p) => [p.id, p.full_name]));
+  const rows = accountRowsWithPaidSeats<DashboardEnrollment>(
+    ownRows,
+    invites.map((i) => ({
+      id: i.id,
+      cohort_id: i.cohort_id,
+      status: i.status,
+      paid_at: i.paid_at ?? null,
+      // The account's player, else the name kept on the seat. Never the
+      // payment note, which may hold the coach's words (108b).
+      seatName: accountSeatName(i, nameById),
+    })),
+    (seat) => ({
+      id: `seat-${seat.id}`,
+      cohort_id: seat.cohort_id,
+      program: null,
+      participant_name: seat.seatName,
+      status: "paid",
+      created_at: seat.paid_at ?? now,
+    }),
+    // A row in one of the account's own players' names is that player's.
+    players.map((p) => p.full_name)
+  );
 
   // Who trains (audit M26): a holder who only registered a child is the
   // account, not a player — no unranked card, no availability card, no

@@ -324,7 +324,7 @@ sections.push(function point1() {
     const hook = read("src/app/api/webhooks/stripe/route.ts");
     // The settle steps live in src/lib/paymentSettlement.ts since point 3.
     const settle = read("src/lib/paymentSettlement.ts");
-    check("the webhook settles through the guarded flip, with the session's cohort and email", hook.includes("flipSheetRows: flipPaymentRows,") && hook.includes("sheetRows: paidRows,") && /deps\.flipSheetRows\(\{\s*rowNumbers: input\.sheetRows,\s*cohortId,\s*email: input\.contactEmail,\s*from,\s*to,\s*\}\)/.test(settle));
+    check("the webhook settles through the guarded flip, with the session's cohort and email", hook.includes("flipSheetRows: flipPaymentRows,") && hook.includes("sheetRows: paidRows,") && /deps\.flipSheetRows\(\{\s*rowNumbers: input\.sheetRows,\s*cohortId,\s*email: input\.contactEmail,\s*from,\s*to,[\s\S]*?guardReversed: sheetIsClaim,\s*\}\)/.test(settle)); // 108b: plus the reversed guard for a payment with no database rows
     check("…out of the statuses its outcome allows", settle.includes("const from = settleFrom(input.outcome);") && settle.includes("deps.moveEnrollments(input.enrollmentIds, from, to)"));
     check("…and writes the credit only onto a row of its own", settle.includes("sheet.own.includes(target)"));
     check("the webhook tells a reversal whether the event is live", hook.includes("reverseCheckoutSession(session, kind, { livemode: event.livemode === true })"));
@@ -558,7 +558,7 @@ sections.push(function point2() {
     const actions = read("src/lib/cohortActions.ts");
     // Backlog #87: the four ask through one helper, inviteCredit, which puts
     // an account's $20 on one of its open invitations and then asks the rule.
-    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
+    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 5 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
     check("…and mark-paid by the same invite", actions.includes("settleEtransferEnrollment(cohortId, invite)") && actions.includes("const credit = await inviteCredit(invite);"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
@@ -824,7 +824,7 @@ sections.push(async function point3() {
     check("everyone else still confirms where they always did", actions.includes("if (params.confirm !== false) await maybeConfirmCohort(cohortId);"));
     const settle = read("src/lib/paymentSettlement.ts");
     const at = (needle: string) => settle.indexOf(needle);
-    const order = ["await deps.flipSheetRows(", "await deps.applyCredit(", "await deps.settleInvite(", "await deps.moveEnrollments(", "if (speaks) {", "await deps.emailUnmatched(", "await deps.notifyAccount(", "await deps.confirmCohort("].map(at);
+    const order = ["await deps.flipSheetRows(", "await deps.applyCredit(", "await deps.settleInvite(", "await deps.moveEnrollments(", "if (speaks) {", "await deps.emailUnmatched(", "await deps.notifyAccount(", "deps.confirmCohort()"].map(at);
     check("the steps are written in the order the test walked", order.every((n, i) => n !== -1 && (i === 0 || order[i - 1] < n)));
     check("it imports no service: the writes are handed in", /from "@\/lib\/(supabase|email|cohortActions|assessmentCredit|enrollmentSheet)|server-only|stripe"/.test(settle), false);
   }
@@ -1613,9 +1613,12 @@ sections.push(async function round2CreditWrite() {
     const actions = read("src/lib/cohortActions.ts");
     const etransfer = actions.slice(actions.indexOf("async function settleEtransferEnrollment("));
     const etransferBody = etransfer.slice(0, etransfer.indexOf("\n}\n"));
-    const caught = etransferBody.indexOf("await markCreditApplied(credit.bookingId).catch(");
-    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
-    check("the writer has these two callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 1]);
+    // Backlog #108: the failed write is caught, said to the coach (the
+    // receipt line and a line on the group's page) and the rows are still
+    // marked; "Record the $20" is the writer's one other caller there.
+    const caught = etransferBody.indexOf("try {\n      await markCreditApplied(credit.bookingId);\n    } catch (err) {\n      creditNotRecorded = true;");
+    check("the coach's 'mark paid' catches the failed credit, says so and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("return { creditNotRecorded };"));
+    check("the writer has these callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 2]);
   }
 });
 

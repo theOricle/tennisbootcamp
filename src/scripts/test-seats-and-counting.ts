@@ -496,7 +496,8 @@ async function main() {
     const checkout = read("src/app/api/checkout/route.ts");
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
     check("both payment routes hand the claim the invitation whose link the payer holds", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && etransfer.includes("const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;") && etransfer.includes("inviteIds: claimedInviteId ? [claimedInviteId] : [],"));
-    check("a card checkout's hold stands for the invitation while they pay", checkout.includes("if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });"));
+    // Backlog #108: the claim itself ties the hold to the invitation; the route's second write is gone.
+    check("a card checkout's hold stands for the invitation while they pay, tied by the claim itself", rowsOf("seat_holds").some((h) => h.status === "held" && h.invite_id === "i-again") && !checkout.includes("linkSeatHold("));
     // A family paying by card under the invited email: the hold is the spot, counted once.
     setTables({ cohorts: [cohortRow("once", { capacity_max: 2 })], cohort_invites: [invitation("once", "i-once", "parent@example.com", 1)], enrollments: [], seat_holds: [] });
     await holdSeatsForPayment(seatHoldStore, { cohortId: "once", email: "parent@example.com", kind: "card", seatKeys: ["n:kid"], capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });

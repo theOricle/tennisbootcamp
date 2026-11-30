@@ -4,6 +4,11 @@ import type { Recommendation } from "@/lib/recommend";
 import { formatResendError } from "@/lib/emailResult";
 import { CONTACT_EMAIL } from "@/content/business";
 import {
+  buildAssessmentSlotTakenAdminEmail,
+  buildAssessmentSlotTakenEmail,
+  buildDoublePaymentAdminEmail,
+} from "@/lib/paymentNoticeBodies";
+import {
   buildLinkEmail,
   buildRecommendationEmail,
   buildBookingConfirmationEmail,
@@ -282,6 +287,8 @@ export async function sendEtransferInstructionsEmail(params: {
   /** The message for the transfer: the player's name and the block's label, which the coach matches payments by. */
   memo: string;
   cardUrl: string | null; // enroll link (with invite token) for "pay by card instead"; null while card payments are not live
+  /** When the hold ends, in words, once seats are held for a stated time; else null. */
+  heldUntil?: string | null;
 }): Promise<void> {
   const { to, ...rest } = params;
   const email = buildEtransferInstructionsEmail(rest);
@@ -408,5 +415,58 @@ export async function sendPaymentUnmatchedAdminEmail(
     await deliver({ to: INBOX, ...email });
   } catch (err) {
     console.error("Unmatched-payment admin email failed (non-blocking):", err);
+  }
+}
+
+/**
+ * Inbox notification (backlog #108): a card payment landed for a seat that
+ * was already paid. Sent once per payment, by the delivery that recorded it.
+ * Never throws: the payment is already recorded.
+ */
+export async function sendDoublePaymentAdminEmail(
+  params: Parameters<typeof buildDoublePaymentAdminEmail>[0]
+): Promise<void> {
+  try {
+    const { adminUrl, ...email } = buildDoublePaymentAdminEmail(params);
+    if (!process.env.RESEND_API_KEY) {
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      return;
+    }
+    await deliver({ to: INBOX, ...email });
+  } catch (err) {
+    console.error("Second-payment admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * To the family (backlog #108): their assessment was paid for after its hold
+ * had run out and the time was taken. Says our coaches will move the booking
+ * or refund the $20. Throws on a failed send; the caller catches.
+ */
+export async function sendAssessmentSlotTakenEmail(
+  params: { to: string } & Parameters<typeof buildAssessmentSlotTakenEmail>[0]
+): Promise<void> {
+  const { to, ...rest } = params;
+  const email = buildAssessmentSlotTakenEmail(rest);
+  if (!process.env.RESEND_API_KEY) {
+    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    return;
+  }
+  await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
+}
+
+/** To the coach's inbox, for the same booking. Never throws. */
+export async function sendAssessmentSlotTakenAdminEmail(
+  params: Parameters<typeof buildAssessmentSlotTakenAdminEmail>[0]
+): Promise<void> {
+  try {
+    const { adminUrl, ...email } = buildAssessmentSlotTakenAdminEmail(params);
+    if (!process.env.RESEND_API_KEY) {
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      return;
+    }
+    await deliver({ to: INBOX, ...email });
+  } catch (err) {
+    console.error("Slot-taken admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }

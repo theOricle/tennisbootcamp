@@ -266,7 +266,8 @@ export type SeatClaim = {
   /**
    * The invitations this payment claims: the one whose link the payer holds.
    * It is left out of the count whatever email they type, so an invited
-   * player is never refused by their own invitation.
+   * player is never refused by their own invitation, and the first player's
+   * hold is tied to it inside the claim, so the spot is counted once.
    */
   inviteIds?: readonly string[];
 };
@@ -283,9 +284,10 @@ export type SeatClaimPlan =
 /**
  * claim_seat_holds, step for step: free what ran out, count everyone else's
  * seats, and take a hold for each player only when all of them fit. A
- * player's own live hold is renewed. A $20 another open payment has reserved
- * is not given again: the seat is held without it. Answers the rows as they
- * stand after the claim.
+ * player's own live hold is renewed, and keeps the $20 it had reserved when
+ * the renewal names none. A $20 another open payment has reserved is not
+ * given again: the seat is held without it. Answers the rows as they stand
+ * after the claim.
  *
  * `invitations` are the group's invitations: each invited spot holds a seat
  * too (invitedSpots), only as many as there is room for, and never the
@@ -333,13 +335,24 @@ export function planSeatClaim(
 
   const seats: ClaimedSeat[] = [];
   claim.seatKeys.forEach((key, i) => {
+    // The invitation whose link the payer holds is tied to the first
+    // player's hold as it is taken (backlog #108), never in a later write.
+    const invite = i === 0 ? ((claim.inviteIds ?? [])[0] ?? null) : null;
     let credit = credits[i] ?? null;
     if (credit && rows.some((h) => h.status === "held" && h.credit_booking_id === credit && !mine(h, key))) {
       credit = null;
     }
     const at = rows.findIndex((h) => h.status === "held" && mine(h, key));
     if (at !== -1) {
-      rows[at] = { ...rows[at], kind: claim.kind, expires_at: claim.expiresAt.toISOString(), credit_booking_id: credit };
+      // A renewal that names no $20 keeps the one the hold had reserved
+      // (backlog #108): a second "I've sent the e-transfer" frees nothing.
+      rows[at] = {
+        ...rows[at],
+        kind: claim.kind,
+        expires_at: claim.expiresAt.toISOString(),
+        credit_booking_id: credit ?? rows[at].credit_booking_id ?? null,
+        invite_id: invite ?? rows[at].invite_id ?? null,
+      };
       seats.push({ key, id: rows[at].id, creditBookingId: credit });
       return;
     }
@@ -354,7 +367,7 @@ export function planSeatClaim(
       expires_at: claim.expiresAt.toISOString(),
       paid_at: null,
       credit_booking_id: credit,
-      invite_id: null,
+      invite_id: invite,
     });
     seats.push({ key, id, creditBookingId: credit });
   });
@@ -554,4 +567,50 @@ export function seatHoldCookie(
     path: `/enroll/${cohortId}`,
     maxAge: Math.max(0, Math.floor(opts.maxAgeSeconds)),
   };
+}
+
+// ─── The coach releases an e-transfer spot early (backlog #108) ──────────────
+
+/** On the invite's row, beside "Mark paid…": opens the confirm step. */
+export const RELEASE_SPOT_BUTTON = "Release spot…";
+
+/** The confirm step's two buttons. */
+export const RELEASE_SPOT_CONFIRM = "Release spot";
+export const RELEASE_SPOT_KEEP = "Keep held";
+
+/**
+ * What the coach reads before releasing: what changes now, what stays, and
+ * that the family hears nothing from the site. `until` is when the hold
+ * would have run out on its own, already in words, or null.
+ */
+export function releaseSpotLine(player: string, until: string | null): string {
+  const who = player.trim() || "This player";
+  const when = until ? `, instead of on ${until}` : "";
+  return `${who}'s spot opens to other players now${when}. Their sign-up stays, and you can still mark it paid if the transfer arrives while a spot is free. The family is not emailed.`;
+}
+
+/** Refused: only an e-transfer spot that is still held can be released. */
+export const RELEASE_SPOT_REFUSAL = "Only a spot still held for an e-transfer can be released. Refresh the page.";
+
+// ─── What the e-transfer email says about the hold (backlog #108) ────────────
+
+/**
+ * When an e-transfer spot stops being held, as an ISO time, or null while
+ * holds are not set up (the email then reads as it did before them).
+ *
+ * It is the hold's real end: the invitation's own time when that is still
+ * ahead (the hold is set to run out with it, linkSeatHold), else the hold's
+ * own time from the claim.
+ */
+export function etransferHeldUntil(input: {
+  /** The seat hold's own end from the claim; null or left out: no hold was taken. */
+  holdExpiresAt?: string | null;
+  inviteExpiresAt?: string | null;
+  now: Date;
+}): string | null {
+  const hold = input.holdExpiresAt ? new Date(input.holdExpiresAt).getTime() : NaN;
+  if (Number.isNaN(hold)) return null;
+  const invite = input.inviteExpiresAt ? new Date(input.inviteExpiresAt).getTime() : NaN;
+  const until = !Number.isNaN(invite) && invite > input.now.getTime() ? invite : hold;
+  return until > input.now.getTime() ? new Date(until).toISOString() : null;
 }

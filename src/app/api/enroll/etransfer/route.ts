@@ -17,7 +17,11 @@ import {
 import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
 import { seatHeldError, holdSeatsForPayment, seatHoldCookie, seatKeys } from "@/lib/seatHolds";
 import {
+  etransferCreditReserver,
+  giveBackSeatHolds,
   linkSeatHold,
+  readOwnLiveHolds,
+  type PriorHold,
   readReservedCredits,
   releaseSeatHolds,
   seatHoldStore,
@@ -84,6 +88,10 @@ export async function POST(req: NextRequest) {
   // The seats this request holds and has not yet tied to a recorded transfer
   // (backlog #87): given back if the request fails before they are.
   let unrecordedHoldIds: string[] = [];
+  // The family's own holds as they stood before this request renewed them
+  // (108b): a request that fails part-way puts those back, and releases
+  // only the holds it took new.
+  let priorHolds: PriorHold[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -182,8 +190,9 @@ export async function POST(req: NextRequest) {
     // Repeated submissions (backlog #84): counted once the fields, the gate
     // and the contact check pass, before the records are read or any invite
     // row, Sheet write or email. A refusal of the route's own below gives
-    // the try back. It counts once for each player (safety review): each one
-    // is two emails, so a try for a household is weighed as that many.
+    // the try back. Against this form's own limits it is one try, whatever
+    // the household's size (backlog #108); against the day's email budget it
+    // counts once for each player, since each one is two emails.
     const ticket = await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);
     if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
@@ -231,9 +240,15 @@ export async function POST(req: NextRequest) {
     const playerSeatKeys = seatKeys(players);
     const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
+    const holdExpiresAt = new Date(Date.now() + holdSeconds * 1000);
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
     if (cohort) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
+      priorHolds = await readOwnLiveHolds({
+        cohortId: cohort.id,
+        email: String(enrollmentMeta.contactEmail),
+        seatKeys: playerSeatKeys,
+      });
       const hold = await holdSeatsForPayment(seatHoldStore, {
         cohortId: cohort.id,
         email: String(enrollmentMeta.contactEmail),
@@ -241,7 +256,7 @@ export async function POST(req: NextRequest) {
         seatKeys: playerSeatKeys,
         capacityMax: cohort.capacityMax,
         paidSeats,
-        expiresAt: new Date(Date.now() + holdSeconds * 1000),
+        expiresAt: holdExpiresAt,
         // The invitation whose link the family holds is theirs, whatever
         // email they typed: it never counts against them.
         inviteIds: claimedInviteId ? [claimedInviteId] : [],
@@ -298,19 +313,33 @@ export async function POST(req: NextRequest) {
         // The invite's owner, and whose invites the email fallback may land
         // on: the session's, or (signed out) only ones nobody owns (#84).
         accountId: ownerId,
+        // The $20 the amount takes off is reserved by this player's hold
+        // before the amount is told or emailed (backlog #108): a card
+        // checkout opened at the same instant cannot take the same $20 too.
+        ...(holdIdByPlayer[i]
+          ? {
+              reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string),
+              // The hold's own end, so the email names when the spot stops
+              // being held (backlog #108).
+              holdExpiresAt: holdExpiresAt.toISOString(),
+            }
+          : {}),
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the
       // first player's invite and emails already went.
       if (!result.ok) {
         if (i === 0) await ticket.release();
-        // The seats of the players nothing was recorded for go back.
-        await releaseSeatHolds(unrecordedHoldIds);
+        // The seats of the players nothing was recorded for go back: a hold
+        // this request took is released, and one it only renewed (a second
+        // "I've sent it") is left as it stood, with its $20.
+        await giveBackSeatHolds(unrecordedHoldIds, priorHolds);
         return NextResponse.json({ error: result.error }, { status: result.status });
       }
       // This player's hold: given back when their seat is already paid, else
       // tied to the invite their transfer lands on, with that invite's own
-      // hold time and the $20 the amount used.
+      // hold time. The $20 the amount used was reserved above, before it
+      // was quoted; writing it again here changes nothing.
       const holdId = holdIdByPlayer[i];
       if (holdId) {
         unrecordedHoldIds = unrecordedHoldIds.filter((id) => id !== holdId);
@@ -443,7 +472,7 @@ export async function POST(req: NextRequest) {
     }
     return res;
   } catch (err) {
-    await releaseSeatHolds(unrecordedHoldIds);
+    await giveBackSeatHolds(unrecordedHoldIds, priorHolds);
     console.error("E-transfer enroll API error:", err);
     return NextResponse.json({ error: "Couldn't record your e-transfer." }, { status: 500 });
   }

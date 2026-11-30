@@ -27,6 +27,7 @@ import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/asses
 import { invitesAhead } from "@/lib/creditRules";
 import {
   inviteRowPlan,
+  paidInviteOf,
   paidSeatCount,
   paidSeatCounts,
   paidSeatList,
@@ -34,8 +35,18 @@ import {
   type PaidEnrollment,
   type PaidInvite,
 } from "@/lib/paidSeats";
-import { markInviteHoldPaid, readHeldDetail, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
-import { inviteRoomRefusal } from "@/lib/seatHolds";
+import {
+  markInviteHoldPaid,
+  readHeldDetail,
+  readReservedCredits,
+  reholdInvite,
+  releaseInviteHold,
+  releaseUntiedEtransferHolds,
+} from "@/lib/seatHoldsDb";
+import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
+import { fmtHoldDeadline } from "@/lib/dashboardState";
+import { normalizeParticipantName } from "@/lib/participantInput";
+import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailConfigured,
@@ -68,6 +79,7 @@ import {
   duplicatePaymentNote,
   noteNamesDuplicate,
   noteSettledBy,
+  noteWithoutMarks,
   paidInviteHit,
 } from "@/lib/stripeOutcome";
 import { cardPaymentIsLive } from "@/lib/payments";
@@ -561,9 +573,7 @@ async function paidSeatRecords(cohortIds: readonly string[]): Promise<{
   return {
     invites: rows.map((r) => ({
       cohort_id: r.cohort_id,
-      email: r.email,
-      status: r.status,
-      playerName: byId.get(r.participant_id ?? "")?.full_name ?? r.player_name ?? null,
+      ...paidInviteOf(r, byId.get(r.participant_id ?? "")?.full_name ?? r.player_name ?? null),
     })),
     enrollments: (enrollments as (PaidEnrollment & { cohort_id: string | null })[] | null) ?? [],
   };
@@ -1098,7 +1108,7 @@ export async function adminMarkInvitePaid(
   cohortId: string,
   inviteId: string,
   note?: string | null
-): Promise<{ ok: boolean; error?: string; receipt?: ReceiptOutcome }> {
+): Promise<{ ok: boolean; error?: string; receipt?: ReceiptOutcome; creditNotRecorded?: true }> {
   const invite = await findInviteById(cohortId, inviteId);
   if (!invite) return { ok: false, error: "Invite not found." };
 
@@ -1118,9 +1128,14 @@ export async function adminMarkInvitePaid(
     ? await inviteAmountDueCents(invite, cohortBefore).catch(() => null)
     : null;
 
-  await settleEtransferEnrollment(cohortId, invite).catch((err) =>
-    console.error("E-transfer settlement bookkeeping failed (non-blocking):", err)
-  );
+  const settled = await settleEtransferEnrollment(cohortId, invite).catch((err) => {
+    console.error("E-transfer settlement bookkeeping failed (non-blocking):", err);
+    return { creditNotRecorded: false };
+  });
+  // The seat is marked paid either way. A $20 whose "used" write failed is
+  // said on the coach's receipt line, with the step that records it (backlog
+  // #108): logged only, it stayed spendable and nobody saw it.
+  const credit = settled.creditNotRecorded ? { creditNotRecorded: true as const } : {};
 
   const cohortAfter = await getCohortById(cohortId);
   const decision = planPaymentReceipt({
@@ -1132,11 +1147,45 @@ export async function adminMarkInvitePaid(
     cohortStatusAfter: cohortAfter?.dbStatus ?? null,
   });
   if (!decision.send) {
-    return { ok: true, receipt: { status: "skipped", detail: RECEIPT_SKIP[decision.reason] } };
+    return { ok: true, receipt: { status: "skipped", detail: RECEIPT_SKIP[decision.reason] }, ...credit };
   }
 
   const receipt = await sendMarkPaidReceipt(invite, cohortAfter ?? cohortBefore ?? null, amountCents);
-  return { ok: true, receipt };
+  return { ok: true, receipt, ...credit };
+}
+
+/**
+ * Record the $20 of a paid invite as used, again (backlog #108): the step
+ * behind "Record the $20", for a mark-paid whose credit write failed. It is
+ * the same credit the mark-paid reached (inviteCredit) and the same guarded
+ * write, so a credit already recorded changes nothing. On success the
+ * group's flag for it is closed.
+ */
+export async function adminRecordInviteCredit(
+  cohortId: string,
+  inviteId: string
+): Promise<{ ok: boolean; error?: string; recorded?: boolean; nothingLeft?: true }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
+  const credit = await inviteCredit(invite).catch(() => null);
+  // No unused $20 is left for this seat: it was recorded in the meantime,
+  // or used on another price. There is nothing to write, so the coach is
+  // told that, and the seat's line leaves the page (108b: it answered
+  // "recorded" and the line stayed for good).
+  if (!credit) {
+    await resolvePaymentFlags({ kind: "credit_not_recorded", detail: `invite:${invite.id}` });
+    return { ok: true, recorded: true, nothingLeft: true };
+  }
+  try {
+    await markCreditApplied(credit.bookingId);
+  } catch (err) {
+    console.error(`Assessment booking ${credit.bookingId} still not marked used:`, err instanceof Error ? err.message : "unknown");
+    return { ok: true, recorded: false };
+  }
+  await resolvePaymentFlags({ kind: "credit_not_recorded", ref: credit.bookingId });
+  await resolvePaymentFlags({ kind: "credit_not_recorded", detail: `invite:${invite.id}` });
+  return { ok: true, recorded: true };
 }
 
 const RECEIPT_SKIP: Record<"no-transition" | "confirmed-instead", string> = {
@@ -1183,14 +1232,65 @@ async function sendMarkPaidReceipt(
 }
 
 /**
- * The player a seat is for: the name kept on it (migration 0014), else, on a
- * row from before 0014, its note, which held the name until the coach wrote
- * one. The same reading as pickEtransferSeat (src/lib/enrollGate.ts).
+ * The player a seat is for: the name kept on it (migration 0014), and
+ * nothing else (108b). The payment note is never read as a name here: the
+ * coach's "Mark paid" note replaces it, so a note such as "e-transfer
+ * received 2026-09-30, ref C1A2B3" was taken for a player once the mark
+ * was undone, matched by hand or shown on a dashboard.
  */
-function seatNameOf(invite: Pick<InviteRef, "player_name" | "payment_note">): string | null {
-  const name = (invite.player_name ?? "").trim();
-  if (name) return name;
-  return invite.player_name == null ? (invite.payment_note ?? "").trim() || null : null;
+function seatNameOf(invite: Pick<InviteRef, "player_name">): string | null {
+  return (invite.player_name ?? "").trim() || null;
+}
+
+/**
+ * The name a seat takes the first time it is marked paid, when it has none
+ * stored: an invite recorded before migration 0014 kept its player's name
+ * in the note, and until a first mark nothing but the family's typed name
+ * and this module's own payment lines is ever written there. So this reads
+ * the note with those lines taken out, from the invite as it was before the
+ * mark. It applies once: the mark then settles `player_name` (to the name,
+ * or to "" for a seat that names nobody), and from then on the note is
+ * never read again, whatever the coach writes in it.
+ */
+function firstMarkSeatName(invite: Pick<InviteRef, "player_name" | "payment_note" | "participant_id">): string | null {
+  const stored = seatNameOf(invite);
+  if (stored) return stored;
+  if (invite.player_name != null || invite.participant_id || !seatNamesStored([invite])) return null;
+  return noteWithoutMarks(invite.payment_note);
+}
+
+/**
+ * How many other invites in this cohort, for the same address, name the same
+ * player and are in one of `statuses` (backlog #108): two children with one
+ * name. A read that fails counts none, which is the rule as it was.
+ */
+async function sameNameInvites(
+  cohortId: string,
+  invite: InviteRef,
+  seatName: string | null,
+  statuses: readonly string[]
+): Promise<number> {
+  const wanted = normalizeParticipantName(seatName);
+  const email = normalizeEmail(invite.email);
+  if (!wanted || !email) return 0;
+  try {
+    const { data } = await createServiceClient()
+      .from("cohort_invites")
+      .select("*")
+      .eq("cohort_id", cohortId)
+      .eq("email", email)
+      .in("status", [...statuses]);
+    const others = ((data as InviteRef[] | null) ?? []).filter((row) => row.id !== invite.id);
+    let count = 0;
+    for (const row of others) {
+      const player = row.participant_id ? await getParticipant(row.participant_id).catch(() => null) : null;
+      if (normalizeParticipantName(player?.full_name ?? seatNameOf(row)) === wanted) count += 1;
+    }
+    return count;
+  } catch (err) {
+    console.error("Same-name invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return 0;
+  }
 }
 
 /**
@@ -1211,7 +1311,7 @@ async function setEnrollmentRowsStatus(
   const supabase = createServiceClient();
   const { data, error } = await supabase
     .from("enrollments")
-    .select("id, contact_email, participant_name")
+    .select("id, contact_email, participant_name, created_at")
     .eq("cohort_id", cohortId)
     .eq("status", from)
     .ilike("contact_email", ilikePattern(target));
@@ -1220,7 +1320,7 @@ async function setEnrollmentRowsStatus(
     return nothing;
   }
   const rows = rowsWithEmail(
-    (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null }[],
+    (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null; created_at?: string | null }[],
     target,
     (r) => r.contact_email
   );
@@ -1228,12 +1328,18 @@ async function setEnrollmentRowsStatus(
   const namesStored = seatNamesStored([invite]);
   const participant =
     namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+  const seatName =
+    participant?.full_name ?? (from === "pending" ? firstMarkSeatName(invite) : seatNameOf(invite));
   const plan = inviteRowPlan({
     namesStored,
     // An invite recorded before 0014 has the player's name only in its
-    // note: that note finds the child's row, as the e-transfer match does.
-    seatName: participant?.full_name ?? seatNameOf(invite),
+    // note: on its first mark that note finds the child's row
+    // (firstMarkSeatName). Never afterwards, and never on an undo.
+    seatName,
     rows,
+    // Two children with one name under one email (backlog #108): this mark
+    // moves one child's rows and leaves the other's.
+    sameNameOthers: namesStored ? await sameNameInvites(cohortId, invite, seatName, from === "paid" ? ["paid"] : PAYABLE_STATUSES) : 0,
   });
   const ids = plan.ids;
   if (ids.length === 0) return plan;
@@ -1248,23 +1354,199 @@ async function setEnrollmentRowsStatus(
   return plan;
 }
 
-async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): Promise<void> {
+/**
+ * How the Sheet row of a paid seat may be found when no sign-up row in the
+ * database is in its player's name (backlog #108): by the player's own id
+ * when the invite names an account's player; or, for an invite that names
+ * nobody, as the email's one waiting row, and only when that email has no
+ * other invite in the group (so no sibling's row is in play). Null: it
+ * cannot be told apart, and the coach matches the row by hand.
+ */
+export async function sheetScopeWithoutRow(
+  cohortId: string,
+  invite: Pick<InviteRef, "id" | "email" | "participant_id" | "player_name">
+): Promise<"participant" | "single" | null> {
+  if (!seatNamesStored([invite])) return null;
+  if (invite.participant_id) return "participant";
+  if (seatNameOf(invite)) return null;
+  const email = normalizeEmail(invite.email);
+  if (!email) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("cohort_invites")
+      .select("id")
+      .eq("cohort_id", cohortId)
+      .eq("email", email);
+    if (error) return null;
+    return ((data as { id: string }[] | null) ?? []).every((row) => row.id === invite.id) ? "single" : null;
+  } catch {
+    return null;
+  }
+}
+
+// ─── Matching a sign-up row to a paid seat by hand (backlog #108) ────────────
+
+/** A waiting sign-up row the coach may match to a paid seat. */
+export type UnmatchedSignup = { id: string; participantName: string | null };
+
+/**
+ * For each paid invite that has no paid sign-up row in its player's name:
+ * the waiting rows under the same email that the coach may match to it. A
+ * row in another invite's player's name is that player's own and is never
+ * offered. Empty for every invite whose seat already has its row. A read
+ * that fails offers nothing.
+ */
+export async function unmatchedSignups(
+  cohortId: string,
+  invites: readonly (InviteRow & { participant_name?: string })[]
+): Promise<Map<string, UnmatchedSignup[]>> {
+  const out = new Map<string, UnmatchedSignup[]>();
+  const paid = invites.filter((i) => i.status === "paid");
+  if (paid.length === 0) return out;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("enrollments")
+      .select("id, contact_email, participant_name, status")
+      .eq("cohort_id", cohortId)
+      .in("status", ["pending", "paid"]);
+    if (error) return out;
+    const rows = (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null; status: string }[];
+    const nameOf = (i: InviteRow & { participant_name?: string }) =>
+      normalizeParticipantName(i.participant_id ? i.participant_name ?? null : seatNameOf(i));
+    for (const invite of paid) {
+      const email = normalizeEmail(invite.email);
+      const mine = rows.filter((r) => normalizeEmail(r.contact_email ?? "") === email);
+      const seat = nameOf(invite);
+      if (seat && mine.some((r) => r.status === "paid" && normalizeParticipantName(r.participant_name) === seat)) continue;
+      // A nameless invite paid by card has its own paid row already.
+      if (!seat && mine.some((r) => r.status === "paid")) continue;
+      const others = new Set(
+        invites.filter((i) => i.id !== invite.id && normalizeEmail(i.email) === email).map(nameOf).filter(Boolean)
+      );
+      const waiting = mine
+        .filter((r) => r.status === "pending" && !others.has(normalizeParticipantName(r.participant_name)))
+        .map((r) => ({ id: r.id, participantName: r.participant_name }));
+      if (waiting.length > 0) out.set(invite.id, waiting);
+    }
+  } catch (err) {
+    console.error("Unmatched sign-ups read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return out;
+}
+
+/**
+ * The coach says a waiting sign-up row is a paid seat's own. The row reads
+ * paid, and the two records end up under one name, so they are one seat and
+ * are counted once: the row takes the seat's player's name when the invite
+ * names one, and a seat that names nobody takes the row's. The Sheet's row in the name
+ * the family typed reads paid too. Guarded: the invite is paid, the row is
+ * in the same group under the same email and still waiting, and the seat
+ * has no paid row yet. Nothing else moves.
+ */
+export async function adminMatchSignup(
+  cohortId: string,
+  inviteId: string,
+  enrollmentId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
+  const supabase = createServiceClient();
+  const { data } = await supabase
+    .from("enrollments")
+    .select("id, cohort_id, contact_email, participant_name, status")
+    .eq("id", enrollmentId)
+    .maybeSingle();
+  const row = data as { id: string; cohort_id: string; contact_email: string | null; participant_name: string | null; status: string } | null;
+  const refusal = "That sign-up can't be matched to this spot. Refresh the page.";
+  if (!row || row.cohort_id !== cohortId || row.status !== "pending") return { ok: false, error: refusal };
+  if (normalizeEmail(row.contact_email ?? "") !== normalizeEmail(invite.email)) return { ok: false, error: refusal };
+  const player = invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+  const seatName = (player?.full_name ?? seatNameOf(invite) ?? "").trim();
+  // Only a row the page would offer: never one in another invite's player's name.
+  const offered = (await unmatchedSignups(cohortId, await listInvites(cohortId))).get(invite.id) ?? [];
+  if (!offered.some((r) => r.id === row.id)) return { ok: false, error: refusal };
+  const typed = (row.participant_name ?? "").trim();
+  const { data: moved, error } = await supabase
+    .from("enrollments")
+    .update({ status: "paid", ...(seatName ? { participant_name: seatName } : {}) })
+    .eq("id", row.id)
+    .eq("status", "pending")
+    .select("id");
+  if (error || ((moved as { id: string }[] | null) ?? []).length === 0) return { ok: false, error: refusal };
+  // A seat that names nobody takes the sign-up's name (108b), so the invite
+  // and the row are one seat. Left nameless, the invite counted as a seat of
+  // its own beside the row it had just been matched to: one real seat read
+  // as two, and the next payer could be refused.
+  if (!seatName && typed && !invite.participant_id && seatNamesStored([invite])) {
+    const { error: nameError } = await supabase
+      .from("cohort_invites")
+      .update({ player_name: typed.slice(0, 500) })
+      .eq("id", invite.id);
+    if (nameError) console.error("Seat name not written on a hand match:", nameError.code ?? "unknown");
+  }
+  if (typed) {
+    await setEnrollmentStatusByEmail({
+      cohortId,
+      email: invite.email,
+      from: ["pending", "pending_etransfer"],
+      to: "paid",
+      playerName: typed,
+      limit: 1,
+    });
+  }
+  revalidateCohortPages();
+  return { ok: true };
+}
+
+async function settleEtransferEnrollment(
+  cohortId: string,
+  invite: InviteRef
+): Promise<{ creditNotRecorded: boolean }> {
   const { email, participant_id: participantId } = invite;
   // The credit the invite row reaches — the one the amount due was worked
   // out from (inviteAmountDue) — never one found by email (backlog #84).
   const credit = await inviteCredit(invite);
   // A failed credit write throws (fix round 2). Nothing delivers the coach's
-  // click again, so here it is logged plainly and the rows below are still
-  // marked paid: the family paid the amount with the $20 off. The booking
-  // still reads unused until it is marked applied by hand.
+  // click again, so the rows below are still marked paid: the family paid
+  // the amount with the $20 off. The booking still reads unused, so the
+  // coach is told on the receipt line and, once migration 0015 has run, by a
+  // line that stays on the group's page until the $20 is recorded (backlog
+  // #108). Before, it was logged and nothing else.
+  let creditNotRecorded = false;
   if (credit) {
-    await markCreditApplied(credit.bookingId).catch((err) =>
+    try {
+      await markCreditApplied(credit.bookingId);
+    } catch (err) {
+      creditNotRecorded = true;
       console.error(
         `E-transfer marked paid, but assessment booking ${credit.bookingId} was not marked used (${
           err instanceof Error ? err.message : "unknown"
-        }): its $20 still reads unused. Mark it applied by hand.`
-      )
-    );
+        }): its $20 still reads unused.`
+      );
+      await recordPaymentFlag({
+        kind: "credit_not_recorded",
+        ref: credit.bookingId,
+        cohortId,
+        email,
+        playerName: seatNameOf(invite),
+        detail: `invite:${invite.id}`,
+      });
+    }
+  }
+
+  // A first mark settles who the seat names (108b), on a database that
+  // keeps names apart: the name an invite from before 0014 held in the note
+  // this mark has just replaced, or "" for a seat that names nobody. Either
+  // way `player_name` is no longer null, so no later mark, undo or match
+  // ever reads the note for a name: by then it may hold the coach's words.
+  if (seatNamesStored([invite]) && !invite.participant_id && invite.player_name == null) {
+    const { error } = await createServiceClient()
+      .from("cohort_invites")
+      .update({ player_name: (firstMarkSeatName(invite) ?? "").slice(0, 500) })
+      .eq("id", invite.id)
+      .is("player_name", null);
+    if (error) console.error("Seat name not kept (non-blocking):", error.code ?? "unknown");
   }
 
   const plan = await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");
@@ -1272,22 +1554,40 @@ async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): P
   // The Sheet flip is this player's rows too: by the participant id when a
   // row carries it, else by the player's name; a sibling's row stays as it
   // is (backlog #87). `all` is the database before migration 0014.
+  // No sign-up row was found in the player's name (backlog #108): it was
+  // typed another way, or the family never chose "I've sent the e-transfer"
+  // and so has no database row. The seat counts through the paid invite,
+  // and the Sheet must say paid too. It is flipped only where the row is
+  // certain to be this seat's: by the player's own id, or the email's one
+  // waiting row when the email has no other invite in the group. Never a
+  // row found by guessing among a household's.
+  const only = plan.sheet === "none" ? await sheetScopeWithoutRow(cohortId, invite) : null;
   const rows =
     plan.sheet === "none"
-      ? []
+      ? only
+        ? await setEnrollmentStatusByEmail({
+            cohortId,
+            email,
+            from: ["pending", "pending_etransfer"],
+            to: "paid",
+            participantId,
+            only,
+          })
+        : []
       : await setEnrollmentStatusByEmail({
           cohortId,
           email,
           from: ["pending", "pending_etransfer"],
           to: "paid",
           participantId,
-          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name }),
+          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name, limit: plan.sheet.limit }),
         });
   if (credit) {
     for (const rowNumber of rows) {
       await setEnrollmentCredit(rowNumber, (credit.creditCents / 100).toFixed(2));
     }
   }
+  return { creditNotRecorded };
 }
 
 /**
@@ -1322,6 +1622,21 @@ export async function adminMarkInviteUnpaid(
   if (invite.payment_method === "etransfer") {
     // Only this invite's player's rows go back, never a paid sibling's.
     const plan = await setEnrollmentRowsStatus(cohortId, invite, "paid", "pending");
+    if (plan.sheet === "none") {
+      // The Sheet row a mark flipped without a database row goes back the
+      // same way it was found (backlog #108).
+      const only = await sheetScopeWithoutRow(cohortId, invite);
+      if (only) {
+        await setEnrollmentStatusByEmail({
+          cohortId,
+          email: invite.email,
+          from: ["paid"],
+          to: "pending_etransfer",
+          participantId: invite.participant_id,
+          only,
+        });
+      }
+    }
     if (plan.sheet !== "none") {
       await setEnrollmentStatusByEmail({
         cohortId,
@@ -1330,13 +1645,75 @@ export async function adminMarkInviteUnpaid(
         to: "pending_etransfer",
         ...(plan.sheet === "all"
           ? {}
-          : { participantId: invite.participant_id, playerName: plan.sheet.name }),
+          : { participantId: invite.participant_id, playerName: plan.sheet.name, limit: plan.sheet.limit }),
       });
     }
   }
   // The seat is no longer paid: its hold stands again until its own time
   // runs out, and the cohort pages show the count as it is now (backlog #87).
   await reholdInvite(inviteId);
+  revalidateCohortPages();
+  return { ok: true };
+}
+
+/**
+ * The coach releases an e-transfer spot before its hold runs out (backlog
+ * #108): a family chose "I've sent the e-transfer" and the transfer is not
+ * coming, or the coach wants the spot for the next player now. The
+ * invitation reads expired from this moment and its seat hold is released,
+ * so the cards, the sign-up page and the next payment all see the spot as
+ * open. Guarded on the invitation still being held for an e-transfer.
+ *
+ * Nothing else moves: the family's sign-up rows stay, nobody is emailed, and
+ * an expired invitation can still be marked paid if the transfer arrives
+ * (the same rule as a hold that lapsed on its own). Works before migration
+ * 0014 too: there is no hold to release then, and the invitation expires.
+ */
+export async function adminReleaseHold(
+  cohortId: string,
+  inviteId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "invited" || invite.payment_method !== "etransfer") {
+    return { ok: false, error: RELEASE_SPOT_REFUSAL };
+  }
+  const supabase = createServiceClient();
+  const { data: released, error } = await supabase
+    .from("cohort_invites")
+    .update({ status: "expired", expires_at: new Date().toISOString() })
+    .eq("id", inviteId)
+    .eq("cohort_id", cohortId)
+    .eq("status", "invited")
+    .eq("payment_method", "etransfer")
+    .select("id")
+    .maybeSingle();
+  if (error) return { ok: false, error: "Couldn't release that spot. Try again, or email info@tennisbootcamp.ca." };
+  if (!released) return { ok: false, error: RELEASE_SPOT_REFUSAL };
+  await releaseInviteHold(inviteId);
+  // And the hold that was never tied to this invite, should the write that
+  // ties them have failed (108b): found by the player's own seat. For a
+  // seat that names nobody, only when no other e-transfer is on its way
+  // under this email here, so nobody else's hold is released.
+  const seatKeysOf = invite.participant_id
+    ? [seatKey({ participantId: invite.participant_id })]
+    : seatNameOf(invite)
+      ? [seatKey({ name: seatNameOf(invite) })]
+      : null;
+  let alone = true;
+  if (!seatKeysOf) {
+    const { data: others } = await supabase
+      .from("cohort_invites")
+      .select("id")
+      .eq("cohort_id", cohortId)
+      .eq("email", normalizeEmail(invite.email))
+      .eq("status", "invited")
+      .eq("payment_method", "etransfer");
+    alone = ((others as { id: string }[] | null) ?? []).length === 0;
+  }
+  if (seatKeysOf || alone) {
+    await releaseUntiedEtransferHolds({ cohortId, email: invite.email, seatKeys: seatKeysOf });
+  }
   revalidateCohortPages();
   return { ok: true };
 }
@@ -1394,6 +1771,21 @@ export async function recordEtransferIntent(params: {
    * that exists for the typed email.
    */
   accountId?: string | null;
+  /**
+   * Reserve the $20 this player's amount takes off, before the amount is
+   * told or emailed (backlog #108): the e-transfer step ties the player's
+   * seat hold to the invite and to the booking, in one guarded write. False:
+   * another open payment reserved that $20 at the same moment, so the
+   * amount is told without it. Left out (no holds yet), nothing is reserved,
+   * as before.
+   */
+  reserveCredit?: (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean>;
+  /**
+   * When this player's seat hold runs out by its own claim (backlog #108),
+   * as the e-transfer step took it. With it, the instructions email names
+   * the hold's real end. Left out (no holds yet), the email reads as before.
+   */
+  holdExpiresAt?: string | null;
 }): Promise<EtransferIntentResult> {
   const { cohortId, inviteToken } = params;
   const claimedInvites = params.claimedInviteIds ?? [];
@@ -1575,10 +1967,18 @@ export async function recordEtransferIntent(params: {
   // An account's $20 that names no player is quoted to one invitation, the
   // account's earliest open one, and a $20 an open payment has reserved is
   // not given again (backlog #87, inviteCredit).
-  const credit = await inviteCredit(invite, {
+  let credit = await inviteCredit(invite, {
     participantId: params.participantId ?? null,
     claimed: params.claimedCreditBookingIds ?? [],
   });
+  // The $20 is reserved before it is quoted (backlog #108). A seat already
+  // paid is quoted nothing new, so it reserves nothing.
+  if (credit && params.reserveCredit && invite.status !== "paid") {
+    const reserved = await params
+      .reserveCredit(credit.bookingId, { id: invite.id, expiresAt: invite.expires_at ?? null })
+      .catch(() => false);
+    if (!reserved) credit = null;
+  }
   const creditCents = Math.min(credit?.creditCents ?? 0, cohort.priceCents);
   const amountCents = amountDueCents(cohort.priceCents, creditCents);
   const recipientEmail = etransferRecipient();
@@ -1621,6 +2021,11 @@ export async function recordEtransferIntent(params: {
   }
 
   const firstName = params.participantName.trim().split(/\s+/)[0] || "";
+  const heldUntilIso = etransferHeldUntil({
+    holdExpiresAt: params.holdExpiresAt ?? null,
+    inviteExpiresAt: invite.expires_at ?? null,
+    now: new Date(),
+  });
   // "Pay by card instead" is offered only while card payments are live
   // (backlog #101), decided here on the server from the payment settings: in
   // test mode the email carries no card line.
@@ -1639,6 +2044,9 @@ export async function recordEtransferIntent(params: {
     recipientEmail,
     memo,
     cardUrl,
+    // The email says what the code does: the hold's own end once seats are
+    // held for a stated time, and today's words until then.
+    heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,
   }).catch((err) =>
     console.error(`E-transfer instructions email to ${email} failed (non-blocking):`, err)
   );

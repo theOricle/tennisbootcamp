@@ -8,7 +8,8 @@
 // memory, the query steps those modules use (select, insert, update, upsert,
 // the filters, order, limit, single, a count), and the one database function,
 // claim_seat_holds, answered by its TypeScript twin (planSeatClaim,
-// src/lib/seatHolds.ts). `setMigrated(false)` is the database before
+// src/lib/seatHolds.ts; test-seat-holds-sql.ts runs the function itself on
+// a real Postgres and holds the two to the same answers). `setMigrated(false)` is the database before
 // migration 0014: no seat_holds table, no claim function, no player_name
 // column. Nothing here leaves this process, and it sets stand-in settings
 // only (never a real key). Test-only: nothing under src/app or
@@ -16,7 +17,7 @@
 
 import Module from "node:module";
 import { planSeatClaim, type OpenInvitation, type SeatHold } from "../lib/seatHolds";
-import { paidSeatCount } from "../lib/paidSeats";
+import { paidInviteOf, paidSeatCount } from "../lib/paidSeats";
 
 type Resolve = (this: unknown, request: string, ...rest: unknown[]) => string;
 type Row = Record<string, unknown>;
@@ -45,6 +46,43 @@ export function setMigrated(on: boolean): void {
   migrated = on;
 }
 
+// Migration 0015 (backlog #108): the payment_flags table. Off, it is missing.
+let flagsMigrated = true;
+export function setFlagsMigrated(on: boolean): void {
+  flagsMigrated = on;
+}
+
+/**
+ * Make chosen writes fail, as a database in trouble would: the test hands
+ * back an error for the write it wants refused, or null to let it through.
+ * `setWriteFailure(null)` clears it.
+ */
+type WriteFailure = (table: string, op: "insert" | "update" | "upsert", payload: Row | Row[] | null) => DbError | null;
+let writeFailure: WriteFailure | null = null;
+export function setWriteFailure(next: WriteFailure | null): void {
+  writeFailure = next;
+}
+
+const UNIQUE = (name: string): DbError => ({
+  code: "23505",
+  message: `duplicate key value violates unique constraint "${name}"`,
+});
+
+/** The unique indexes the code under test relies on, checked as the database would. */
+function uniqueRefusal(table: string, incoming: Row, self?: Row): DbError | null {
+  const rows = (tables[table] ?? []).filter((r) => r !== self);
+  if (table === "payment_flags") {
+    return rows.some((r) => r.kind === incoming.kind && r.ref === incoming.ref) ? UNIQUE("payment_flags_once") : null;
+  }
+  if (table === "seat_holds" && incoming.status === "held" && incoming.credit_booking_id) {
+    // One live hold per $20 (seat_holds_live_credit).
+    return rows.some((r) => r.status === "held" && r.credit_booking_id === incoming.credit_booking_id)
+      ? UNIQUE("seat_holds_live_credit")
+      : null;
+  }
+  return null;
+}
+
 export function newId(): string {
   serial += 1;
   return `00000000-0000-4000-8000-${String(serial).padStart(12, "0")}`;
@@ -61,6 +99,7 @@ const MISSING_COLUMN = (table: string, column: string): DbError => ({
 
 /** What 0014 adds: absent while `migrated` is false. */
 function refusal(table: string, payload?: Row | Row[]): DbError | null {
+  if (table === "payment_flags" && !flagsMigrated) return MISSING_TABLE(table);
   if (migrated) return null;
   if (table === "seat_holds") return MISSING_TABLE(table);
   const rows = payload ? (Array.isArray(payload) ? payload : [payload]) : [];
@@ -99,10 +138,16 @@ function query(table: string) {
     const refused = refusal(table, payload ?? undefined);
     if (refused) return { data: null, error: refused, count: null };
     tables[table] ??= [];
+    if (op !== "select" && writeFailure) {
+      const failed = writeFailure(table, op, payload);
+      if (failed) return { data: null, error: failed, count: null };
+    }
     if (op === "insert" || op === "upsert") {
       const incoming = (Array.isArray(payload) ? payload : [payload as Row]).map((r) => ({ ...r }));
       const written: Row[] = [];
       for (const row of incoming) {
+        const clash = op === "insert" ? uniqueRefusal(table, row) : null;
+        if (clash) return { data: null, error: clash, count: null };
         const twin =
           op === "upsert" && conflict.length > 0
             ? tables[table].find((r) => conflict.every((c) => r[c] === row[c]))
@@ -116,6 +161,10 @@ function query(table: string) {
     }
     if (op === "update") {
       const hit = matching();
+      for (const row of hit) {
+        const clash = uniqueRefusal(table, { ...row, ...(payload as Row) }, row);
+        if (clash) return { data: null, error: clash, count: null };
+      }
       for (const row of hit) Object.assign(row, payload as Row);
       return { data: hit, error: null };
     }
@@ -183,6 +232,10 @@ function query(table: string) {
       filters.push((r) => (r[column] ?? null) !== value);
       return q;
     },
+    gt: (column: string, value: string) => {
+      filters.push((r) => String(r[column] ?? "") > value);
+      return q;
+    },
     lt: (column: string, value: string) => {
       filters.push((r) => String(r[column] ?? "") < value);
       return q;
@@ -222,14 +275,14 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
   const cohortId = String(args.p_cohort_id);
   const invites = (tables.cohort_invites ?? []).filter((r) => r.cohort_id === cohortId);
   const dbPaid = paidSeatCount(
-    invites.map((r) => ({
-      email: String(r.email ?? ""),
-      status: String(r.status ?? ""),
-      playerName:
+    invites.map((r) =>
+      paidInviteOf(
+        r as { email: string | null; status: string; payment_method?: string | null },
         ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ??
-        (r.player_name as string | null | undefined) ??
-        null,
-    })),
+          (r.player_name as string | null | undefined) ??
+          null
+      )
+    ),
     (tables.enrollments ?? [])
       .filter((r) => r.cohort_id === cohortId)
       .map((r) => ({

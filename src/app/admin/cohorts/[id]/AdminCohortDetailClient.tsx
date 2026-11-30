@@ -11,6 +11,13 @@ import type { MatrixPlayer } from "@/lib/availabilityMatrix";
 import { dayNameForDate } from "@/lib/makeup";
 import { perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { accountEmailOffered } from "@/lib/enrollPlayers";
+import { fmtHoldDeadline } from "@/lib/dashboardState";
+import {
+  RELEASE_SPOT_BUTTON,
+  RELEASE_SPOT_CONFIRM,
+  RELEASE_SPOT_KEEP,
+  releaseSpotLine,
+} from "@/lib/seatHolds";
 import {
   COHORT_STATUS_LABELS,
   INVITE_STATUS_LABELS,
@@ -28,7 +35,22 @@ import {
   type OpeningControl,
   type OpeningMove,
 } from "@/lib/cohortOpening";
+import {
+  MATCH_SIGNUP_CONFIRM,
+  MATCH_SIGNUP_LEAD,
+  matchSignupButton,
+  matchSignupLine,
+} from "@/lib/paidSeats";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { PaymentFlags } from "@/components/admin/PaymentFlags";
+import {
+  CREDIT_NOTHING_LEFT_LINE,
+  CREDIT_NOT_RECORDED_LINE,
+  CREDIT_RECORDED_LINE,
+  CREDIT_STILL_NOT_RECORDED_LINE,
+  RECORD_CREDIT_BUTTON,
+  type PaymentFlag,
+} from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
 
 type PaymentMode = "card" | "etransfer";
@@ -49,6 +71,10 @@ export type InviteRow = {
   payment_note: string | null;
   paid_at: string | null;
   amountDueCents: number | null; // price − assessment credit; null once paid
+  /** Waiting sign-up rows the coach may match to this paid seat (backlog #108). */
+  unmatchedRows?: { id: string; participantName: string | null }[];
+  /** The seat's player as the server names it, or null when it names nobody (108b). */
+  seat_name?: string | null;
 };
 
 type SessionRow = {
@@ -80,6 +106,8 @@ type Detail = {
   paidCount: number;
   /** Card payments by state; absent from an older API response. */
   payments?: PaymentRow[];
+  /** Payments that need a look (backlog #108); empty until migration 0015 runs. */
+  flags?: PaymentFlag[];
 };
 
 const inputClass =
@@ -203,12 +231,23 @@ export function InviteItem({
   cohortId,
   invite,
   onChanged,
+  initialCredit = null,
+  initialMode = "idle",
 }: {
   cohortId: string;
   invite: InviteRow;
   onChanged: () => void;
+  /** The step open under the row as first drawn; the page leaves it out. */
+  initialMode?: "idle" | "paying" | "undoing" | "releasing" | "matching";
+  /** The row's $20 line as first drawn; the page leaves it out. */
+  initialCredit?: "missing" | "recorded" | "nothing-left" | "failed" | null;
 }) {
-  const [mode, setMode] = useState<"idle" | "paying" | "undoing">("idle");
+  const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing" | "matching">(initialMode);
+  // The waiting sign-up the coach is about to match to this paid seat.
+  const unmatchedRows = invite.status === "paid" ? invite.unmatchedRows ?? [] : [];
+  const [matching, setMatching] = useState<{ id: string; participantName: string | null } | null>(
+    initialMode === "matching" ? unmatchedRows[0] ?? null : null
+  );
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -218,6 +257,9 @@ export function InviteItem({
   // What "Send account email" did (owner, 2026-10-12): the guest's set-up
   // email, or the enrolled note, sent again by hand.
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  // The $20 of a seat just marked paid (backlog #108): "missing" when its
+  // write failed, so the row says so and offers the step that records it.
+  const [credit, setCredit] = useState<"missing" | "recorded" | "nothing-left" | "failed" | null>(initialCredit);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -235,6 +277,11 @@ export function InviteItem({
         return;
       }
       setReceipt(body.action === "mark_paid" ? (data.receipt ?? null) : null);
+      if (body.action === "mark_paid") setCredit(data.creditNotRecorded === true ? "missing" : null);
+      else if (body.action === "record_credit") {
+        setCredit(data.recorded !== true ? "failed" : data.nothingLeft === true ? "nothing-left" : "recorded");
+      }
+      else setCredit(null);
       if (body.action === "account_link") {
         const outcome = data.accountEmail as { status: "sent" } | { status: "failed"; detail: string } | undefined;
         setAccountEmail(
@@ -256,6 +303,8 @@ export function InviteItem({
   }
 
   const payable = invite.status === "invited" || invite.status === "expired";
+  // A spot held for an e-transfer on its way can be released early (#108).
+  const releasable = invite.status === "invited" && invite.payment_method === "etransfer";
   const method = invite.payment_method ? METHOD_LABEL[invite.payment_method] : null;
 
   let meta: string;
@@ -318,6 +367,45 @@ export function InviteItem({
               {receiptLine(receipt)}
             </p>
           )}
+          {unmatchedRows.length > 0 && mode === "idle" && (
+            <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" data-unmatched-signups="">
+              <p className="text-sm text-yellow-200">{MATCH_SIGNUP_LEAD}</p>
+              <ul className="mt-1 space-y-1">
+                {unmatchedRows.map((row) => (
+                  <li key={row.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMatching(row);
+                        setMode("matching");
+                      }}
+                      className="min-h-[44px] rounded-full border border-white/35 px-4 text-sm font-semibold text-white transition hover:border-white/60"
+                    >
+                      {matchSignupButton(row.participantName)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
+          {credit === "nothing-left" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_NOTHING_LEFT_LINE}</p>}
+          {/* The same yellow as its line under "Needs a look": one problem, one colour. */}
+          {(credit === "missing" || credit === "failed") && (
+            <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" role="alert">
+              <p className="text-sm text-yellow-200">
+                {credit === "failed" ? CREDIT_STILL_NOT_RECORDED_LINE : CREDIT_NOT_RECORDED_LINE}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void post({ action: "record_credit", inviteId: invite.id })}
+                className="mt-2 min-h-[44px] rounded-full border border-white/35 px-4 text-sm font-semibold text-white transition hover:border-white/60 disabled:opacity-40"
+              >
+                {busy ? "Saving…" : RECORD_CREDIT_BUTTON}
+              </button>
+            </div>
+          )}
           {accountEmail && (
             <p
               className={`mt-0.5 text-xs ${
@@ -365,6 +453,16 @@ export function InviteItem({
               Send account email
             </button>
           )}
+          {/* Last, and quiet: it gives a held spot away (backlog #108). */}
+          {releasable && mode === "idle" && (
+            <button
+              type="button"
+              onClick={() => setMode("releasing")}
+              className="min-h-[44px] rounded-full border border-white/20 px-3 text-xs font-semibold text-white/60 transition hover:border-red-400/50 hover:text-red-200 max-sm:px-4 max-sm:text-sm"
+            >
+              {RELEASE_SPOT_BUTTON}
+            </button>
+          )}
         </div>
       </div>
 
@@ -402,6 +500,67 @@ export function InviteItem({
               className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
             >
               Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "matching" && matching && (
+        <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+          <p className="text-sm leading-relaxed text-white/80">
+            {matchSignupLine(matching.participantName, invite.seat_name ?? null)}
+          </p>
+          {error && <p className="text-sm text-red-300">{error}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void post({ action: "match_signup", inviteId: invite.id, enrollmentId: matching.id })}
+              className="min-h-[44px] flex-1 rounded-full bg-[#B4E655] px-4 py-2 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40"
+            >
+              {busy ? "Saving…" : MATCH_SIGNUP_CONFIRM}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode("idle");
+                setMatching(null);
+                setError(null);
+              }}
+              className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "releasing" && (
+        <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+          <p className="text-sm leading-relaxed text-white/80">
+            {releaseSpotLine(invite.participant_name || invite.email, invite.expires_at ? fmtHoldDeadline(invite.expires_at) || null : null)}
+          </p>
+          {error && <p className="text-sm text-red-300">{error}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void post({ action: "release_hold", inviteId: invite.id })}
+              className="min-h-[44px] flex-1 rounded-full bg-red-400/80 px-4 py-2 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40"
+            >
+              {busy ? "Saving…" : RELEASE_SPOT_CONFIRM}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode("idle");
+                setError(null);
+              }}
+              className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
+            >
+              {RELEASE_SPOT_KEEP}
             </button>
           </div>
         </div>
@@ -1054,6 +1213,9 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
           credit. Follow up with the group about amounts.
         </p>
       )}
+
+      {/* A seat paid twice, or a $20 that was not recorded (backlog #108). */}
+      <PaymentFlags cohortId={cohortId} flags={detail.flags ?? []} onChanged={refresh} />
 
       {/* What players will see: the dashboard art for this cohort. */}
       <PlayerPreview

@@ -16,16 +16,57 @@
 //   - a paid invite that names a player with no paid row is a seat of its
 //     own (the coach marked it paid and no sign-up row was saved), also when
 //     a sibling has a paid row;
+//   - two paid invites that name the same player are two seats (backlog
+//     #108): two children with one name under one email each have a seat of
+//     their own, and each invite is one payment. Before, the second was
+//     taken for the first and a group could miss its minimum by one;
 //   - a paid invite that names nobody is taken to be one of the paid rows
 //     that no named invite accounts for, and a seat of its own only when
-//     there are not enough of those.
+//     there are not enough of those;
+//   - except one the coach marked paid by e-transfer once names are kept
+//     apart (`ownSeat`; backlog #108): its mark moved no row, so it is a
+//     seat of its own. Before, an invitation sent to an email alone and
+//     marked paid with no sign-up, beside a sibling's card-paid row, counted
+//     1 where 2 seats were paid.
 // A test payment (test_paid) is never a seat.
 //
 // Pure: no Supabase import. src/scripts/test-seats-and-counting.ts drives it.
 
 import { normalizeParticipantName } from "@/lib/participantInput";
 
-export type PaidInvite = { email: string | null; status: string; playerName?: string | null };
+export type PaidInvite = {
+  email: string | null;
+  status: string;
+  playerName?: string | null;
+  /**
+   * A seat of its own although it names nobody (backlog #108): the coach
+   * marked it paid by e-transfer on a database that keeps the player's name
+   * apart from the note (migration 0014). There, a mark on an invite that
+   * names nobody moves no sign-up row, so no paid row can be this seat's,
+   * and a sibling's paid row beside it is another seat. Set by paidInviteOf.
+   */
+  ownSeat?: boolean;
+};
+
+/**
+ * One invite as the seat count reads it. `row` is the invite as stored;
+ * `playerName` its player (the account's player, else the name on the seat).
+ */
+export function paidInviteOf(
+  row: { email: string | null; status: string; payment_method?: string | null },
+  playerName: string | null | undefined
+): PaidInvite {
+  const named = Boolean((playerName ?? "").trim());
+  // The name column is there once 0014 has run: only then does a mark on a
+  // nameless invite move no row.
+  const namesStored = Object.prototype.hasOwnProperty.call(row, "player_name");
+  return {
+    email: row.email,
+    status: row.status,
+    playerName: playerName ?? null,
+    ownSeat: namesStored && !named && row.payment_method === "etransfer",
+  };
+}
 export type PaidEnrollment = { contact_email: string | null; participant_name: string | null; status: string };
 
 /** One paid seat: whose inbox, and the player's name when a record gives one. */
@@ -35,14 +76,15 @@ const PAID = "paid";
 
 /** Every paid seat in one group, one entry per seat. */
 export function paidSeatList(invites: readonly PaidInvite[], enrollments: readonly PaidEnrollment[]): PaidSeat[] {
-  type Bucket = { invites: (string | null)[]; rows: Map<string, string | null> };
+  type Bucket = { invites: (string | null)[]; own: number; rows: Map<string, string | null> };
+  const keyOf = (name: string | null | undefined) => normalizeParticipantName(name);
   const byEmail = new Map<string, Bucket>();
   const bucket = (raw: string | null | undefined): Bucket | null => {
     const email = (raw ?? "").trim().toLowerCase();
     if (!email) return null;
     let b = byEmail.get(email);
     if (!b) {
-      b = { invites: [], rows: new Map() };
+      b = { invites: [], own: 0, rows: new Map() };
       byEmail.set(email, b);
     }
     return b;
@@ -50,7 +92,11 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
 
   for (const invite of invites) {
     if (invite.status !== PAID) continue;
-    bucket(invite.email)?.invites.push(invite.playerName?.trim() || null);
+    const b = bucket(invite.email);
+    if (!b) continue;
+    const name = invite.playerName?.trim() || null;
+    if (!name && invite.ownSeat) b.own += 1;
+    else b.invites.push(name);
   }
   for (const row of enrollments) {
     if (row.status !== PAID) continue;
@@ -63,26 +109,38 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
 
   const seats: PaidSeat[] = [];
   for (const [email, b] of byEmail) {
-    // The paid rows first, in the names the family typed.
-    const names: (string | null)[] = [...b.rows.values()];
-    const have = new Set(b.rows.keys());
-    // Then each invited player no paid row names, once.
+    // How many paid invites name each player: each is a payment, so two
+    // that name one player are two seats (two children with one name).
+    const invited = new Map<string, { name: string | null; count: number }>();
     let nameless = 0;
     for (const name of b.invites) {
-      const key = normalizeParticipantName(name);
+      const key = keyOf(name);
       if (!key) {
         nameless += 1;
         continue;
       }
-      if (have.has(key)) continue;
-      have.add(key);
-      names.push(name);
+      const seen = invited.get(key);
+      if (seen) seen.count += 1;
+      else invited.set(key, { name, count: 1 });
+    }
+    // The paid rows first, in the names the family typed: one seat each, or
+    // as many as the paid invites that name that player.
+    const names: (string | null)[] = [];
+    for (const [key, name] of b.rows) {
+      const seats = Math.max(1, invited.get(key)?.count ?? 0);
+      for (let i = 0; i < seats; i++) names.push(name);
+    }
+    // Then each invited player no paid row names.
+    for (const [key, seen] of invited) {
+      if (b.rows.has(key)) continue;
+      for (let i = 0; i < seen.count; i++) names.push(seen.name);
     }
     // Then the invites that name nobody, beyond the rows no named invite
     // accounts for.
-    const named = new Set(b.invites.map((n) => normalizeParticipantName(n)).filter(Boolean));
-    const unclaimedRows = [...b.rows.keys()].filter((key) => !named.has(key)).length;
+    const unclaimedRows = [...b.rows.keys()].filter((key) => !invited.has(key)).length;
     for (let i = unclaimedRows; i < nameless; i++) names.push(null);
+    // And each nameless invite whose mark moved no row: a seat of its own.
+    for (let i = 0; i < b.own; i++) names.push(null);
     for (const name of names) seats.push({ email, participantName: name });
   }
   return seats;
@@ -96,9 +154,11 @@ export type InviteRowPlan = {
   ids: string[];
   /**
    * The same on the Sheet: every row for the email (`all`, as before the
-   * player's name was kept), the rows in one player's name, or none.
+   * player's name was kept), the rows in one player's name (at most `limit`
+   * of them, oldest first, when another invite names the same player), or
+   * none.
    */
-  sheet: "all" | "none" | { name: string };
+  sheet: "all" | "none" | { name: string; limit?: number };
 };
 
 /**
@@ -115,6 +175,14 @@ export type InviteRowPlan = {
  *     still counts, once, through the paid invite.
  *   - The Sheet is told the name as the row has it, so the database and the
  *     Sheet move the same rows.
+ *   - Another invite for the same email names the same player and is still
+ *     to be settled the same way (`sameNameOthers`; backlog #108): two
+ *     children with one name. Each mark then moves one child's rows and
+ *     leaves a row for each of the others, oldest first. Before, the first
+ *     mark moved both children's rows, so the second child read paid before
+ *     their transfer arrived. With no such invite every row in the name
+ *     moves, so a sign-up saved twice for one child never leaves a row
+ *     behind.
  *   - `namesStored` false is the database before migration 0014, with no
  *     name on the invite to go by: every row for the email, as before.
  */
@@ -123,13 +191,27 @@ export function inviteRowPlan(input: {
   /** The invite's player: the account's player, else the name kept on the seat. */
   seatName: string | null | undefined;
   /** The email's rows in the status being moved. */
-  rows: readonly { id: string; participant_name: string | null }[];
+  rows: readonly { id: string; participant_name: string | null; created_at?: string | null }[];
+  /**
+   * How many other invites for the same email name the same player and are
+   * still in the status this mark moves out of. Left out, none.
+   */
+  sameNameOthers?: number;
 }): InviteRowPlan {
   if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
   const wanted = normalizeParticipantName(input.seatName);
   if (wanted) {
-    const own = input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted);
-    if (own.length > 0) return { ids: own.map((r) => r.id), sheet: { name: (own[0].participant_name ?? "").trim() } };
+    const own = input.rows
+      .filter((r) => normalizeParticipantName(r.participant_name) === wanted)
+      .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
+    if (own.length > 0) {
+      const name = (own[0].participant_name ?? "").trim();
+      const others = Math.max(0, Math.floor(input.sameNameOthers ?? 0));
+      if (others === 0) return { ids: own.map((r) => r.id), sheet: { name } };
+      // One row at least, and one left for each other child of that name.
+      const take = Math.max(1, own.length - others);
+      return { ids: own.slice(0, take).map((r) => r.id), sheet: { name, limit: take } };
+    }
   }
   return { ids: [], sheet: "none" };
 }
@@ -159,3 +241,142 @@ export function paidSeatCounts(
   }
   return out;
 }
+
+// ─── What a family sees when the seat is paid and the sign-up row is not ─────
+
+/** The slice of a sign-up row the dashboard reads. */
+export type AccountRow = { id: string; cohort_id: string; participant_name: string | null; status: string };
+/** One of the account's invites: its group, its status, and its player's name when it has one. */
+export type AccountSeat = { id: string; cohort_id: string; status: string; seatName: string | null; paid_at?: string | null };
+
+const WAITING = ["pending", "pending_etransfer"];
+
+/**
+ * Who one of the account's invites is for, as its dashboard reads it: the
+ * account's own player, else the name kept on the seat (migration 0014),
+ * else nobody. Never the payment note (108b): the coach's "Mark paid" note
+ * replaces it, and it was shown to the family as a player.
+ */
+export function accountSeatName(
+  invite: { participant_id?: string | null; player_name?: string | null },
+  playerNames: ReadonlyMap<string, string | null>
+): string | null {
+  const player = (playerNames.get(invite.participant_id ?? "") ?? "").trim();
+  return player || (invite.player_name ?? "").trim() || null;
+}
+
+/**
+ * The account's sign-up rows as its dashboard shows them (backlog #108).
+ *
+ * The coach marks a seat paid on its invite. The sign-up row moves with it
+ * only when it is in the invite's player's name, so a row typed another way
+ * (or no row at all, when the family never chose "I've sent the e-transfer")
+ * left the family reading "Payment pending", or nothing, for a seat that is
+ * paid and counted. Here, for each group:
+ *
+ *   - a paid invite no paid row answers to is an unmatched paid seat;
+ *   - a waiting row that names no invite of the account's in that group,
+ *     and none of the account's own players, is an unmatched row (a row in
+ *     a sibling's name is that sibling's, and is never one);
+ *   - when every unmatched row can be covered by an unmatched paid seat,
+ *     those rows read paid; and a paid seat still left with no row at all is
+ *     shown as a paid row of its own, in the invite's player's name, when it
+ *     names one (a seat that names nobody adds no row).
+ *   - with more unmatched rows than paid seats there is no telling whose is
+ *     whose, so nothing changes: the coach matches the row by hand.
+ *
+ * Display only. Nothing is written, no row is moved, and the seat count
+ * (paidSeatList) never reads this.
+ */
+export function accountRowsWithPaidSeats<T extends AccountRow>(
+  rows: readonly T[],
+  seats: readonly AccountSeat[],
+  makeRow: (seat: AccountSeat) => T,
+  /** The names of the account's own players. A waiting row in one of them is that player's. */
+  householdNames: readonly (string | null | undefined)[] = []
+): T[] {
+  const key = (name: string | null | undefined) => normalizeParticipantName(name);
+  const household = new Set(householdNames.map((n) => key(n)).filter(Boolean));
+  const out = rows.map((row) => ({ ...row }));
+  const extra: T[] = [];
+  for (const cohortId of new Set(seats.filter((s) => s.status === PAID).map((s) => s.cohort_id))) {
+    const mine = seats.filter((s) => s.cohort_id === cohortId);
+    const here = out.filter((r) => r.cohort_id === cohortId);
+    const paidRows = new Set(here.filter((r) => r.status === PAID).map((r) => key(r.participant_name)));
+    const paidSeats = mine.filter((s) => s.status === PAID);
+    const named = paidSeats.filter((s) => key(s.seatName));
+    const withoutRow = named.filter((s) => !paidRows.has(key(s.seatName)));
+    const namedKeys = new Set(named.map((s) => key(s.seatName)));
+    const freeRows = [...paidRows].filter((k) => !namedKeys.has(k)).length;
+    const nameless = paidSeats.filter((s) => !key(s.seatName));
+    const unmatched = [...withoutRow, ...nameless.slice(Math.min(freeRows, nameless.length))];
+    if (unmatched.length === 0) continue;
+    const seatKeys = new Set(mine.map((s) => key(s.seatName)).filter(Boolean));
+    // A row in another household player's name is that player's own sign-up
+    // (108b): a sibling's abandoned card checkout beside a paid invite with
+    // no row read "Paid", and the child who had paid was not shown at all.
+    const waiting = here.filter(
+      (r) => WAITING.includes(r.status) && !seatKeys.has(key(r.participant_name)) && !household.has(key(r.participant_name))
+    );
+    if (waiting.length > unmatched.length) continue;
+    for (const row of waiting) row.status = PAID;
+    // Any other waiting or paid row in the group is someone's sign-up
+    // already on show; a paid seat is added only when the group shows the
+    // account no row for it at all.
+    for (const seat of unmatched.slice(waiting.length)) {
+      // A seat that names nobody has nobody to show (108b): no row is made.
+      if (!key(seat.seatName)) continue;
+      if (here.some((r) => key(r.participant_name) === key(seat.seatName))) continue;
+      extra.push(makeRow(seat));
+    }
+  }
+  return [...out, ...extra];
+}
+
+// ─── The coach matches a sign-up to a paid seat by hand (backlog #108) ───────
+
+/** Over the waiting rows offered under a paid invite. */
+export const MATCH_SIGNUP_LEAD = "No sign-up is marked paid for this spot. Still waiting under this email:";
+
+/** The button beside one waiting row: opens the confirm step. */
+export function matchSignupButton(rowName: string | null): string {
+  return `Mark ${(rowName ?? "").trim() || "this sign-up"} paid…`;
+}
+
+/**
+ * The confirm step: what the server will write, and the one condition.
+ * `seatName` is the seat's player as the server names it (the account's
+ * player, or the name stored on the seat), or null for a seat that names
+ * nobody. Never the invite's email (108b: the line read "…and take the
+ * name p@example.com").
+ *
+ *   - the seat names a player: the sign-up takes that name;
+ *   - the seat names nobody: the spot takes the sign-up's name.
+ */
+export function matchSignupLine(rowName: string | null, seatName: string | null): string {
+  const typed = (rowName ?? "").trim();
+  const seat = (seatName ?? "").trim();
+  const lead = typed ? `${typed}'s sign-up will read paid for this spot` : "This sign-up will read paid for this spot";
+  const names = seat
+    ? seat.toLowerCase() === typed.toLowerCase()
+      ? ""
+      : ` and take the name ${seat}`
+    : typed
+      ? `, and the spot will take the name ${typed}`
+      : "";
+  return `${lead}${names}. Do this only if it is the same player. No other sign-up changes.`;
+}
+
+/** The seat's player as the server names it, for the admin page: never the email. */
+export function inviteSeatName(invite: {
+  participant_id?: string | null;
+  participant_name?: string | null;
+  player_name?: string | null;
+  email?: string | null;
+}): string | null {
+  const player = invite.participant_id ? (invite.participant_name ?? "").trim() : "";
+  const name = player || (invite.player_name ?? "").trim();
+  return name && name.toLowerCase() !== (invite.email ?? "").trim().toLowerCase() ? name : null;
+}
+
+export const MATCH_SIGNUP_CONFIRM = "Mark sign-up paid";
