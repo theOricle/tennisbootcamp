@@ -167,7 +167,7 @@ export function paymentFlagLine(flag: Pick<PaymentFlag, "kind" | "player_name" |
         : "Two card payments came in for the same spot.";
     return {
       title: `${who} may be paid twice`,
-      body: `${how} Check both, and refund one in Stripe if it was a mistake. Nothing was refunded for you.`,
+      body: `${how} Check both, and refund one in Stripe if it was a mistake. Nothing has been refunded.`,
     };
   }
   if (flag.kind === "credit_not_recorded") {

@@ -32,14 +32,14 @@ export function buildDoublePaymentAdminEmail(params: {
   const { sessionId, cohortLabel, cohortId, payerEmail, players } = params;
   const names = players.map((p) => (p.playerName ?? "").trim()).filter(Boolean);
   const who = names.length > 0 ? names.join(" and ") : payerEmail || "A player";
-  const subject = oneLine(`Possible second payment: ${who} — ${cohortLabel}`);
+  const subject = oneLine(`Possible second payment: ${who}, ${cohortLabel}`);
   const adminUrl = `${BASE_URL}/admin/cohorts/${cohortId}`;
   const how = players.some((p) => p.first === "etransfer")
     ? "The e-transfer was already marked paid, and then a card payment came in for the same spot."
     : "A card payment had already paid for the same spot.";
   const lead = `${who} may be paid twice for ${cohortLabel}.`;
   const next =
-    "Both payments are recorded and nothing was refunded. Check them, and refund one in Stripe if it was a mistake. The group's page shows this until then.";
+    "Both payments are recorded and nothing has been refunded. Check them, and refund one in Stripe if it was a mistake. The group's admin page shows this line until you clear it or the refund arrives.";
   const payer = payerEmail || "not given";
 
   const bodyHtml = `

@@ -247,7 +247,7 @@ async function main() {
     const open = await listOpenPaymentFlags("c1");
     const line = paymentFlagLine(open[0]);
     check("the group's admin page reads who was paid twice and how", open.length === 1 && line.title === "leo  reyes may be paid twice" && line.body.includes("The e-transfer was marked paid, and then a card payment came in for the same spot."), line);
-    check("…and says the step is the coach's, with no refund made", line.body.includes("refund one in Stripe if it was a mistake") && line.body.includes("Nothing was refunded"));
+    check("…and says the step is the coach's, with no refund made", line.body.includes("refund one in Stripe if it was a mistake") && line.body.includes("Nothing has been refunded."));
     const page = renderToStaticMarkup(createElement(PaymentFlags, { cohortId: "c1", flags: open, onChanged: () => {} }));
     check("the page draws the line under its heading, with the Stripe session", page.includes(PAYMENT_FLAGS_HEADING) && page.includes("may be paid twice") && page.includes("Stripe cs_live_second") && page.includes("Mark checked"));
     check("with nothing flagged the page draws nothing", renderToStaticMarkup(createElement(PaymentFlags, { cohortId: "c1", flags: [], onChanged: () => {} })) === "");
@@ -332,7 +332,7 @@ async function main() {
       payerEmail: EMAIL,
       players: [{ playerName: "Leo <b>Reyes</b>", first: "etransfer" }],
     });
-    check("the coach's email says who, how, and that nothing was refunded", email.subject.startsWith("Possible second payment: Leo") && email.text.includes("may be paid twice for Winter A") && email.text.includes("nothing was refunded") && email.text.includes("cs_live_second"));
+    check("the coach's email says who, how, and that nothing was refunded", email.subject.startsWith("Possible second payment: Leo") && email.text.includes("may be paid twice for Winter A") && email.text.includes("nothing has been refunded") && email.text.includes("cs_live_second"));
     check("…with a typed name escaped in the HTML", !email.html.includes("<b>Reyes</b>") && email.html.includes("&lt;b&gt;Reyes"));
 
     const migration = read("supabase/migrations/0015_payment_flags.sql");
