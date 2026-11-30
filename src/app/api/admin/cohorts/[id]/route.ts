@@ -246,7 +246,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
-      return NextResponse.json({ ok: true, recorded: result.recorded === true });
+      return NextResponse.json({
+        ok: true,
+        recorded: result.recorded === true,
+        // No unused $20 was left: nothing was written, and the page says so.
+        nothingLeft: result.nothingLeft === true,
+      });
     }
 
     // The coach matches a waiting sign-up row to a paid seat by hand

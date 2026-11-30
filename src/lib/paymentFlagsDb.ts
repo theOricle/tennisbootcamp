@@ -87,7 +87,9 @@ export async function listOpenPaymentFlags(cohortId: string): Promise<PaymentFla
 }
 
 /** Close flags: a payment's own (its refund or dispute arrived), or one by its kind and ref. Never throws. */
-export async function resolvePaymentFlags(match: { stripeSessionId: string } | { kind: PaymentFlagKind; ref: string }): Promise<void> {
+export async function resolvePaymentFlags(
+  match: { stripeSessionId: string } | { kind: PaymentFlagKind; ref: string } | { kind: PaymentFlagKind; detail: string }
+): Promise<void> {
   if (!configured()) return;
   try {
     let q = createServiceClient()
@@ -97,8 +99,11 @@ export async function resolvePaymentFlags(match: { stripeSessionId: string } | {
     if ("stripeSessionId" in match) {
       if (!match.stripeSessionId) return;
       q = q.eq("stripe_session_id", match.stripeSessionId).eq("kind", "double_payment");
-    } else {
+    } else if ("ref" in match) {
       q = q.eq("kind", match.kind).eq("ref", match.ref);
+    } else {
+      if (!match.detail) return;
+      q = q.eq("kind", match.kind).eq("detail", match.detail);
     }
     const { error } = await q;
     if (error && !tableMissing(error)) console.error("Payment flag not closed (non-blocking):", error.code ?? "unknown");

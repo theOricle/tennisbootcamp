@@ -1163,13 +1163,19 @@ export async function adminMarkInvitePaid(
 export async function adminRecordInviteCredit(
   cohortId: string,
   inviteId: string
-): Promise<{ ok: boolean; error?: string; recorded?: boolean }> {
+): Promise<{ ok: boolean; error?: string; recorded?: boolean; nothingLeft?: true }> {
   const invite = await findInviteById(cohortId, inviteId);
   if (!invite) return { ok: false, error: "Invite not found." };
   if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
   const credit = await inviteCredit(invite).catch(() => null);
-  // Nothing unused is left for this seat: it was recorded in the meantime.
-  if (!credit) return { ok: true, recorded: true };
+  // No unused $20 is left for this seat: it was recorded in the meantime,
+  // or used on another price. There is nothing to write, so the coach is
+  // told that, and the seat's line leaves the page (108b: it answered
+  // "recorded" and the line stayed for good).
+  if (!credit) {
+    await resolvePaymentFlags({ kind: "credit_not_recorded", detail: `invite:${invite.id}` });
+    return { ok: true, recorded: true, nothingLeft: true };
+  }
   try {
     await markCreditApplied(credit.bookingId);
   } catch (err) {
@@ -1177,6 +1183,7 @@ export async function adminRecordInviteCredit(
     return { ok: true, recorded: false };
   }
   await resolvePaymentFlags({ kind: "credit_not_recorded", ref: credit.bookingId });
+  await resolvePaymentFlags({ kind: "credit_not_recorded", detail: `invite:${invite.id}` });
   return { ok: true, recorded: true };
 }
 

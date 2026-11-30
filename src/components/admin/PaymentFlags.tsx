@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import {
+  CREDIT_NOTHING_LEFT_LINE,
+  CREDIT_STILL_NOT_RECORDED_LINE,
   PAYMENT_FLAGS_HEADING,
   RECORD_CREDIT_BUTTON,
   flagInviteId,
@@ -32,13 +34,16 @@ export function PaymentFlags({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (flags.length === 0) return null;
+  // What the last "Record the $20" found, when its line has left the list.
+  const [note, setNote] = useState<string | null>(null);
+  if (flags.length === 0 && !note) return null;
 
   // "Mark checked" clears a line; "Record the $20" writes the credit as used
   // again, and its line clears itself once that lands.
   async function act(flagId: string, body: Record<string, unknown>) {
     setBusy(flagId);
     setError(null);
+    setNote(null);
     try {
       const res = await fetch(`/api/admin/cohorts/${cohortId}`, {
         method: "POST",
@@ -48,7 +53,9 @@ export function PaymentFlags({
       const data = await res.json().catch(() => null);
       if (!res.ok) setError(data?.error ?? "Couldn't clear that line.");
       else if (body.action === "record_credit" && data?.recorded !== true) {
-        setError("Still not recorded. Try again in a minute, or email info@tennisbootcamp.ca.");
+        setError(CREDIT_STILL_NOT_RECORDED_LINE);
+      } else if (body.action === "record_credit" && data?.nothingLeft === true) {
+        setNote(CREDIT_NOTHING_LEFT_LINE);
       }
       onChanged();
     } catch {
@@ -99,6 +106,7 @@ export function PaymentFlags({
           );
         })}
       </ul>
+      {note && <p className="text-sm text-white/70">{note}</p>}
       {error && <p className="text-sm text-red-300">{error}</p>}
     </section>
   );

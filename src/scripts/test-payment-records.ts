@@ -130,6 +130,7 @@ import { sheetScopeWithoutRow } from "../lib/cohortActions";
 import { accountSeatName } from "../lib/paidSeats";
 import { inviteSeatName, matchSignupLine } from "../lib/paidSeats";
 import { giveBackSeatHolds, readOwnLiveHolds } from "../lib/seatHoldsDb";
+import { CREDIT_NOTHING_LEFT_LINE } from "../lib/paymentFlags";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1625,6 +1626,48 @@ async function main() {
 
     const route = read("src/app/api/enroll/etransfer/route.ts");
     check("the route reads the family's holds before the claim and gives back through the rule, in both failure paths", route.indexOf("readOwnLiveHolds(") < route.indexOf("holdSeatsForPayment(seatHoldStore") && route.split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3 && !route.includes("releaseSeatHolds(unrecordedHoldIds)"));
+  }
+
+  console.log("\n108b-7. \"Record the $20\" with nothing left to record says so and clears its line; one colour for the one problem");
+  {
+    const BOOKING = "88888888-8888-4888-8888-888888888888";
+    const fixture = () => ({
+      cohorts: [cohortRow("et", { payment_mode: "etransfer" })],
+      cohort_invites: [{ id: "i-ana", cohort_id: "et", email: "parent@example.com", status: "invited", token: "t-ana", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: null, participant_id: "pA", user_id: "u1", player_name: null }],
+      participants: [{ id: "pA", account_id: "u1", full_name: "Ana Reyes", relationship: "child" }],
+      enrollments: [{ id: "e-ana", cohort_id: "et", contact_email: "parent@example.com", participant_name: "Ana Reyes", status: "pending" }],
+      assessment_bookings: [{ id: BOOKING, user_id: "u1", participant_id: "pA", email: "parent@example.com", name: "Parent", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" }],
+      cohort_sessions: [], seat_holds: [], payment_flags: [],
+    });
+    setMigrated(true);
+    setFlagsMigrated(true);
+    setTables(fixture());
+    setWriteFailure((table, op) => (table === "assessment_bookings" && op === "update" ? { code: "57014", message: "timeout" } : null));
+    await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    setWriteFailure(null);
+    check("the unrecorded $20 has its line on the page", (await listOpenPaymentFlags("et")).length === 1);
+    // The $20 is then used on another price before the coach presses the button.
+    rowsOf("assessment_bookings")[0].credit_status = "applied";
+    const answer = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    check("the button finds no unused $20 and says exactly that", answer.ok && answer.recorded === true && answer.nothingLeft === true, answer);
+    check("…and its line leaves the page (it answered \"recorded\" and the line stayed)", (await listOpenPaymentFlags("et")).length === 0, rowsOf("payment_flags"));
+    check("the line is true: nothing was written, the $20 was already used", CREDIT_NOTHING_LEFT_LINE === "No unused $20 is left for this spot, so there was nothing to record. It was already used." && rowsOf("assessment_bookings")[0].credit_status === "applied");
+
+    // The ordinary path still says "recorded" and clears the line.
+    setTables(fixture());
+    setWriteFailure((table, op) => (table === "assessment_bookings" && op === "update" ? { code: "57014", message: "timeout" } : null));
+    await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    setWriteFailure(null);
+    const landed = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    check("when the write lands it still says recorded, with no \"nothing left\"", landed.recorded === true && landed.nothingLeft === undefined && (await listOpenPaymentFlags("et")).length === 0);
+
+    const row = { ...(rowsOf("cohort_invites")[0] as unknown as AdminInviteRow), amountDueCents: null };
+    const drawn = (credit: "missing" | "nothing-left" | "failed") => renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: credit }));
+    check("the row says so in plain words, with no button left to press", words(drawn("nothing-left")).includes(CREDIT_NOTHING_LEFT_LINE) && !drawn("nothing-left").includes(`>${RECORD_CREDIT_BUTTON}<`));
+    const flagHtml = renderToStaticMarkup(createElement(PaymentFlags, { cohortId: "et", flags: [{ id: "f", kind: "credit_not_recorded", ref: BOOKING, cohort_id: "et", email: "parent@example.com", player_name: "Ana Reyes", detail: "invite:i-ana", stripe_session_id: null, created_at: "2026-12-01T21:40:00.000Z" }], onChanged: () => {} }));
+    const yellow = "border-yellow-400/30 bg-yellow-400/10";
+    check("the unrecorded $20 is one colour in its row and under \"Needs a look\" (it was red in one, yellow in the other)", drawn("missing").includes(yellow) && drawn("failed").includes(yellow) && flagHtml.includes(yellow) && !/border-red-400\/40 bg-red-400\/10/.test(drawn("missing")));
+    check("the API hands the page the answer", read("src/app/api/admin/cohorts/[id]/route.ts").includes("nothingLeft: result.nothingLeft === true"));
   }
 
   console.log("\nWiring");

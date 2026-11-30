@@ -137,6 +137,10 @@ export const CREDIT_NOT_RECORDED_LINE = `The spot is marked paid, but the $20 as
 /** Once the button's write landed. */
 export const CREDIT_RECORDED_LINE = "The $20 assessment credit is recorded as used.";
 
+/** When no unused $20 is left for the seat: nothing was written, and that is the truth. */
+export const CREDIT_NOTHING_LEFT_LINE =
+  "No unused $20 is left for this spot, so there was nothing to record. It was already used.";
+
 /** When the button's write failed too. */
 export const CREDIT_STILL_NOT_RECORDED_LINE =
   "Still not recorded. Try again in a minute, or email info@tennisbootcamp.ca.";
