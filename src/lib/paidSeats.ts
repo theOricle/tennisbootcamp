@@ -275,9 +275,9 @@ export function accountSeatName(
  * paid and counted. Here, for each group:
  *
  *   - a paid invite no paid row answers to is an unmatched paid seat;
- *   - a waiting row that names no invite of the account's in that group is
- *     an unmatched row (a row in a sibling's invite's name is that
- *     sibling's, and is never one);
+ *   - a waiting row that names no invite of the account's in that group,
+ *     and none of the account's own players, is an unmatched row (a row in
+ *     a sibling's name is that sibling's, and is never one);
  *   - when every unmatched row can be covered by an unmatched paid seat,
  *     those rows read paid; and a paid seat still left with no row at all is
  *     shown as a paid row of its own, in the invite's player's name, when it
@@ -291,9 +291,12 @@ export function accountSeatName(
 export function accountRowsWithPaidSeats<T extends AccountRow>(
   rows: readonly T[],
   seats: readonly AccountSeat[],
-  makeRow: (seat: AccountSeat) => T
+  makeRow: (seat: AccountSeat) => T,
+  /** The names of the account's own players. A waiting row in one of them is that player's. */
+  householdNames: readonly (string | null | undefined)[] = []
 ): T[] {
   const key = (name: string | null | undefined) => normalizeParticipantName(name);
+  const household = new Set(householdNames.map((n) => key(n)).filter(Boolean));
   const out = rows.map((row) => ({ ...row }));
   const extra: T[] = [];
   for (const cohortId of new Set(seats.filter((s) => s.status === PAID).map((s) => s.cohort_id))) {
@@ -309,7 +312,12 @@ export function accountRowsWithPaidSeats<T extends AccountRow>(
     const unmatched = [...withoutRow, ...nameless.slice(Math.min(freeRows, nameless.length))];
     if (unmatched.length === 0) continue;
     const seatKeys = new Set(mine.map((s) => key(s.seatName)).filter(Boolean));
-    const waiting = here.filter((r) => WAITING.includes(r.status) && !seatKeys.has(key(r.participant_name)));
+    // A row in another household player's name is that player's own sign-up
+    // (108b): a sibling's abandoned card checkout beside a paid invite with
+    // no row read "Paid", and the child who had paid was not shown at all.
+    const waiting = here.filter(
+      (r) => WAITING.includes(r.status) && !seatKeys.has(key(r.participant_name)) && !household.has(key(r.participant_name))
+    );
     if (waiting.length > unmatched.length) continue;
     for (const row of waiting) row.status = PAID;
     // Any other waiting or paid row in the group is someone's sign-up

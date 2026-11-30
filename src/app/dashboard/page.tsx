@@ -131,7 +131,9 @@ async function DashboardContent({
       participant_name: seat.seatName,
       status: "paid",
       created_at: seat.paid_at ?? now,
-    })
+    }),
+    // A row in one of the account's own players' names is that player's.
+    players.map((p) => p.full_name)
   );
 
   // Who trains (audit M26): a holder who only registered a child is the

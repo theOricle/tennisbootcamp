@@ -1539,6 +1539,23 @@ async function main() {
     check("the API hands the page that name", read("src/app/api/admin/cohorts/[id]/route.ts").includes("seat_name: inviteSeatName(i),") && read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx").includes("matchSignupLine(matching.participantName, invite.seat_name ?? null)"));
   }
 
+  console.log("\n108b-5. A sibling's abandoned row never reads paid for another child's seat");
+  {
+    const make = (s: { id: string; cohort_id: string; seatName: string | null }) => ({ id: `seat-${s.id}`, cohort_id: s.cohort_id, participant_name: s.seatName, status: "paid" });
+    const household = ["Dana Reyes", "Leo Reyes", "Mia Reyes"];
+    // Leo's invite is paid and has no sign-up row. Mia's card checkout was abandoned: her row waits.
+    const rows = [{ id: "e-mia", cohort_id: "g", participant_name: "Mia Reyes", status: "pending" }];
+    const seats = [{ id: "i-leo", cohort_id: "g", status: "paid", seatName: "Leo Reyes" }];
+    const seen = accountRowsWithPaidSeats(rows, seats, make, household);
+    check("the sibling's abandoned row stays pending (it read \"Paid\")", seen.find((r) => r.id === "e-mia")?.status === "pending", seen);
+    check("…and the child who paid is shown, as paid (he was not shown at all)", seen.some((r) => r.participant_name === "Leo Reyes" && r.status === "paid") && seen.length === 2, seen);
+    check("without the household's names the old reading comes back, which is why the page passes them", accountRowsWithPaidSeats(rows, seats, make).find((r) => r.id === "e-mia")?.status === "paid");
+    const typedOtherWay = accountRowsWithPaidSeats([{ id: "e-leo", cohort_id: "g", participant_name: "Leonardo R.", status: "pending" }, ...rows], seats, make, household);
+    check("the paid child's own row, typed another way, still reads paid beside the sibling's pending one", typedOtherWay.find((r) => r.id === "e-leo")?.status === "paid" && typedOtherWay.find((r) => r.id === "e-mia")?.status === "pending" && typedOtherWay.length === 2, typedOtherWay);
+    check("names match with case and spaces aside", accountRowsWithPaidSeats([{ id: "e-mia", cohort_id: "g", participant_name: " mia  reyes ", status: "pending" }], seats, make, household).find((r) => r.id === "e-mia")?.status === "pending");
+    check("the dashboard hands the rule its players' names", /players\.map\(\(p\) => p\.full_name\)\s*\);/.test(read("src/app/dashboard/page.tsx")));
+  }
+
   console.log("\nWiring");
   {
     const pkg = read("package.json");
