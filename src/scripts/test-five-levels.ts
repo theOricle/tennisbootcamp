@@ -321,8 +321,8 @@ async function main() {
   check("tierStandingLine inside High Performance names the next step; 7.0 the top", tierStandingLine("5.5") === "Tier 5 of 5. High Performance runs 5.0–7.0. Next step: 6.0." && tierStandingLine("7.0") === "Tier 5 of 5. That's the top of the ladder.");
   const complete = buildAssessmentCompleteEmail({ name: "Maya Chen", levelLabel: "6.0", coachNote: "—" });
   check("assessment complete at 6.0: High Performance tier, the emblem, ten lit cells", complete.html.includes("You're in the High Performance tier.") && complete.html.includes("/tier-emblem/high-performance") && (complete.html.match(/bgcolor="#E3C46F"/g) ?? []).length === 3 && complete.html.includes(">High Performance</td>"));
-  const inviteParams = { participantName: "Alex Kim", levelLabel: "5.0–7.0", tierNames: ["High Performance"], programTitle: "Youth Bootcamps", cohortLabel: "Fall HP", dayTimeLabel: "Saturdays 2–3pm", startDateLabel: "Oct 17", weeks: 6, priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=tok" };
-  check("invite subject: Alex's High Performance group (5.0–7.0)", cohortInviteSubject(inviteParams) === "Alex's High Performance group (5.0–7.0) is forming — Saturdays 2–3pm, starts Oct 17" && buildCohortInviteEmail(inviteParams).html.includes("/tier-emblem/high-performance"));
+  const inviteParams = { participantName: "Alex Kim", tierNames: ["High Performance"], group: { name: "High Performance Youth Bootcamp", days: "Saturdays 2–3pm", dates: "Oct 17 – Nov 21" }, weeks: 6, priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=tok" };
+  check("invite subject: Alex's High Performance Youth Bootcamp, the group's own name", cohortInviteSubject(inviteParams) === "Alex's High Performance Youth Bootcamp is forming: Saturdays 2–3pm, Oct 17 – Nov 21" && buildCohortInviteEmail(inviteParams).html.includes("/tier-emblem/high-performance"));
 
   console.log("Briefs, the contract and the test chain");
   const voice = read("ops/briefs/voice.md");

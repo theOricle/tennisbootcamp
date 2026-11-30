@@ -157,8 +157,7 @@ console.log("1. Pay by card instead: only while card payments are live");
   const email = (cardUrl: string | null) =>
     buildEtransferInstructionsEmail({
       firstName: "Maya",
-      programTitle: "Youth Bootcamps",
-      cohortLabel: "Winter A",
+      group: { name: "Novice Youth Bootcamp", days: "Saturdays 1–2pm", dates: "Jan 16 – Feb 20" },
       priceCents: 20000,
       creditCents: 0,
       amountCents: 20000,

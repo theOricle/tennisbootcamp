@@ -21,7 +21,6 @@ import {
   tierOrdinal,
   tierProgress,
   type Tier,
-  withArticle,
 } from "@/lib/tiers";
 import { SITE_URL } from "@/lib/siteUrl";
 import { senderLine, unsubscribeLine, commercialFooterText, type FooterKind } from "@/lib/casl";
@@ -172,6 +171,50 @@ function htmlSubjectOf(holderName: string, participantName?: string | null): Sub
 
 export function moneyCAD(cents: number): string {
   return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+}
+
+// ─── The group, as its card names it (backlog #109) ───────────────────────────
+// Every email a family receives about a group names it the way the site does:
+// the title on the block's card on /programs, with the card's class days and
+// its dates, never the coach's block label or the start date the coach typed.
+// Every builder below that names a group requires it, built by emailGroup
+// (src/lib/groupForEmail.ts) from the card's own helpers. The e-transfer
+// message keeps the block's label: the coach matches payments by it. A
+// cancelled session's email shows the class days and no dates: a make-up
+// moves the end, which the email states once, on its own line.
+
+/** A group as a family's email names it: plain strings the app builds. */
+export type EmailGroup = {
+  /** "Beginner Adult Bootcamp": the title on the block's card. */
+  name: string;
+  /** "Saturdays 12–1pm" · "Saturdays 3–4pm, Wednesdays 6–7pm": the card's class days; null with no class set. */
+  days: string | null;
+  /** "Jan 16 – Feb 20": the card's dates, from the first class to the last; null with no start date. */
+  dates: string | null;
+};
+
+/** "Saturdays 12–1pm, Jan 16 – Feb 20": the card's class days, then its dates; "" with neither. */
+function groupWhen(group: EmailGroup): string {
+  return [group.days, group.dates].filter(Boolean).join(", ");
+}
+
+/** The group inside a sentence: "the Beginner Adult Bootcamp (Saturdays 12–1pm, Jan 16 – Feb 20)". */
+function groupPhrase(group: EmailGroup): string {
+  const when = groupWhen(group);
+  return when ? `the ${group.name} (${when})` : `the ${group.name}`;
+}
+
+/**
+ * The group for the HTML part: the same words, escaped where they enter it.
+ * The app builds them, so this changes nothing today; it keeps the rule
+ * every other value in these emails follows.
+ */
+function htmlGroupOf(group: EmailGroup): EmailGroup {
+  return {
+    name: escapeHtml(group.name),
+    days: group.days === null ? null : escapeHtml(group.days),
+    dates: group.dates === null ? null : escapeHtml(group.dates),
+  };
 }
 
 /**
@@ -516,12 +559,9 @@ Assign a slot or record a time: ${BASE_URL}/admin/assessments`;
 export type CohortInviteParams = {
   /** Which player on the account the spot is for. */
   participantName?: string | null;
-  levelLabel: string | null; // "3.0" or "3.0–3.5"; null when not tier-gated
   tierNames: string[];       // ["Intermediate"] or ["Intermediate","Advanced"]; [] when not tier-gated
-  programTitle: string;
-  cohortLabel: string;
-  dayTimeLabel: string;      // "Tuesdays 6–7pm"
-  startDateLabel: string;    // "Sep 8"
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   weeks: number;
   priceCents: number;
   creditCents: number;       // 0 when the invitee has no unused assessment credit
@@ -535,46 +575,35 @@ export type CohortInviteParams = {
 };
 
 /**
- * "Alex's Intermediate group (3.0)" (owner D9): the tier name leads, the
- * numeric band follows in brackets; a spread reads "Intermediate – Advanced
- * group (3.0–4.5)".
- * An untiered cohort stays "Alex's Adult Bootcamps group".
+ * "Alex's Intermediate Adult Bootcamp": the group as its card names it
+ * (backlog #109). The card's title leads with its level, as the tier led the
+ * invitation's name before it (owner D9).
  */
-export function cohortInviteGroupName(
-  params: Pick<CohortInviteParams, "participantName" | "levelLabel" | "tierNames" | "programTitle">
-): string {
-  const { participantName, levelLabel, tierNames, programTitle } = params;
-  const player = (participantName ?? "").trim();
+export function cohortInviteGroupName(params: Pick<CohortInviteParams, "participantName" | "group">): string {
+  const player = (params.participantName ?? "").trim();
   const forWhom = player ? `${player.split(/\s+/)[0]}'s` : "Your";
-  if (tierNames.length > 0) {
-    const band = levelLabel ? ` (${levelLabel})` : "";
-    return `${forWhom} ${tierNames.join(" – ")} group${band}`;
-  }
-  if (levelLabel) return `${forWhom} Level ${levelLabel} group`;
-  return `${forWhom} ${programTitle} group`;
+  return `${forWhom} ${params.group.name}`;
 }
 
-/** Only the subject, for the stub log when Resend isn't configured. */
-export function cohortInviteSubject(
-  params: Pick<CohortInviteParams, "participantName" | "levelLabel" | "tierNames" | "programTitle" | "dayTimeLabel" | "startDateLabel">
-): string {
-  const { dayTimeLabel, startDateLabel } = params;
-  return oneLine(`${cohortInviteGroupName(params)} is forming — ${dayTimeLabel}, starts ${startDateLabel}`);
+/**
+ * The subject: "Alex's Intermediate Adult Bootcamp is forming: Saturdays
+ * 9–10am, Oct 17 – Nov 21", the card's class days and dates (backlog #109).
+ * The stub log reads it too when Resend isn't configured.
+ */
+export function cohortInviteSubject(params: Pick<CohortInviteParams, "participantName" | "group">): string {
+  const name = cohortInviteGroupName(params);
+  const when = groupWhen(params.group);
+  return oneLine(when ? `${name} is forming: ${when}` : `${name} is forming`);
 }
 
 export function buildCohortInviteEmail(params: CohortInviteParams): EmailBody {
-  const {
-    tierNames, programTitle, cohortLabel, dayTimeLabel,
-    startDateLabel, weeks, priceCents, creditCents, holdHours, enrollUrl,
-  } = params;
+  const { tierNames, group, weeks, priceCents, creditCents, holdHours, enrollUrl } = params;
 
   const groupName = cohortInviteGroupName(params);
-  // The player's name and the program title escaped; the tiers and the band
-  // are the app's own.
+  // The player's name and the group escaped; the tiers are the app's own.
   const groupNameHtml = cohortInviteGroupName({
-    ...params,
     participantName: escapeHtml(params.participantName),
-    programTitle: escapeHtml(programTitle),
+    group: htmlGroupOf(group),
   });
   const subject = cohortInviteSubject(params);
   // The club by name (owner, 2026-10-12), never "confirmed in your email".
@@ -601,16 +630,23 @@ export function buildCohortInviteEmail(params: CohortInviteParams): EmailBody {
       <td style="padding:6px 0;font-size:14px;color:#fff;font-weight:600;">${value}</td>
     </tr>`;
 
+  // The group (backlog #109): the card's title, its class days with the
+  // cohort's length, and its dates; a row with nothing to say is left out.
+  const weeksText = `${weeks} week${weeks === 1 ? "" : "s"}`;
+  const schedule = group.days ? `${group.days} · ${weeksText}` : weeksText;
+  const datesRowHtml = group.dates ? detailRow("Dates", escapeHtml(group.dates)) : "";
+  const datesRowText = group.dates ? `  Dates:    ${group.dates}\n` : "";
+
   const bodyHtml = `
     <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${groupNameHtml} is forming.</p>
     ${tierLine}
     <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">
-      We've built ${escapeHtml(withArticle(programTitle))} group around your level and the availability you gave us. Here's the schedule.
+      We've built this group around your level and the availability you gave us. Here's the schedule.
     </p>
     <table style="width:100%;border-collapse:collapse;border-top:1px solid rgba(255,255,255,0.10);margin-top:8px;">
-      ${detailRow("Group", escapeHtml(cohortLabel))}
-      ${detailRow("Schedule", `${escapeHtml(dayTimeLabel)} · ${weeks} week${weeks === 1 ? "" : "s"}`)}
-      ${detailRow("Starts", startDateLabel)}
+      ${detailRow("Group", escapeHtml(group.name))}
+      ${detailRow("Schedule", escapeHtml(schedule))}
+      ${datesRowHtml}
       ${detailRow("Where", escapeHtml(where))}
       ${detailRow("Price", priceMath)}
     </table>
@@ -625,12 +661,11 @@ export function buildCohortInviteEmail(params: CohortInviteParams): EmailBody {
 
   const text = `${groupName} is forming.
 
-We've built ${withArticle(programTitle)} group around your level and the availability you gave us.
+We've built this group around your level and the availability you gave us.
 
-  Group:    ${cohortLabel}
-  Schedule: ${dayTimeLabel} · ${weeks} week${weeks === 1 ? "" : "s"}
-  Starts:   ${startDateLabel}
-  Where:    ${where}
+  Group:    ${group.name}
+  Schedule: ${schedule}
+${datesRowText}  Where:    ${where}
   Price:    ${priceMathText}
 
 Your spot is held for ${holdHours} hours.
@@ -650,18 +685,23 @@ ${commercialFooterText("invitation")}`;
 
 export function buildCohortConfirmedEmail(params: {
   participantName?: string | null;
-  cohortLabel: string;
-  programTitle: string;
-  startDateLabel: string;
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   sessionLines: string[]; // "Tue Sep 8 · 6–7pm"
 }): EmailBody {
-  const { participantName, cohortLabel, programTitle, startDateLabel, sessionLines } = params;
+  const { participantName, group, sessionLines } = params;
   const player = (participantName ?? "").trim().split(/\s+/)[0] ?? "";
-  const subject = oneLine(
-    player
-      ? `${player} is in: ${cohortLabel} starts ${startDateLabel}`
-      : `You're in: ${cohortLabel} starts ${startDateLabel}`
-  );
+  // The group by its card's name and dates, the way the site's buttons tell
+  // two blocks of one group apart ("Beginner Adult Bootcamp, Jan 16 – Feb 20").
+  const named = group.dates ? `${group.name}, ${group.dates}` : group.name;
+  const subject = oneLine(player ? `${player} is in: ${named}` : `You're in: ${named}`);
+  // The lead names the group, then when it runs.
+  const leadFor = (g: EmailGroup) => {
+    const when = groupWhen(g);
+    return when ? `The ${g.name} reached its minimum and runs ${when}.` : `The ${g.name} reached its minimum.`;
+  };
+  const lead = leadFor(group);
+  const leadHtml = leadFor(htmlGroupOf(group));
 
   const sessionsHtml = sessionLines
     .map(
@@ -677,7 +717,7 @@ export function buildCohortConfirmedEmail(params: {
       player ? `${escapeHtml(player)}'s group is confirmed.` : "Your group is confirmed."
     }</p>
     <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">
-      ${escapeHtml(programTitle)} — ${escapeHtml(cohortLabel)} reached its minimum and starts ${startDateLabel}. Every session, in order:
+      ${leadHtml} Every session, in order:
     </p>
     <ul style="margin:0;padding:0;list-style:none;border-top:1px solid rgba(255,255,255,0.10);">
       ${sessionsHtml}
@@ -694,7 +734,7 @@ export function buildCohortConfirmedEmail(params: {
 
   const text = `${player ? `${player}'s group is confirmed.` : "Your group is confirmed."}
 
-${programTitle} — ${cohortLabel} reached its minimum and starts ${startDateLabel}. Every session, in order:
+${lead} Every session, in order:
 
 ${sessionLines.map((l) => `  ${l}`).join("\n")}
 
@@ -714,13 +754,20 @@ ${commercialFooterText("general")}`;
 // ─── Session cancelled ────────────────────────────────────────────────────────
 
 export function buildSessionCancelledEmail(params: {
-  cohortLabel: string;
+  /** The group as its card names it (backlog #109); this email reads its name and class days. */
+  group: EmailGroup;
   dateLabel: string;      // "Wednesday, July 30"
   reasonLine: string;     // one plain sentence
   makeup: { dateLabel: string; newEndDateLabel: string } | null;
   makeupMaxWeeks: number;
 }): EmailBody {
-  const { cohortLabel, dateLabel, reasonLine, makeup, makeupMaxWeeks } = params;
+  const { group, dateLabel, reasonLine, makeup, makeupMaxWeeks } = params;
+  // The session's group by its card's name, with its class days and times on
+  // the line under it. Never the card's dates: a make-up moves the cohort's
+  // end, and the line about the make-up says where it moves to.
+  const daysLineHtml = group.days
+    ? `\n    <p style="margin:0 0 12px;font-size:13px;color:${INK_MUTED};">${escapeHtml(group.days)}</p>`
+    : "";
   const subject = makeup
     ? `${dateLabel}'s session is cancelled — your make-up is set`
     : `${dateLabel}'s session is cancelled — it converts to credit`;
@@ -734,7 +781,7 @@ export function buildSessionCancelledEmail(params: {
       </p>`;
 
   const bodyHtml = `
-    <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${dateLabel}'s ${escapeHtml(cohortLabel)} session is cancelled.</p>
+    <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${dateLabel}'s ${escapeHtml(group.name)} session is cancelled.</p>${daysLineHtml}
     <p style="margin:0 0 12px;font-size:14px;color:${INK_BODY};">${reasonLine}</p>
     ${outcomeHtml}
     ${smallText(`You don't lose a session you didn't miss — the full rules are in the <a href="${BASE_URL}/legal/refund-policy" style="color:${INK_MUTED};">program policies</a>.`)}
@@ -742,7 +789,7 @@ export function buildSessionCancelledEmail(params: {
     ${commercialFooter("general")}
   `;
 
-  const text = `${dateLabel}'s ${cohortLabel} session is cancelled.
+  const text = `${dateLabel}'s ${group.name} session is cancelled.${group.days ? `\n${group.days}` : ""}
 
 ${reasonLine}
 
@@ -868,12 +915,17 @@ ${commercialFooterText("general")}`;
 
 export function buildEtransferInstructionsEmail(params: {
   firstName: string;
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   priceCents: number;
   creditCents: number;   // 0 when no unused assessment credit
   amountCents: number;   // price − credit
   recipientEmail: string;
+  /**
+   * The message to put on the transfer, shown as given (etransferMemo): the
+   * player's name and the block's label as the coach typed it, which the
+   * coach matches payments by.
+   */
   memo: string;
   /**
    * The enroll link (with invite token) behind "pay by card instead", or null
@@ -883,10 +935,13 @@ export function buildEtransferInstructionsEmail(params: {
   cardUrl: string | null;
 }): EmailBody {
   const {
-    firstName, programTitle, cohortLabel, priceCents, creditCents,
+    firstName, group, priceCents, creditCents,
     amountCents, recipientEmail, memo, cardUrl,
   } = params;
-  const subject = oneLine(`Your spot in ${cohortLabel} is held — send your e-transfer`);
+  // The group by its card's name; in the lead, with its class days and dates.
+  const subject = oneLine(`Your spot in the ${group.name} is held — send your e-transfer`);
+  const enrolling = groupPhrase(group);
+  const enrollingHtml = groupPhrase(htmlGroupOf(group));
 
   const greeting = firstName ? `Your spot is held, ${firstName}.` : "Your spot is held.";
   const greetingHtml = firstName ? `Your spot is held, ${escapeHtml(firstName)}.` : "Your spot is held.";
@@ -915,7 +970,7 @@ export function buildEtransferInstructionsEmail(params: {
   const bodyHtml = `
     <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${greetingHtml}</p>
     <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">
-      To finish enrolling in ${escapeHtml(programTitle)} — ${escapeHtml(cohortLabel)}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
+      To finish enrolling in ${enrollingHtml}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
     </p>
     <table style="width:100%;border-collapse:collapse;border-top:1px solid rgba(255,255,255,0.10);margin-top:8px;">
       ${detailRow("Amount", amountMath)}
@@ -932,7 +987,7 @@ export function buildEtransferInstructionsEmail(params: {
 
   const text = `${greeting}
 
-To finish enrolling in ${programTitle} — ${cohortLabel}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
+To finish enrolling in ${enrolling}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
 
   Amount:   ${amountMathText}
   Send to:  ${recipientEmail}
@@ -954,16 +1009,24 @@ ${commercialFooterText("general")}`;
 export function buildPaymentReceivedEmail(params: {
   participantName?: string | null;
   programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   amountCents: number;
 }): EmailBody {
-  const { participantName, programTitle, cohortLabel, amountCents } = params;
+  const { participantName, programTitle, group, amountCents } = params;
   const player = (participantName ?? "").trim().split(/\s+/)[0] ?? "";
+  // The group by its card's name, then the card's class days and dates as
+  // rows of their own.
+  const groupName = group.name;
   const subject = oneLine(
     player
-      ? `Payment received for ${player} — ${cohortLabel}`
-      : `Payment received — ${cohortLabel}`
+      ? `Payment received for ${player} — ${groupName}`
+      : `Payment received — ${groupName}`
   );
+  const groupFacts: [string, string][] = [
+    ...(group.days ? [["Schedule", group.days] as [string, string]] : []),
+    ...(group.dates ? [["Dates", group.dates] as [string, string]] : []),
+  ];
 
   // Built once for the text and once, with the name escaped, for the HTML.
   const headlineFor = (p: string) => (p ? `${p}'s payment is in.` : "Your payment is in.");
@@ -986,7 +1049,7 @@ export function buildPaymentReceivedEmail(params: {
     </p>
     <table style="width:100%;border-collapse:collapse;border-top:1px solid rgba(255,255,255,0.10);margin-top:8px;">
       ${detailRow("Program", escapeHtml(programTitle))}
-      ${detailRow("Group", escapeHtml(cohortLabel))}
+      ${detailRow("Group", escapeHtml(groupName))}${groupFacts.map(([label, value]) => detailRow(label, escapeHtml(value))).join("")}
       ${detailRow("Received", `<strong style="color:#fff;">${moneyCAD(amountCents)}</strong>`)}
     </table>
     <p style="margin:20px 0 0;font-size:14px;color:${INK_STRONG};">
@@ -1004,7 +1067,7 @@ export function buildPaymentReceivedEmail(params: {
 We've received your e-transfer. ${spotLine} Nothing else to do on your side.
 
   Program:  ${programTitle}
-  Group:    ${cohortLabel}
+  Group:    ${groupName}${groupFacts.map(([label, value]) => `\n  ${`${label}:`.padEnd(10)}${value}`).join("")}
   Received: ${moneyCAD(amountCents)}
 
 The group runs once enough players have paid to meet its minimum. The moment it does, we'll email you every session date and time.
@@ -1033,23 +1096,26 @@ export function buildEnrolledEmail(params: {
   name: string;
   /** The player, when that isn't the holder. */
   participantName?: string | null;
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   /** True once the payment is in (card); false while an e-transfer is on its way. */
   paid: boolean;
 }): EmailBody {
-  const { name, participantName, programTitle, cohortLabel, paid } = params;
+  const { name, participantName, group, paid } = params;
   const who = subjectOf(name, participantName);
   const whoHtml = htmlSubjectOf(name, participantName);
-  const group = `${programTitle} — ${cohortLabel}`;
-  const groupHtml = `${escapeHtml(programTitle)} — ${escapeHtml(cohortLabel)}`;
+  // The group by its card's name; in the status line, the player's spot in it
+  // with the card's class days and dates.
+  const spotFor = (w: Subject, g: EmailGroup) => `${w.Possessive} spot in ${groupPhrase(g)}`;
+  const statusGroup = spotFor(who, group);
+  const statusGroupHtml = spotFor(whoHtml, htmlGroupOf(group));
 
   const subject = oneLine(
     paid
       ? who.isSelf
-        ? `You're enrolled: ${group}`
-        : `${who.playerFirst} is enrolled: ${group}`
-      : `${who.Possessive} spot in ${cohortLabel} is on your account`
+        ? `You're enrolled: ${group.name}`
+        : `${who.playerFirst} is enrolled: ${group.name}`
+      : `${who.Possessive} spot in the ${group.name} is on your account`
   );
 
   // Built once for the text and once, with the names and the group escaped,
@@ -1070,7 +1136,7 @@ export function buildEnrolledEmail(params: {
           w.isSelf ? "you're" : `${w.playerFirst} is`
         } in, and the confirmation email follows.`;
   const headline = headlineFor(who);
-  const statusLine = statusLineFor(who, group);
+  const statusLine = statusLineFor(who, statusGroup);
   const dashboardLine =
     "Your dashboard shows every program on the account, its weekly slot and, once the group is set, every session date.";
   const signInLine =
@@ -1079,7 +1145,7 @@ export function buildEnrolledEmail(params: {
 
   const bodyHtml = `
     <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${headlineFor(whoHtml)}</p>
-    <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">${statusLineFor(whoHtml, groupHtml)}</p>
+    <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">${statusLineFor(whoHtml, statusGroupHtml)}</p>
     <p style="margin:0;font-size:14px;color:${INK_BODY};">${dashboardLine}</p>
     ${limeButton(dashboardUrl, "Open your dashboard →")}
     ${smallText(signInLine)}
@@ -1113,22 +1179,25 @@ ${commercialFooterText("general")}`;
 export function buildAccountSetupEmail(params: {
   /** The players this enrollment is for, in the order they were enrolled. */
   playerNames: readonly string[];
-  programTitle: string;
-  cohortLabel: string;
+  /** The group as its card names it, with its class days and dates (backlog #109). */
+  group: EmailGroup;
   /** True once the payment is in (card); false while an e-transfer is on its way. */
   paid: boolean;
   /** The set-password link (an invite or magic link through /auth/callback). */
   link: string;
 }): EmailBody {
-  const { programTitle, cohortLabel, paid, link } = params;
+  const { group: card, paid, link } = params;
   const names = params.playerNames.map((n) => n.trim()).filter(Boolean);
   const several = names.length > 1;
-  const group = `${programTitle} — ${cohortLabel}`;
+  // The group by its card's name; in the status line, with the card's class
+  // days and dates.
+  const group = groupPhrase(card);
+  const groupHtml = groupPhrase(htmlGroupOf(card));
 
   const subject = oneLine(
     paid
-      ? `Set up your account: ${names.length === 0 ? "you're" : `${listNames(names)} ${several ? "are" : "is"}`} enrolled in ${cohortLabel}`
-      : `Set up your account: ${names.length === 0 ? "your spot" : `the spot for ${listNames(names)}`} in ${cohortLabel} is held`
+      ? `Set up your account: ${names.length === 0 ? "you're" : `${listNames(names)} ${several ? "are" : "is"}`} enrolled in the ${card.name}`
+      : `Set up your account: ${names.length === 0 ? "your spot" : `the spot for ${listNames(names)}`} in the ${card.name} is held`
   );
 
   const headline = "One step left: set your password.";
@@ -1142,10 +1211,7 @@ export function buildAccountSetupEmail(params: {
       : `${who} down for ${g}. Once your e-transfer arrives and our coaches mark it received, the spot is confirmed and the confirmation email follows.`;
   };
   const statusLine = statusLineFor(names, group);
-  const statusLineHtml = statusLineFor(
-    names.map(escapeHtml),
-    `${escapeHtml(programTitle)} — ${escapeHtml(cohortLabel)}`
-  );
+  const statusLineHtml = statusLineFor(names.map(escapeHtml), groupHtml);
   const whyLine =
     "We created a Tennis Bootcamp account for this email address. Set a password and your dashboard opens with this enrollment, its weekly slot and, once the group is set, every session date.";
   const expiryLine =
