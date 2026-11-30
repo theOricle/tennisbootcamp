@@ -1495,6 +1495,32 @@ async function main() {
     check("the dashboard and the second-payment check read no note for a name", !read("src/app/dashboard/page.tsx").includes("noteWithoutMarks") && !read("src/lib/paymentFlagsDb.ts").includes("noteWithoutMarks"));
   }
 
+  console.log("\n108b-3. A hand match counts one seat once");
+  {
+    const EMAIL = "p@example.com";
+    setMigrated(true);
+    setTables({
+      cohorts: [cohortRow("match", { payment_mode: "etransfer", capacity_min: 2, capacity_max: 2 })],
+      cohort_invites: [{ id: "i-bare", cohort_id: "match", email: EMAIL, status: "invited", token: "t", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: null, payment_note: null, paid_at: null, participant_id: null, user_id: null, player_name: null }],
+      enrollments: [{ id: "e-wait", cohort_id: "match", contact_email: EMAIL, participant_name: "Leo Reyes", status: "pending", created_at: "2026-11-21T10:00:00.000Z" }],
+      participants: [], assessment_bookings: [], cohort_sessions: [], seat_holds: [], payment_flags: [],
+    });
+    await quiet(() => adminMarkInvitePaid("match", "i-bare", "e-transfer received 2026-09-30, ref C1A2B3"));
+    check("one seat is paid after the mark", (await paidSeatsIn("match")) === 1);
+    const offered = await unmatchedSignups("match", (await listInvites("match")) as never);
+    check("the waiting sign-up is offered under the paid invite", offered.get("i-bare")?.[0]?.id === "e-wait");
+    const matched = await quiet(() => adminMatchSignup("match", "i-bare", "e-wait"));
+    const invite = rowsOf("cohort_invites")[0];
+    const row = rowsOf("enrollments")[0];
+    check("the match marks the sign-up paid under its own name, never the coach's note", matched.ok && row.status === "paid" && row.participant_name === "Leo Reyes", row);
+    check("…and the seat takes that name, so the two records are one seat", invite.player_name === "Leo Reyes", invite);
+    check("one seat is still paid (it counted 2)", (await paidSeatsIn("match")) === 1 && (await cohortMembers("match")).length === 1, await paidSeatsIn("match"));
+    check("…so the group of two is not confirmed on one payment", (await getCohortById("match"))?.dbStatus === "inviting");
+    const next = await holdSeatsForPayment(seatHoldStore, { cohortId: "match", email: "next@example.com", kind: "etransfer", seatKeys: seatKeys([{ name: "Next Player" }]), capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(60) });
+    check("…and the next payer gets the second seat (the claim refused them)", next.status === "held", next);
+    check("nothing is offered for that seat any more", !(await unmatchedSignups("match", (await listInvites("match")) as never)).has("i-bare"));
+  }
+
   console.log("\nWiring");
   {
     const pkg = read("package.json");

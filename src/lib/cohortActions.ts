@@ -1428,8 +1428,9 @@ export async function unmatchedSignups(
 
 /**
  * The coach says a waiting sign-up row is a paid seat's own. The row reads
- * paid, and takes the seat's player's name when the invite names one, so the
- * two records are one seat and are counted once. The Sheet's row in the name
+ * paid, and the two records end up under one name, so they are one seat and
+ * are counted once: the row takes the seat's player's name when the invite
+ * names one, and a seat that names nobody takes the row's. The Sheet's row in the name
  * the family typed reads paid too. Guarded: the invite is paid, the row is
  * in the same group under the same email and still waiting, and the seat
  * has no paid row yet. Nothing else moves.
@@ -1465,6 +1466,17 @@ export async function adminMatchSignup(
     .eq("status", "pending")
     .select("id");
   if (error || ((moved as { id: string }[] | null) ?? []).length === 0) return { ok: false, error: refusal };
+  // A seat that names nobody takes the sign-up's name (108b), so the invite
+  // and the row are one seat. Left nameless, the invite counted as a seat of
+  // its own beside the row it had just been matched to: one real seat read
+  // as two, and the next payer could be refused.
+  if (!seatName && typed && !invite.participant_id && seatNamesStored([invite])) {
+    const { error: nameError } = await supabase
+      .from("cohort_invites")
+      .update({ player_name: typed.slice(0, 500) })
+      .eq("id", invite.id);
+    if (nameError) console.error("Seat name not written on a hand match:", nameError.code ?? "unknown");
+  }
   if (typed) {
     await setEnrollmentStatusByEmail({
       cohortId,
