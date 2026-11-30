@@ -1,0 +1,158 @@
+// A payment that needs the coach's look (backlog #108): what counts as one,
+// and the line the group's admin page shows for it.
+//
+// Before, a card payment for a seat that was already paid left no trace. The
+// usual way there: a family opens the card checkout, then pays by e-transfer
+// instead; the coach marks the e-transfer paid, which marks the family's
+// sign-up rows paid; the checkout tab is still open and the card payment goes
+// through. The webhook found every row already paid, moved nothing and wrote
+// no note. Now it is recorded (public.payment_flags, migration 0015), shown
+// on the group's admin page and emailed to the coach. Nothing is refunded by
+// the site: the coach decides in Stripe.
+//
+// Pure and client-safe: no Supabase, Next or React import. The reads and
+// writes are src/lib/paymentFlagsDb.ts.
+
+import { normalizeParticipantName } from "@/lib/participantInput";
+import { paidInviteHit } from "@/lib/stripeOutcome";
+
+export type PaymentFlagKind = "double_payment" | "credit_not_recorded";
+
+/** A row of public.payment_flags, as the admin page reads it. */
+export type PaymentFlag = {
+  id: string;
+  kind: PaymentFlagKind | string;
+  ref: string;
+  cohort_id: string | null;
+  email: string | null;
+  player_name: string | null;
+  detail: string | null;
+  stripe_session_id: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+};
+
+/** How the seat was first paid, as far as the records say. */
+export type FirstPayment = "etransfer" | "card";
+
+/** One player a card payment paid for a second time. */
+export type DoublePayment = {
+  /** The player's name as the sign-up has it, or null when the row names nobody. */
+  playerName: string | null;
+  first: FirstPayment;
+  /** The paid invitation the first payment is on, when there is one. */
+  inviteId: string | null;
+};
+
+/** The slice of a paid invitation the check reads. */
+export type PaidInviteRecord = {
+  id: string;
+  /** Its player: the account's player, else the name kept on the seat. */
+  seatName: string | null;
+  payment_method: string | null;
+  payment_note: string | null;
+};
+
+/**
+ * Which of a card payment's players were already paid for by something else.
+ *
+ * A player is paid twice when, for the same group and contact email, either
+ *   - a paid invitation names them (or is one the payment itself was sent
+ *     through) and this payment is not the one that settled it; or
+ *   - a paid sign-up row in their name exists that is not one of this
+ *     payment's own rows.
+ *
+ * It is read from the records, so it gives the same answer on every delivery
+ * of the payment's event: the payment that settled an invitation is "own" by
+ * the session its note names, and a payment's own rows are left out by id.
+ * A row or an invitation in another player's name is never counted, so a
+ * sibling's payment is never called a second payment for this player.
+ *
+ * Two different children with the same name under one email read as one
+ * player here. The line the coach sees says "check", not "refund".
+ */
+export function doublePayments(input: {
+  sessionId: string;
+  /** The names on this payment's own sign-up rows, one per player. */
+  playerNames: readonly (string | null)[];
+  /** Paid invitations for the same group and contact email. */
+  paidInvites: readonly PaidInviteRecord[];
+  /** Invitations the settlement already found paid by something else, by id. */
+  duplicateInviteIds?: readonly string[];
+  /** Paid sign-up rows for the same group and email that are not this payment's own. */
+  otherPaidRowNames: readonly (string | null)[];
+}): DoublePayment[] {
+  const other = input.paidInvites.filter((i) => paidInviteHit(i.payment_note, input.sessionId) !== "own");
+  const byId = new Set(input.duplicateInviteIds ?? []);
+  const rowNames = new Set(input.otherPaidRowNames.map((n) => normalizeParticipantName(n)));
+  const out: DoublePayment[] = [];
+  const seen = new Set<string>();
+  const used = new Set<string>();
+  const first = (invite: PaidInviteRecord): FirstPayment => (invite.payment_method === "etransfer" ? "etransfer" : "card");
+
+  input.playerNames.forEach((raw, index) => {
+    const name = (raw ?? "").trim() || null;
+    const key = normalizeParticipantName(name);
+    if (seen.has(key)) return;
+    // The invitation that names this player; for the first player, also the
+    // one the payment was sent through, whatever name it carries.
+    const invite =
+      other.find((i) => !used.has(i.id) && key !== "" && normalizeParticipantName(i.seatName) === key) ??
+      (index === 0 ? other.find((i) => !used.has(i.id) && byId.has(i.id)) : undefined);
+    if (invite) {
+      used.add(invite.id);
+      seen.add(key);
+      out.push({ playerName: name, first: first(invite), inviteId: invite.id });
+      return;
+    }
+    if (rowNames.has(key)) {
+      seen.add(key);
+      out.push({ playerName: name, first: "card", inviteId: null });
+    }
+  });
+  return out;
+}
+
+/** The once-only name of a second payment: the Stripe session and the player. */
+export function doublePaymentRef(sessionId: string, playerName: string | null): string {
+  return `${sessionId}|${normalizeParticipantName(playerName)}`;
+}
+
+/** The fact kept with the flag: how the seat was paid the first time. */
+export function doublePaymentDetail(first: FirstPayment): string {
+  return first === "etransfer" ? "etransfer_then_card" : "card_then_card";
+}
+
+const whoOf = (flag: Pick<PaymentFlag, "player_name" | "email">) =>
+  (flag.player_name ?? "").trim() || (flag.email ?? "").trim() || "A player";
+
+/** The heading over the flags on the group's admin page. */
+export const PAYMENT_FLAGS_HEADING = "Needs a look";
+
+/**
+ * The line the coach reads for one flag: who, what happened, and the step
+ * that is theirs. Plain facts; the Stripe session sits on a line of its own.
+ */
+export function paymentFlagLine(flag: Pick<PaymentFlag, "kind" | "player_name" | "email" | "detail">): {
+  title: string;
+  body: string;
+} {
+  const who = whoOf(flag);
+  if (flag.kind === "double_payment") {
+    const how =
+      flag.detail === "etransfer_then_card"
+        ? "The e-transfer was marked paid, and then a card payment came in for the same spot."
+        : "Two card payments came in for the same spot.";
+    return {
+      title: `${who} may be paid twice`,
+      body: `${how} Check both, and refund one in Stripe if it was a mistake. Nothing was refunded for you.`,
+    };
+  }
+  if (flag.kind === "credit_not_recorded") {
+    return {
+      title: `${who}: the $20 assessment credit was not recorded`,
+      body: "The spot is marked paid with the $20 off, but the credit still reads unused, so it could come off a second price. Mark this player paid again in a moment, or email the booking to info@tennisbootcamp.ca to have it fixed.",
+    };
+  }
+  return { title: `${who}: a payment needs a look`, body: flag.detail ?? "" };
+}

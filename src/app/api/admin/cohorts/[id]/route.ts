@@ -23,6 +23,7 @@ import { resendAccountEmail } from "@/lib/supabase/enrollmentActions";
 import { ACCOUNT_EMAIL_NOT_OFFERED, accountEmailOffered } from "@/lib/enrollPlayers";
 import { directStatusRefusal } from "@/lib/cohortOpening";
 import { emailGroup } from "@/lib/groupForEmail";
+import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -57,11 +58,14 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     await ensureCohortSessions(id);
   }
 
-  const [rawInvites, sessions, members, payments] = await Promise.all([
+  const [rawInvites, sessions, members, payments, flags] = await Promise.all([
     listInvites(id),
     listSessions(id),
     cohortMembers(id),
     cohortPayments(id),
+    // Payments that need the coach's look (backlog #108): a seat paid twice.
+    // Empty until migration 0015 runs.
+    listOpenPaymentFlags(id),
   ]);
 
   // Amount still owed per unpaid invite (price − assessment credit) so the
@@ -90,6 +94,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     // Card payments by their state (backlog #84): a test payment is labelled
     // a test and holds no seat.
     payments,
+    flags,
   });
 }
 
@@ -209,6 +214,18 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       // The payment is recorded either way; the receipt outcome rides along so
       // the admin sees whether the player was emailed (backlog #15).
       return NextResponse.json({ ok: true, receipt: result.receipt ?? null });
+    }
+
+    // The coach has looked at a flagged payment (backlog #108): its line
+    // leaves the page. Nothing else changes: no payment, seat or note.
+    if (action === "close_flag") {
+      const flagId = String(body.flagId ?? "").trim();
+      if (!flagId) return NextResponse.json({ error: "Pick the line." }, { status: 400 });
+      const closed = await closePaymentFlag(id, flagId);
+      if (!closed) {
+        return NextResponse.json({ error: "That line was already cleared. Refresh the page." }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
     }
 
     if (action === "mark_unpaid") {

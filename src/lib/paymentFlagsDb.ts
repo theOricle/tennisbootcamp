@@ -1,0 +1,276 @@
+import "server-only";
+import { createServiceClient } from "@/lib/supabase/service";
+import { normalizeEmail } from "@/lib/supabase/adminUsers";
+import { ilikePattern } from "@/lib/enrollmentLink";
+import { noteWithoutMarks } from "@/lib/stripeOutcome";
+import {
+  doublePaymentDetail,
+  doublePaymentRef,
+  doublePayments,
+  type DoublePayment,
+  type PaidInviteRecord,
+  type PaymentFlag,
+  type PaymentFlagKind,
+} from "@/lib/paymentFlags";
+
+// The reads and writes behind src/lib/paymentFlags.ts (backlog #108), on the
+// service-role client. While migration 0015 has not run every one of them
+// answers "not set up" (null, or an empty list) and none of them throws: a
+// flag that cannot be written never stops a payment from settling.
+
+function configured(): boolean {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+type DbError = { code?: string | null; message?: string | null } | null;
+
+/** The table is not there yet (migration 0015), as Postgres or the API says it. */
+function tableMissing(error: DbError): boolean {
+  if (!error) return false;
+  if (["42P01", "PGRST205", "PGRST204", "42703"].includes(error.code ?? "")) return true;
+  return /payment_flags/i.test(error.message ?? "") && /not (exist|find)|schema cache/i.test(error.message ?? "");
+}
+
+/**
+ * Write one flag, once. True: this call wrote it (the caller may tell the
+ * coach). False: it was already there (a redelivery). Null: flags are not set
+ * up, or the write failed; the caller falls back to what it did before.
+ */
+export async function recordPaymentFlag(flag: {
+  kind: PaymentFlagKind;
+  ref: string;
+  cohortId?: string | null;
+  email?: string | null;
+  playerName?: string | null;
+  detail?: string | null;
+  stripeSessionId?: string | null;
+}): Promise<boolean | null> {
+  if (!configured()) return null;
+  try {
+    const { error } = await createServiceClient().from("payment_flags").insert({
+      kind: flag.kind,
+      ref: flag.ref.slice(0, 300),
+      cohort_id: flag.cohortId ?? null,
+      email: normalizeEmail(flag.email ?? "") || null,
+      player_name: (flag.playerName ?? "").trim().slice(0, 200) || null,
+      detail: flag.detail ?? null,
+      stripe_session_id: flag.stripeSessionId ?? null,
+    });
+    if (!error) return true;
+    if (error.code === "23505") return false;
+    if (!tableMissing(error)) console.error("Payment flag not written (non-blocking):", error.code ?? "unknown");
+    return null;
+  } catch (err) {
+    console.error("Payment flag not written (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/** The open flags of one group, oldest first. Empty when flags are not set up. */
+export async function listOpenPaymentFlags(cohortId: string): Promise<PaymentFlag[]> {
+  if (!configured() || !cohortId) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("payment_flags")
+      .select("id, kind, ref, cohort_id, email, player_name, detail, stripe_session_id, created_at, resolved_at")
+      .eq("cohort_id", cohortId)
+      .is("resolved_at", null)
+      .order("created_at", { ascending: true });
+    if (error) {
+      if (!tableMissing(error)) console.error("Payment flags read failed (non-blocking):", error.code ?? "unknown");
+      return [];
+    }
+    return (data as PaymentFlag[] | null) ?? [];
+  } catch (err) {
+    console.error("Payment flags read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/** Close flags: a payment's own (its refund or dispute arrived), or one by its kind and ref. Never throws. */
+export async function resolvePaymentFlags(match: { stripeSessionId: string } | { kind: PaymentFlagKind; ref: string }): Promise<void> {
+  if (!configured()) return;
+  try {
+    let q = createServiceClient()
+      .from("payment_flags")
+      .update({ resolved_at: new Date().toISOString() })
+      .is("resolved_at", null);
+    if ("stripeSessionId" in match) {
+      if (!match.stripeSessionId) return;
+      q = q.eq("stripe_session_id", match.stripeSessionId).eq("kind", "double_payment");
+    } else {
+      q = q.eq("kind", match.kind).eq("ref", match.ref);
+    }
+    const { error } = await q;
+    if (error && !tableMissing(error)) console.error("Payment flag not closed (non-blocking):", error.code ?? "unknown");
+  } catch (err) {
+    console.error("Payment flag not closed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+type InviteRecord = {
+  id: string;
+  email: string;
+  participant_id: string | null;
+  player_name?: string | null;
+  payment_method: string | null;
+  payment_note: string | null;
+};
+
+/**
+ * The players a live card payment paid for a second time, read from the
+ * group's records (doublePayments, src/lib/paymentFlags.ts). A read that
+ * fails finds none: the payment still settles. Never throws.
+ */
+export async function findDoublePayments(input: {
+  cohortId: string;
+  contactEmail: string;
+  sessionId: string;
+  /** This payment's own sign-up rows. */
+  enrollmentIds: readonly string[];
+  /** Invitations the settlement found already paid by something else. */
+  duplicateInviteIds?: readonly string[];
+}): Promise<DoublePayment[]> {
+  const email = normalizeEmail(input.contactEmail);
+  if (!configured() || !input.cohortId || !email) return [];
+  try {
+    const supabase = createServiceClient();
+    const ownIds = [...new Set(input.enrollmentIds.filter(Boolean))];
+    const duplicateIds = [...new Set((input.duplicateInviteIds ?? []).filter(Boolean))];
+    const [own, paidRows, byEmail, byId] = await Promise.all([
+      ownIds.length > 0
+        ? supabase.from("enrollments").select("id, participant_name").in("id", ownIds)
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from("enrollments")
+        .select("id, contact_email, participant_name")
+        .eq("cohort_id", input.cohortId)
+        .eq("status", "paid")
+        .ilike("contact_email", ilikePattern(email)),
+      supabase.from("cohort_invites").select("*").eq("cohort_id", input.cohortId).eq("email", email).eq("status", "paid"),
+      duplicateIds.length > 0
+        ? supabase.from("cohort_invites").select("*").eq("cohort_id", input.cohortId).in("id", duplicateIds).eq("status", "paid")
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    const ownRows = ((own.data ?? []) as { id: string; participant_name: string | null }[]).sort(
+      (a, b) => ownIds.indexOf(a.id) - ownIds.indexOf(b.id)
+    );
+    // The address is matched exactly: the API reads `*` in an ilike as `%`.
+    const others = ((paidRows.data ?? []) as { id: string; contact_email: string | null; participant_name: string | null }[])
+      .filter((r) => normalizeEmail(r.contact_email ?? "") === email && !ownIds.includes(r.id));
+    const invites = new Map<string, InviteRecord>();
+    for (const row of [...((byEmail.data ?? []) as InviteRecord[]), ...((byId.data ?? []) as InviteRecord[])]) {
+      invites.set(row.id, row);
+    }
+    const playerIds = [...new Set([...invites.values()].map((i) => i.participant_id).filter((id): id is string => Boolean(id)))];
+    const names = new Map<string, string>();
+    if (playerIds.length > 0) {
+      const { data } = await supabase.from("participants").select("id, full_name").in("id", playerIds);
+      for (const p of (data as { id: string; full_name: string | null }[] | null) ?? []) {
+        if (p.full_name) names.set(p.id, p.full_name);
+      }
+    }
+    const paidInvites: PaidInviteRecord[] = [...invites.values()].map((i) => ({
+      id: i.id,
+      // The account's player, else the name kept on the seat (0014), else, on
+      // a row from before 0014, whatever its note says besides payment marks.
+      seatName:
+        names.get(i.participant_id ?? "") ??
+        ((i.player_name ?? "").trim() || (i.player_name == null ? noteWithoutMarks(i.payment_note) : null)),
+      payment_method: i.payment_method,
+      payment_note: i.payment_note,
+    }));
+    return doublePayments({
+      sessionId: input.sessionId,
+      // A checkout that saved no row still has one player: the payer's.
+      playerNames: ownRows.length > 0 ? ownRows.map((r) => r.participant_name) : [null],
+      paidInvites,
+      duplicateInviteIds: duplicateIds,
+      otherPaidRowNames: others.map((r) => r.participant_name),
+    });
+  } catch (err) {
+    console.error("Second-payment check failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/**
+ * Record each second payment, and say which of them this call recorded for
+ * the first time: those are the ones the coach is emailed about, once.
+ * `noteInvite` writes the line on the paid invitation (it answers whether it
+ * wrote it); before migration 0015 that line is the only record, and its
+ * first write is what "first time" means.
+ */
+export async function recordDoublePayments(input: {
+  cohortId: string;
+  contactEmail: string;
+  sessionId: string;
+  found: readonly DoublePayment[];
+  noteInvite(inviteId: string): Promise<boolean>;
+}): Promise<DoublePayment[]> {
+  const fresh: DoublePayment[] = [];
+  for (const hit of input.found) {
+    // The invitation's own note first: a refund of this payment must leave
+    // the invitation paid, and that rule reads the note.
+    const noted = hit.inviteId ? await input.noteInvite(hit.inviteId).catch(() => false) : false;
+    const written = await recordPaymentFlag({
+      kind: "double_payment",
+      ref: doublePaymentRef(input.sessionId, hit.playerName),
+      cohortId: input.cohortId,
+      email: input.contactEmail,
+      playerName: hit.playerName,
+      detail: doublePaymentDetail(hit.first),
+      stripeSessionId: input.sessionId,
+    });
+    if (written === true || (written === null && noted)) fresh.push(hit);
+  }
+  return fresh;
+}
+
+/** The coach has looked at one flag: it leaves the group's page. Guarded on the group. */
+export async function closePaymentFlag(cohortId: string, flagId: string): Promise<boolean> {
+  if (!configured() || !cohortId || !flagId) return false;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("payment_flags")
+      .update({ resolved_at: new Date().toISOString() })
+      .eq("id", flagId)
+      .eq("cohort_id", cohortId)
+      .is("resolved_at", null)
+      .select("id");
+    if (error) {
+      if (!tableMissing(error)) console.error("Payment flag not closed:", error.code ?? "unknown");
+      return false;
+    }
+    return ((data as { id: string }[] | null) ?? []).length > 0;
+  } catch (err) {
+    console.error("Payment flag not closed:", err instanceof Error ? err.name : typeof err);
+    return false;
+  }
+}
+
+/**
+ * The settlement's step for a seat that was already paid: find the players
+ * this card payment paid a second time, record each once, and tell the coach
+ * about the ones recorded for the first time. Safe on every delivery of the
+ * payment's event. Never throws; resolves to what it found and what was new.
+ */
+export async function noteDoublePayments(input: {
+  cohortId: string;
+  contactEmail: string;
+  sessionId: string;
+  enrollmentIds: readonly string[];
+  duplicateInviteIds?: readonly string[];
+  noteInvite(inviteId: string): Promise<boolean>;
+  tellCoach(fresh: readonly DoublePayment[]): Promise<void>;
+}): Promise<{ found: DoublePayment[]; fresh: DoublePayment[] }> {
+  const found = await findDoublePayments(input);
+  if (found.length === 0) return { found, fresh: [] };
+  const fresh = await recordDoublePayments({ ...input, found });
+  if (fresh.length > 0) {
+    await input.tellCoach(fresh).catch((err) =>
+      console.error("Second-payment notice failed (non-blocking):", err instanceof Error ? err.name : typeof err)
+    );
+  }
+  return { found, fresh };
+}

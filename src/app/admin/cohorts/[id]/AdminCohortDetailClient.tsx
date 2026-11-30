@@ -29,6 +29,8 @@ import {
   type OpeningMove,
 } from "@/lib/cohortOpening";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { PaymentFlags } from "@/components/admin/PaymentFlags";
+import type { PaymentFlag } from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
 
 type PaymentMode = "card" | "etransfer";
@@ -80,6 +82,8 @@ type Detail = {
   paidCount: number;
   /** Card payments by state; absent from an older API response. */
   payments?: PaymentRow[];
+  /** Payments that need a look (backlog #108); empty until migration 0015 runs. */
+  flags?: PaymentFlag[];
 };
 
 const inputClass =
@@ -1054,6 +1058,9 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
           credit. Follow up with the group about amounts.
         </p>
       )}
+
+      {/* A seat paid twice, or a $20 that was not recorded (backlog #108). */}
+      <PaymentFlags cohortId={cohortId} flags={detail.flags ?? []} onChanged={refresh} />
 
       {/* What players will see: the dashboard art for this cohort. */}
       <PlayerPreview

@@ -2,6 +2,7 @@ import "server-only";
 import type Stripe from "stripe";
 import { createServiceClient } from "@/lib/supabase/service";
 import { flipPaymentRows } from "@/lib/enrollmentSheet";
+import { resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { updateAssessmentRow } from "@/lib/assessmentSheet";
 import { normTime, type BlockRow, type BookingRow } from "@/lib/assessments";
 import { planMarkUnpaid, type InviteStatus } from "@/lib/paymentTransitions";
@@ -113,6 +114,9 @@ async function reverseEnrollment(
     kind,
     { sessionId, livemode }
   );
+  // A second payment that went back is settled: its line leaves the group's
+  // admin page (backlog #108). Live money only, as the flag itself.
+  if (livemode) await resolvePaymentFlags({ stripeSessionId: sessionId });
 
   console.log(
     `[stripe webhook] session ${sessionId} ${kind}: ${rowsMoved} enrollment row(s), ${sheetMoved.length} sheet row(s), ${invitesReleased} invite(s) released`

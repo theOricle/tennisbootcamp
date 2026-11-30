@@ -14,6 +14,7 @@
 //      then the seat holds           paid on live money, released on a test
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
+//      then a seat paid twice        recorded once, the coach told once (#108)
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
 //   6. The cohort's confirmation     guarded on draft or inviting
@@ -104,6 +105,16 @@ export type SettlementDeps = {
   ): Promise<{ matched?: boolean; alreadyPaid?: boolean; duplicateInviteId?: string } | null>;
   /** Note a second payment on an invite for the coach; guarded. Never throws. */
   flagDuplicate(inviteId: string): Promise<void>;
+  /**
+   * Record a card payment for a seat that was already paid, and tell the
+   * coach once (backlog #108). Called on every delivery of a live payment,
+   * after the invites: it reads the group's records, so it gives the same
+   * answer each time, and writes each record once. `duplicateInviteIds` are
+   * the invites step 3 found already paid by something else. Never throws.
+   * When it is given, it also writes the invite's note, and `flagDuplicate`
+   * is not called.
+   */
+  noteDoublePayments?(duplicateInviteIds: readonly string[]): Promise<void>;
   /** The claim: the rows this call moved out of `from`. */
   moveEnrollments(ids: readonly string[], from: readonly string[], to: string): Promise<string[]>;
   /** Tell the coach one player's payment settled onto no invite. Never throws. */
@@ -250,6 +261,16 @@ export async function settleEnrollmentPayment(
     }
   }
 
+  // A seat that was already paid before this payment (backlog #108): the
+  // coach marked its e-transfer, or another card payment settled it. This
+  // payment's rows may all read paid already, so the claim below moves
+  // nothing and this delivery "speaks" for nothing. The record is therefore
+  // written here, on every delivery, from the group's own records: once per
+  // payment and player, whichever delivery gets there first.
+  if (plan.settleInvites && cohortId && deps.noteDoublePayments) {
+    await deps.noteDoublePayments(duplicates);
+  }
+
   // 4. The claim: every player's enrollment row, in one guarded statement
   // (audit M25). It throws on a failed write, so the webhook answers 500 and
   // Stripe retries; nothing above is done twice by that retry.
@@ -263,7 +284,7 @@ export async function settleEnrollmentPayment(
 
   // 5. What must not repeat, from the delivery that made the claim only.
   if (speaks) {
-    for (const inviteId of duplicates) await deps.flagDuplicate(inviteId);
+    if (!deps.noteDoublePayments) for (const inviteId of duplicates) await deps.flagDuplicate(inviteId);
     for (const player of unmatched) await deps.emailUnmatched(player);
     await deps.notifyAccount({ rowStatus: to, notify: plan.notifyAccount });
   } else {

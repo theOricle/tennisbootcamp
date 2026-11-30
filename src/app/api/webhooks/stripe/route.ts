@@ -15,6 +15,7 @@ import { flipPaymentRows, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { settleEnrollmentPayment } from "@/lib/paymentSettlement";
 import { reverseCheckoutSession } from "@/lib/paymentReversal";
 import { markSeatHoldsPaid, releaseSeatHolds } from "@/lib/seatHoldsDb";
+import { noteDoublePayments } from "@/lib/paymentFlagsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import {
   bookingPaid,
@@ -134,7 +135,7 @@ export async function POST(req: NextRequest) {
       "@/lib/cohortActions"
     );
     const { cohortRequiresInvite } = await import("@/lib/enrollGate");
-    const { sendPaymentUnmatchedAdminEmail } = await import("@/lib/email");
+    const { sendDoublePaymentAdminEmail, sendPaymentUnmatchedAdminEmail } = await import("@/lib/email");
 
     // Read once, by the first step that needs it: a cohort that cannot be
     // read counts as private (fail closed).
@@ -176,6 +177,34 @@ export async function POST(req: NextRequest) {
         // the coach in the invite's note on the cohort page.
         flagDuplicate: async (duplicateInviteId) => {
           await flagDuplicatePayment(cohortId, duplicateInviteId, session.id);
+        },
+        // A seat that was already paid (backlog #108): recorded for the
+        // group's admin page, noted on its invitation, and emailed to the
+        // coach by the delivery that recorded it. Nothing is refunded here.
+        noteDoublePayments: async (duplicateInviteIds) => {
+          const { found } = await noteDoublePayments({
+            cohortId,
+            contactEmail,
+            sessionId: session.id,
+            enrollmentIds: paidEnrollmentIds,
+            duplicateInviteIds,
+            noteInvite: (duplicateInviteId) => flagDuplicatePayment(cohortId, duplicateInviteId, session.id),
+            tellCoach: async (fresh) => {
+              const cohort = await readCohort();
+              await sendDoublePaymentAdminEmail({
+                sessionId: session.id,
+                cohortLabel: cohort?.label ?? cohortId,
+                cohortId,
+                payerEmail: contactEmail,
+                players: fresh.map((hit) => ({ playerName: hit.playerName, first: hit.first })),
+              });
+            },
+          });
+          if (found.length > 0) {
+            console.warn(
+              `[stripe webhook] session ${session.id}: ${found.length} seat(s) were already paid before this card payment (cohort ${cohortId})`
+            );
+          }
         },
         moveEnrollments: setEnrollmentStatusByIds,
         emailUnmatched: async ({ playerIndex, playerCount }) => {

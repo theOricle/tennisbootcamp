@@ -3,6 +3,7 @@ import { Resend } from "resend";
 import type { Recommendation } from "@/lib/recommend";
 import { formatResendError } from "@/lib/emailResult";
 import { CONTACT_EMAIL } from "@/content/business";
+import { buildDoublePaymentAdminEmail } from "@/lib/paymentNoticeBodies";
 import {
   buildLinkEmail,
   buildRecommendationEmail,
@@ -408,5 +409,25 @@ export async function sendPaymentUnmatchedAdminEmail(
     await deliver({ to: INBOX, ...email });
   } catch (err) {
     console.error("Unmatched-payment admin email failed (non-blocking):", err);
+  }
+}
+
+/**
+ * Inbox notification (backlog #108): a card payment landed for a seat that
+ * was already paid. Sent once per payment, by the delivery that recorded it.
+ * Never throws: the payment is already recorded.
+ */
+export async function sendDoublePaymentAdminEmail(
+  params: Parameters<typeof buildDoublePaymentAdminEmail>[0]
+): Promise<void> {
+  try {
+    const { adminUrl, ...email } = buildDoublePaymentAdminEmail(params);
+    if (!process.env.RESEND_API_KEY) {
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      return;
+    }
+    await deliver({ to: INBOX, ...email });
+  } catch (err) {
+    console.error("Second-payment admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }

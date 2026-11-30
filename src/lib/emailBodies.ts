@@ -26,7 +26,7 @@ import { SITE_URL } from "@/lib/siteUrl";
 import { senderLine, unsubscribeLine, commercialFooterText, type FooterKind } from "@/lib/casl";
 
 // Follows NEXT_PUBLIC_SITE_URL (vercel.app fallback), so the domain switch is an env change.
-const BASE_URL = SITE_URL;
+export const BASE_URL = SITE_URL;
 
 /** Where "See it on your dashboard" lands (audit M35). */
 export const DASHBOARD_URL = `${BASE_URL}/dashboard`;
@@ -49,13 +49,13 @@ export type EmailBody = { subject: string; html: string; text: string };
  * The breaks: CR, LF, VT, FF, NEL and the Unicode line and paragraph
  * separators (U+2028, U+2029).
  */
-function oneLine(subject: string): string {
+export function oneLine(subject: string): string {
   return subject.replace(/[\r\n\v\f\u0085\u{2028}\u{2029}]+/gu, " ");
 }
 
 // ─── Shared branded wrapper ───────────────────────────────────────────────────
 
-function emailLayout(bodyHtml: string): string {
+export function emailLayout(bodyHtml: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -81,7 +81,7 @@ function emailLayout(bodyHtml: string): string {
 </html>`;
 }
 
-function limeButton(href: string, label: string): string {
+export function limeButton(href: string, label: string): string {
   return `<a href="${href}" style="display:inline-block;margin-top:20px;padding:14px 28px;background:#B4E655;color:#061427;font-size:15px;font-weight:700;text-decoration:none;border-radius:100px;">${label}</a>`;
 }
 
@@ -89,7 +89,7 @@ function outlineButton(href: string, label: string): string {
   return `<a href="${href}" style="display:inline-block;margin-top:16px;padding:12px 24px;border:1px solid #B4E655;color:#B4E655;font-size:14px;font-weight:600;text-decoration:none;border-radius:100px;">${label}</a>`;
 }
 
-function smallText(text: string): string {
+export function smallText(text: string): string {
   return `<p style="margin:16px 0 0;font-size:13px;color:${INK_MUTED};">${text}</p>`;
 }
 
@@ -115,7 +115,7 @@ export const SIGN_OFF_NAME = "The Tennis Bootcamp coaching team";
 /** The plain-text sign-off, word for word the HTML one. */
 const SIGN_OFF_TEXT = `See you on the court,\n${SIGN_OFF_NAME}`;
 
-function signOff(): string {
+export function signOff(): string {
   return `<p style="margin:28px 0 0;font-size:14px;color:${INK_BODY};">
     See you on the court,<br/>
     <strong style="color:#fff;">${SIGN_OFF_NAME}</strong>
@@ -127,7 +127,7 @@ function signOff(): string {
 // someone else on the account — a child, a spouse — the subject and the copy
 // name them, so a parent with two kids can tell two emails apart at a glance.
 
-function firstNameOf(name: string | null | undefined): string {
+export function firstNameOf(name: string | null | undefined): string {
   return (name ?? "").trim().split(/\s+/)[0] ?? "";
 }
 
