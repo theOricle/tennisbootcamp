@@ -25,6 +25,8 @@ export const metadata: Metadata = {
 // the ones whose ages take one of the household's players and never a
 // by-approval one (accountOpenCards); it reads all of them to know whether
 // any is open at all.
+// A change to a block in admin or payment rebuilds the quiz at once with
+// /programs (COHORT_PAGES, src/lib/cohortRevalidate.ts; backlog #106).
 export const revalidate = 60;
 
 export default async function IntakeLayout({ children }: { children: React.ReactNode }) {
