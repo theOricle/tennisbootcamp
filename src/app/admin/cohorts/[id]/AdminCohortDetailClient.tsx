@@ -11,6 +11,7 @@ import type { MatrixPlayer } from "@/lib/availabilityMatrix";
 import { dayNameForDate } from "@/lib/makeup";
 import { perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { accountEmailOffered } from "@/lib/enrollPlayers";
+import { fmtHoldDeadline } from "@/lib/dashboardState";
 import {
   RELEASE_SPOT_BUTTON,
   RELEASE_SPOT_CONFIRM,
@@ -531,7 +532,7 @@ export function InviteItem({
       {mode === "releasing" && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
           <p className="text-sm leading-relaxed text-white/80">
-            {releaseSpotLine(invite.participant_name || invite.email, invite.expires_at ? fmtDateTime(invite.expires_at) : null)}
+            {releaseSpotLine(invite.participant_name || invite.email, invite.expires_at ? fmtHoldDeadline(invite.expires_at) || null : null)}
           </p>
           {error && <p className="text-sm text-red-300">{error}</p>}
           <div className="flex gap-2">
