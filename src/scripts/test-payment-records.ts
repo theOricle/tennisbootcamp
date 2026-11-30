@@ -128,6 +128,7 @@ import { enrollmentState } from "../lib/dashboardState";
 import { paymentRowsToMove } from "../lib/enrollGate";
 import { sheetScopeWithoutRow } from "../lib/cohortActions";
 import { accountSeatName } from "../lib/paidSeats";
+import { inviteSeatName, matchSignupLine } from "../lib/paidSeats";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1364,7 +1365,7 @@ async function main() {
     check("a paid mark that found no row by name still writes the Sheet, by that rule only", /const only = plan\.sheet === "none" \? await sheetScopeWithoutRow\(cohortId, invite\) : null;/.test(actions) && actions.includes('if (invite.participant_id) return "participant";') && actions.includes('every((row) => row.id === invite.id) ? "single" : null'));
 
     // The admin row: the offer, then the confirm step.
-    const adminRow: AdminInviteRow = { id: "i-leo", email: EMAIL, participant_name: "Leo Reyes", token: "t", status: "paid", invited_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-03T15:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: "2026-12-01T16:00:00.000Z", amountDueCents: null, unmatchedRows: [{ id: "e-leo", participantName: "Leonardo R." }] };
+    const adminRow: AdminInviteRow = { id: "i-leo", email: EMAIL, participant_name: "Leo Reyes", token: "t", status: "paid", invited_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-03T15:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: "2026-12-01T16:00:00.000Z", amountDueCents: null, unmatchedRows: [{ id: "e-leo", participantName: "Leonardo R." }], seat_name: "Leo Reyes" };
     const idle = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: adminRow, onChanged: () => {} })));
     check("the paid invite's row says no sign-up is marked paid and offers the waiting one", idle.includes(MATCH_SIGNUP_LEAD) && idle.includes("Mark Leonardo R. paid…"));
     const confirm = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: adminRow, onChanged: () => {}, initialMode: "matching" })));
@@ -1519,6 +1520,23 @@ async function main() {
     const next = await holdSeatsForPayment(seatHoldStore, { cohortId: "match", email: "next@example.com", kind: "etransfer", seatKeys: seatKeys([{ name: "Next Player" }]), capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(60) });
     check("…and the next payer gets the second seat (the claim refused them)", next.status === "held", next);
     check("nothing is offered for that seat any more", !(await unmatchedSignups("match", (await listInvites("match")) as never)).has("i-bare"));
+  }
+
+  console.log("\n108b-4. The match's confirm step names what the server will write");
+  {
+    const EMAIL = "p@example.com";
+    // An invite to the email alone: the admin list shows the email where a name would be.
+    const typed: AdminInviteRow = { id: "i-bare", email: EMAIL, participant_name: EMAIL, token: "t", status: "paid", invited_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-03T15:00:00.000Z", payment_method: "etransfer", payment_note: "e-transfer received 2026-09-30, ref C1A2B3", paid_at: "2026-12-01T16:00:00.000Z", amountDueCents: null, unmatchedRows: [{ id: "e-wait", participantName: "Leo Reyes" }], seat_name: inviteSeatName({ participant_id: null, participant_name: EMAIL, player_name: "", email: EMAIL }) };
+    const confirm = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "match", invite: typed, onChanged: () => {}, initialMode: "matching" })));
+    check("for a seat that names nobody, it says the spot takes the sign-up's name (it read \"…and take the name p@example.com\")", confirm.includes("Leo Reyes's sign-up will read paid for this spot, and the spot will take the name Leo Reyes. Do this only if it is the same player. No other sign-up changes."), confirm);
+    check("…and never offers the email or the coach's note as a name", !/take the name (p@example\.com|e-transfer)/.test(confirm));
+    check("the seat's name is the account's player, else the stored name, never the email", inviteSeatName({ participant_id: "pA", participant_name: "Ana Reyes", player_name: null, email: EMAIL }) === "Ana Reyes" && inviteSeatName({ participant_id: null, participant_name: EMAIL, player_name: "Leo Reyes", email: EMAIL }) === "Leo Reyes" && inviteSeatName({ participant_id: null, participant_name: EMAIL, player_name: null, email: EMAIL }) === null && inviteSeatName({ participant_id: "pA", participant_name: EMAIL, player_name: null, email: EMAIL }) === null);
+    check("a seat that names its player: the sign-up takes that name", matchSignupLine("Leonardo R.", "Leo Reyes") === "Leonardo R.'s sign-up will read paid for this spot and take the name Leo Reyes. Do this only if it is the same player. No other sign-up changes.");
+    check("the same name both sides: nothing is renamed, so nothing is said about it", matchSignupLine("leo reyes", "Leo Reyes") === "leo reyes's sign-up will read paid for this spot. Do this only if it is the same player. No other sign-up changes.");
+    check("no name on either side reads plainly", matchSignupLine(null, null) === "This sign-up will read paid for this spot. Do this only if it is the same player. No other sign-up changes.");
+
+    // What the line says is what the server writes (the two cases of 108b-3 and point 17).
+    check("the API hands the page that name", read("src/app/api/admin/cohorts/[id]/route.ts").includes("seat_name: inviteSeatName(i),") && read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx").includes("matchSignupLine(matching.participantName, invite.seat_name ?? null)"));
   }
 
   console.log("\nWiring");

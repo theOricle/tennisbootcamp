@@ -335,12 +335,40 @@ export function matchSignupButton(rowName: string | null): string {
   return `Mark ${(rowName ?? "").trim() || "this sign-up"} paid…`;
 }
 
-/** The confirm step: what changes, and the one condition. */
+/**
+ * The confirm step: what the server will write, and the one condition.
+ * `seatName` is the seat's player as the server names it (the account's
+ * player, or the name stored on the seat), or null for a seat that names
+ * nobody. Never the invite's email (108b: the line read "…and take the
+ * name p@example.com").
+ *
+ *   - the seat names a player: the sign-up takes that name;
+ *   - the seat names nobody: the spot takes the sign-up's name.
+ */
 export function matchSignupLine(rowName: string | null, seatName: string | null): string {
-  const row = (rowName ?? "").trim() || "This sign-up";
+  const typed = (rowName ?? "").trim();
   const seat = (seatName ?? "").trim();
-  const renamed = seat && seat.toLowerCase() !== row.toLowerCase() ? ` and take the name ${seat}` : "";
-  return `${row}'s sign-up will read paid for this spot${renamed}. Do this only if it is the same player. No other sign-up changes.`;
+  const lead = typed ? `${typed}'s sign-up will read paid for this spot` : "This sign-up will read paid for this spot";
+  const names = seat
+    ? seat.toLowerCase() === typed.toLowerCase()
+      ? ""
+      : ` and take the name ${seat}`
+    : typed
+      ? `, and the spot will take the name ${typed}`
+      : "";
+  return `${lead}${names}. Do this only if it is the same player. No other sign-up changes.`;
+}
+
+/** The seat's player as the server names it, for the admin page: never the email. */
+export function inviteSeatName(invite: {
+  participant_id?: string | null;
+  participant_name?: string | null;
+  player_name?: string | null;
+  email?: string | null;
+}): string | null {
+  const player = invite.participant_id ? (invite.participant_name ?? "").trim() : "";
+  const name = player || (invite.player_name ?? "").trim();
+  return name && name.toLowerCase() !== (invite.email ?? "").trim().toLowerCase() ? name : null;
 }
 
 export const MATCH_SIGNUP_CONFIRM = "Mark sign-up paid";

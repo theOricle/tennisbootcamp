@@ -28,6 +28,7 @@ import { ACCOUNT_EMAIL_NOT_OFFERED, accountEmailOffered } from "@/lib/enrollPlay
 import { directStatusRefusal } from "@/lib/cohortOpening";
 import { emailGroup } from "@/lib/groupForEmail";
 import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
+import { inviteSeatName } from "@/lib/paidSeats";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -87,6 +88,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       amountDueCents:
         i.status === "paid" ? null : await inviteAmountDueCents(i, cohort),
       unmatchedRows: unmatched.get(i.id) ?? [],
+      // The seat's player as the server names it (108b): what a hand match
+      // will write, and never the email shown for an invite that names nobody.
+      seat_name: inviteSeatName(i),
     }))
   );
 

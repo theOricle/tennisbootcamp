@@ -72,6 +72,8 @@ export type InviteRow = {
   amountDueCents: number | null; // price − assessment credit; null once paid
   /** Waiting sign-up rows the coach may match to this paid seat (backlog #108). */
   unmatchedRows?: { id: string; participantName: string | null }[];
+  /** The seat's player as the server names it, or null when it names nobody (108b). */
+  seat_name?: string | null;
 };
 
 type SessionRow = {
@@ -501,7 +503,7 @@ export function InviteItem({
       {mode === "matching" && matching && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
           <p className="text-sm leading-relaxed text-white/80">
-            {matchSignupLine(matching.participantName, invite.participant_name ?? null)}
+            {matchSignupLine(matching.participantName, invite.seat_name ?? null)}
           </p>
           {error && <p className="text-sm text-red-300">{error}</p>}
           <div className="flex gap-2">
