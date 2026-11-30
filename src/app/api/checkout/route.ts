@@ -344,7 +344,7 @@ export async function POST(req: NextRequest) {
       });
       if (hold.status === "taken") {
         await ticket.release();
-        return NextResponse.json({ error: seatHeldError(cohort) }, { status: 409 });
+        return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });
       }
       if (hold.status === "held") {
         heldSeatIds = hold.seats.map((seat) => seat.id);

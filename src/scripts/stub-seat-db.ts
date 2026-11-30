@@ -15,7 +15,8 @@
 // src/components imports it.
 
 import Module from "node:module";
-import { planSeatClaim, type SeatHold } from "../lib/seatHolds";
+import { planSeatClaim, type OpenInvitation, type SeatHold } from "../lib/seatHolds";
+import { paidSeatCount } from "../lib/paidSeats";
 
 type Resolve = (this: unknown, request: string, ...rest: unknown[]) => string;
 type Row = Record<string, unknown>;
@@ -215,26 +216,49 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
       error: { code: "PGRST202", message: `Could not find the function public.${name} in the schema cache` },
     });
   }
+  // As the function does inside its lock: the paid seats from the database's
+  // own records (the larger of that and the caller's count), and the
+  // group's invitations.
+  const cohortId = String(args.p_cohort_id);
+  const invites = (tables.cohort_invites ?? []).filter((r) => r.cohort_id === cohortId);
+  const dbPaid = paidSeatCount(
+    invites.map((r) => ({
+      email: String(r.email ?? ""),
+      status: String(r.status ?? ""),
+      playerName:
+        ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ??
+        (r.player_name as string | null | undefined) ??
+        null,
+    })),
+    (tables.enrollments ?? [])
+      .filter((r) => r.cohort_id === cohortId)
+      .map((r) => ({
+        contact_email: (r.contact_email as string | null) ?? null,
+        participant_name: (r.participant_name as string | null) ?? null,
+        status: String(r.status ?? ""),
+      }))
+  );
   const plan = planSeatClaim(
     (tables.seat_holds ?? []) as SeatHold[],
     {
-      cohortId: String(args.p_cohort_id),
+      cohortId,
       email: String(args.p_email),
       kind: args.p_kind as "card" | "etransfer",
       seatKeys: args.p_seat_keys as string[],
       creditBookingIds: args.p_credit_ids as (string | null)[],
       capacityMax: Number(args.p_capacity),
-      paidSeats: Number(args.p_paid),
+      paidSeats: Math.max(Number(args.p_paid), dbPaid),
       expiresAt: new Date(String(args.p_expires_at)),
     },
     new Date(),
-    newId
+    newId,
+    invites as unknown as OpenInvitation[]
   );
   tables.seat_holds = plan.holds;
   return Promise.resolve({
     data: plan.held
       ? { held: true, seats: plan.seats.map((s) => ({ key: s.key, id: s.id, credit: s.creditBookingId })) }
-      : { held: false },
+      : { held: false, by: plan.by },
     error: null,
   });
 }

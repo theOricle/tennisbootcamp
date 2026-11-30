@@ -9,9 +9,17 @@
 //
 // A seat can leave two records: the invite it settled onto, and the
 // enrollment row the sign-up saved. They are the same seat, so they are
-// counted per contact email: the larger of that email's paid invites and its
-// paid enrollment rows (one per player's name, so a sign-up sent twice is not
-// two seats). A test payment (test_paid) is never a seat.
+// matched per contact email, by the player's name:
+//   - a paid row is a seat (one per player's name, so a sign-up sent twice is
+//     not two seats);
+//   - a paid invite that names a player with a paid row is that same seat;
+//   - a paid invite that names a player with no paid row is a seat of its
+//     own (the coach marked it paid and no sign-up row was saved), also when
+//     a sibling has a paid row;
+//   - a paid invite that names nobody is taken to be one of the paid rows
+//     that no named invite accounts for, and a seat of its own only when
+//     there are not enough of those.
+// A test payment (test_paid) is never a seat.
 //
 // Pure: no Supabase import. src/scripts/test-seats-and-counting.ts drives it.
 
@@ -55,21 +63,79 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
 
   const seats: PaidSeat[] = [];
   for (const [email, b] of byEmail) {
-    const count = Math.max(b.invites.length, b.rows.size);
-    // Names from the enrollment rows first (the family typed them), then the
-    // invites' players who are not among them, then seats with no name.
-    const names: (string | null)[] = [...b.rows.values()].filter((n): n is string => Boolean(n));
-    const have = new Set(names.map((n) => normalizeParticipantName(n)));
+    // The paid rows first, in the names the family typed.
+    const names: (string | null)[] = [...b.rows.values()];
+    const have = new Set(b.rows.keys());
+    // Then each invited player no paid row names, once.
+    let nameless = 0;
     for (const name of b.invites) {
-      if (names.length >= count) break;
-      if (!name || have.has(normalizeParticipantName(name))) continue;
+      const key = normalizeParticipantName(name);
+      if (!key) {
+        nameless += 1;
+        continue;
+      }
+      if (have.has(key)) continue;
+      have.add(key);
       names.push(name);
-      have.add(normalizeParticipantName(name));
     }
-    while (names.length < count) names.push(null);
-    for (const name of names.slice(0, count)) seats.push({ email, participantName: name });
+    // Then the invites that name nobody, beyond the rows no named invite
+    // accounts for.
+    const named = new Set(b.invites.map((n) => normalizeParticipantName(n)).filter(Boolean));
+    const unclaimedRows = [...b.rows.keys()].filter((key) => !named.has(key)).length;
+    for (let i = unclaimedRows; i < nameless; i++) names.push(null);
+    for (const name of names) seats.push({ email, participantName: name });
   }
   return seats;
+}
+
+// ─── Which sign-up rows one invite's payment moves ───────────────────────────
+
+/** Which of an email's sign-up rows a paid mark on one invite moves. */
+export type InviteRowPlan = {
+  /** The enrollment rows to move. */
+  ids: string[];
+  /**
+   * The same on the Sheet: every row for the email (`all`, as before the
+   * player's name was kept), the rows in one player's name, or none.
+   */
+  sheet: "all" | "none" | { name: string };
+};
+
+/**
+ * The coach marks one invite paid (or takes the mark back): only that
+ * invite's player's sign-up rows move. Before, every pending row for the
+ * email moved, so with two children on separate invites and one marked paid
+ * both read paid, both counted, and a block could confirm a seat early.
+ *
+ *   - The invite names its player: the rows in that name, and no others.
+ *   - It names nobody (an invitation sent to the email alone): the one row
+ *     that no other invite for the email names, when there is exactly one;
+ *     otherwise none, and the seat still counts through the paid invite.
+ *   - `namesStored` false is the database before migration 0014, with no
+ *     name on the invite to go by: every row for the email, as before.
+ */
+export function inviteRowPlan(input: {
+  namesStored: boolean;
+  /** The invite's player: the account's player, else the name kept on the seat. */
+  seatName: string | null | undefined;
+  /** The email's rows in the status being moved. */
+  rows: readonly { id: string; participant_name: string | null }[];
+  /** The players the email's other invites in this cohort name. */
+  otherNames: readonly (string | null | undefined)[];
+}): InviteRowPlan {
+  if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
+  const wanted = normalizeParticipantName(input.seatName);
+  if (wanted) {
+    return {
+      ids: input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted).map((r) => r.id),
+      sheet: { name: (input.seatName ?? "").trim() },
+    };
+  }
+  const taken = new Set(input.otherNames.map((n) => normalizeParticipantName(n)).filter(Boolean));
+  const free = input.rows.filter((r) => !taken.has(normalizeParticipantName(r.participant_name)));
+  if (free.length !== 1) return { ids: [], sheet: "none" };
+  const name = (free[0].participant_name ?? "").trim();
+  return { ids: [free[0].id], sheet: name ? { name } : input.rows.length === 1 ? "all" : "none" };
 }
 
 /** How many paid seats a group has: what the minimum-to-run is weighed against. */

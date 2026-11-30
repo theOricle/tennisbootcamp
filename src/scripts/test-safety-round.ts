@@ -1614,7 +1614,7 @@ sections.push(async function round2CreditWrite() {
     const etransfer = actions.slice(actions.indexOf("async function settleEtransferEnrollment("));
     const etransferBody = etransfer.slice(0, etransfer.indexOf("\n}\n"));
     const caught = etransferBody.indexOf("await markCreditApplied(credit.bookingId).catch(");
-    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, email, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
+    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
     check("the writer has these two callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 1]);
   }
 });

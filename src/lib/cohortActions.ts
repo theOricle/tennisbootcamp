@@ -25,7 +25,15 @@ import { cohortWhereLine } from "@/lib/locationCatalog";
 import { emailGroup } from "@/lib/groupForEmail";
 import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
 import { invitesAhead } from "@/lib/creditRules";
-import { paidSeatCount, paidSeatCounts, paidSeatList, type PaidEnrollment, type PaidInvite } from "@/lib/paidSeats";
+import {
+  inviteRowPlan,
+  paidSeatCount,
+  paidSeatCounts,
+  paidSeatList,
+  type InviteRowPlan,
+  type PaidEnrollment,
+  type PaidInvite,
+} from "@/lib/paidSeats";
 import { markInviteHoldPaid, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
@@ -1150,29 +1158,51 @@ async function sendMarkPaidReceipt(
  */
 async function setEnrollmentRowsStatus(
   cohortId: string,
-  email: string,
+  invite: InviteRef,
   from: string,
   to: string
-): Promise<void> {
-  const target = normalizeEmail(email);
-  if (!target) return;
+): Promise<InviteRowPlan> {
+  const nothing: InviteRowPlan = { ids: [], sheet: "none" };
+  const target = normalizeEmail(invite.email);
+  if (!target) return nothing;
   const supabase = createServiceClient();
   const { data, error } = await supabase
     .from("enrollments")
-    .select("id, contact_email")
+    .select("id, contact_email, participant_name")
     .eq("cohort_id", cohortId)
     .eq("status", from)
     .ilike("contact_email", ilikePattern(target));
   if (error) {
     console.error("Enrollment status read failed (non-blocking):", error.message);
-    return;
+    return nothing;
   }
-  const ids = rowsWithEmail(
-    (data ?? []) as { id: string; contact_email: string | null }[],
+  const rows = rowsWithEmail(
+    (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null }[],
     target,
     (r) => r.contact_email
-  ).map((r) => r.id);
-  if (ids.length === 0) return;
+  );
+  // Only this invite's player's rows (backlog #87), never a sibling's.
+  const namesStored = seatNamesStored([invite]);
+  const participant =
+    namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+  let otherNames: (string | null)[] = [];
+  if (namesStored) {
+    const { data: others } = await supabase
+      .from("cohort_invites")
+      .select("*")
+      .eq("cohort_id", cohortId)
+      .eq("email", target)
+      .neq("id", invite.id);
+    otherNames = ((others as InviteRef[] | null) ?? []).map((o) => o.player_name ?? null);
+  }
+  const plan = inviteRowPlan({
+    namesStored,
+    seatName: participant?.full_name ?? invite.player_name ?? null,
+    rows,
+    otherNames,
+  });
+  const ids = plan.ids;
+  if (ids.length === 0) return plan;
   const { error: updateError } = await supabase
     .from("enrollments")
     .update({ status: to })
@@ -1181,6 +1211,7 @@ async function setEnrollmentRowsStatus(
   if (updateError) {
     console.error("Enrollment status update failed (non-blocking):", updateError.message);
   }
+  return plan;
 }
 
 async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): Promise<void> {
@@ -1202,18 +1233,22 @@ async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): P
     );
   }
 
-  await setEnrollmentRowsStatus(cohortId, email, "pending", "paid");
+  const plan = await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");
 
-  // The Sheet flip is scoped to this player when the invite names one; the
-  // Supabase enrollments table has no participant column, so that update
-  // stays by cohort + email (noted under Known limits on PR #78).
-  const rows = await setEnrollmentStatusByEmail({
-    cohortId,
-    email,
-    from: ["pending", "pending_etransfer"],
-    to: "paid",
-    participantId,
-  });
+  // The Sheet flip is this player's rows too: by the participant id when a
+  // row carries it, else by the player's name; a sibling's row stays as it
+  // is (backlog #87). `all` is the database before migration 0014.
+  const rows =
+    plan.sheet === "none"
+      ? []
+      : await setEnrollmentStatusByEmail({
+          cohortId,
+          email,
+          from: ["pending", "pending_etransfer"],
+          to: "paid",
+          participantId,
+          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name }),
+        });
   if (credit) {
     for (const rowNumber of rows) {
       await setEnrollmentCredit(rowNumber, (credit.creditCents / 100).toFixed(2));
@@ -1251,13 +1286,19 @@ export async function adminMarkInviteUnpaid(
   if (!flipped) return { ok: false, error: "That invite changed state — refresh and try again." };
 
   if (invite.payment_method === "etransfer") {
-    await setEnrollmentRowsStatus(cohortId, invite.email, "paid", "pending");
-    await setEnrollmentStatusByEmail({
-      cohortId,
-      email: invite.email,
-      from: ["paid"],
-      to: "pending_etransfer",
-    });
+    // Only this invite's player's rows go back, never a paid sibling's.
+    const plan = await setEnrollmentRowsStatus(cohortId, invite, "paid", "pending");
+    if (plan.sheet !== "none") {
+      await setEnrollmentStatusByEmail({
+        cohortId,
+        email: invite.email,
+        from: ["paid"],
+        to: "pending_etransfer",
+        ...(plan.sheet === "all"
+          ? {}
+          : { participantId: invite.participant_id, playerName: plan.sheet.name }),
+      });
+    }
   }
   // The seat is no longer paid: its hold stands again until its own time
   // runs out, and the cohort pages show the count as it is now (backlog #87).

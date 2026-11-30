@@ -22,7 +22,7 @@ import {
   seatHeldGateLine,
   signupHoldLine,
 } from "@/lib/seatHolds";
-import { readHeldSeats } from "@/lib/seatHoldsDb";
+import { readHeldDetail } from "@/lib/seatHoldsDb";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { createClient } from "@/lib/supabase/server";
 import { accountCreditView, creditsForSeats } from "@/lib/assessmentCredit";
@@ -430,8 +430,15 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
   // checkout never reads "full". `held` is null until migration 0014 runs:
   // the count is then the paid seats alone, as before.
   const ownHoldIds = holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value);
-  const held = await readHeldSeats([cohort.id], ownHoldIds);
-  const heldByOthers = held?.[cohort.id] ?? 0;
+  // An open invitation holds a spot too, until it lapses, is declined or is
+  // paid; the visitor's own (the one they hold the link to, or any under
+  // their signed-in address) is theirs.
+  const held = await readHeldDetail([cohort.id], ownHoldIds, {
+    inviteIds: claimed ? [claimed.id] : [],
+    email: sessionEmail,
+  });
+  const heldDetail = held?.[cohort.id] ?? { paying: 0, invited: 0 };
+  const heldByOthers = heldDetail.paying + heldDetail.invited;
   const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers);
   if (seatsRemaining !== null && seatsRemaining <= 0) {
     // Full only because of held spots: say so, and when one can come back.
@@ -440,7 +447,11 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
       <FullGate
         eyebrow={group?.name ?? program?.title ?? cohort.programId}
         signedIn={Boolean(sessionEmail)}
-        heldLine={withoutHolds !== null && withoutHolds > 0 ? seatHeldGateLine(cohort) : null}
+        heldLine={
+          withoutHolds !== null && withoutHolds > 0
+            ? seatHeldGateLine(cohort, heldDetail.paying > 0 ? "payment" : "invite")
+            : null
+        }
       />
     );
   }

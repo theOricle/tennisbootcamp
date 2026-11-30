@@ -3,6 +3,8 @@ import { createServiceClient } from "@/lib/supabase/service";
 import {
   heldSeats,
   notSetUp,
+  openInvitations,
+  type OpenInvitation,
   reservedCredits,
   type ClaimedSeat,
   type SeatClaim,
@@ -50,15 +52,63 @@ export async function readSeatHolds(cohortIds: readonly string[]): Promise<SeatH
   }
 }
 
+/** The visitor's own: holds and invitations a page does not count against them. */
+export type OwnSeats = { inviteIds?: readonly string[]; email?: string | null };
+
+/** What holds a group's seats: people paying, and invited players inside their hold. */
+export type HeldDetail = { paying: number; invited: number };
+
+/**
+ * Held seats by group, split by what holds them. Null when holds are not set
+ * up (the invitations are then not counted either: the count is as it was).
+ */
+export async function readHeldDetail(
+  cohortIds: readonly string[],
+  exceptIds: readonly string[] = [],
+  own: OwnSeats = {}
+): Promise<Record<string, HeldDetail> | null> {
+  const holds = await readSeatHolds(cohortIds);
+  if (!holds) return null;
+  const ids = [...new Set(cohortIds.filter(Boolean))];
+  let invitations: OpenInvitation[] = [];
+  if (ids.length > 0) {
+    try {
+      const { data, error } = await createServiceClient()
+        .from("cohort_invites")
+        .select("id, cohort_id, email, status, expires_at")
+        .in("cohort_id", ids)
+        .eq("status", "invited");
+      if (error) logFailure("Open invitations read", error);
+      invitations = (data as OpenInvitation[] | null) ?? [];
+    } catch (err) {
+      console.error("Open invitations read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    }
+  }
+  const now = new Date();
+  const ownEmail = (own.email ?? "").trim().toLowerCase();
+  const ownIds = own.inviteIds ?? [];
+  return Object.fromEntries(
+    cohortIds.map((id) => [
+      id,
+      {
+        paying: heldSeats(holds, id, now, exceptIds),
+        invited: openInvitations(invitations, holds, id, now).filter(
+          (i) => !ownIds.includes(i.id) && !(ownEmail && i.email.trim().toLowerCase() === ownEmail)
+        ).length,
+      },
+    ])
+  );
+}
+
 /** Held seats by group, for a page's cards. Null when holds are not set up. */
 export async function readHeldSeats(
   cohortIds: readonly string[],
-  exceptIds: readonly string[] = []
+  exceptIds: readonly string[] = [],
+  own: OwnSeats = {}
 ): Promise<Record<string, number> | null> {
-  const holds = await readSeatHolds(cohortIds);
-  if (!holds) return null;
-  const now = new Date();
-  return Object.fromEntries(cohortIds.map((id) => [id, heldSeats(holds, id, now, exceptIds)]));
+  const detail = await readHeldDetail(cohortIds, exceptIds, own);
+  if (!detail) return null;
+  return Object.fromEntries(Object.entries(detail).map(([id, d]) => [id, d.paying + d.invited]));
 }
 
 /**
@@ -118,9 +168,13 @@ export const seatHoldStore: SeatHoldStore = {
       logFailure("Seat hold claim", error);
       return null;
     }
-    const answer = data as { held?: boolean; seats?: { key: string; id: string; credit: string | null }[] } | null;
+    const answer = data as {
+      held?: boolean;
+      by?: string;
+      seats?: { key: string; id: string; credit: string | null }[];
+    } | null;
     if (!answer || typeof answer.held !== "boolean") return null;
-    if (!answer.held) return { held: false };
+    if (!answer.held) return { held: false, by: answer.by === "invite" ? "invite" : "payment" };
     const seats: ClaimedSeat[] = (answer.seats ?? []).map((s) => ({
       key: s.key,
       id: s.id,

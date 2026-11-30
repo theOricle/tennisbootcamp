@@ -287,7 +287,18 @@ export type EnrollmentSheetSnapshot = { header: string[]; rows: string[][] };
  */
 export function enrollmentRowsToFlip(
   snapshot: EnrollmentSheetSnapshot,
-  params: { cohortId: string; email: string; from: string[]; participantId?: string | null }
+  params: {
+    cohortId: string;
+    email: string;
+    from: string[];
+    participantId?: string | null;
+    /**
+     * The one player whose rows may move (backlog #87): when no row carries
+     * the participant id, only rows in this name move, and never the whole
+     * household's. Left out, the pass falls back to every row, as before.
+     */
+    playerName?: string | null;
+  }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
   const emailCol = snapshot.header.indexOf("contact_email");
@@ -317,6 +328,12 @@ export function enrollmentRowsToFlip(
   if (scopeTo) {
     const scoped = pass(scopeTo);
     if (scoped.length > 0) return scoped;
+  }
+  const wanted = seatName(params.playerName);
+  if (wanted) {
+    const nameCol = snapshot.header.indexOf("participant_name");
+    if (nameCol === -1) return [];
+    return pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
   }
   return pass(null);
 }

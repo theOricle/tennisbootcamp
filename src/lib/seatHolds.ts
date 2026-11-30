@@ -107,6 +107,32 @@ export function heldSeats(
   return holds.filter((h) => h.cohort_id === cohortId && !exceptIds.includes(h.id) && holdCounts(h, now)).length;
 }
 
+/** The slice of an invitation the seat count reads. */
+export type OpenInvitation = { id: string; cohort_id: string; email: string; status: string; expires_at: string };
+
+/**
+ * The invitations that hold a seat: still invited, inside their hold, and
+ * not already counted through a live seat hold tied to them (an e-transfer
+ * on its way). An invited player is told "Your spot is held until …", so
+ * that spot counts against the group like any other held seat, until the
+ * invitation lapses, is declined or is paid (then the paid seat counts).
+ */
+export function openInvitations<T extends OpenInvitation>(
+  invitations: readonly T[],
+  holds: readonly SeatHold[],
+  cohortId: string,
+  now: Date
+): T[] {
+  const tied = new Set(holds.filter((h) => holdIsLive(h, now) && h.invite_id).map((h) => h.invite_id as string));
+  return invitations.filter(
+    (i) =>
+      i.cohort_id === cohortId &&
+      i.status === "invited" &&
+      new Date(i.expires_at).getTime() > now.getTime() &&
+      !tied.has(i.id)
+  );
+}
+
 /** Seats left: capacity, minus paid seats, minus held seats. Never below zero. */
 export function seatsLeft(input: { capacityMax: number; paidSeats: number; heldSeats?: number | null }): number {
   return Math.max(0, input.capacityMax - Math.max(0, input.paidSeats) - Math.max(0, input.heldSeats ?? 0));
@@ -129,8 +155,11 @@ export type SeatClaim = {
 
 export type ClaimedSeat = { key: string; id: string; creditBookingId: string | null };
 
+/** What stands in the way of a refused claim: an invited player's held spot, or someone paying. */
+export type SeatBlocker = "invite" | "payment";
+
 export type SeatClaimPlan =
-  | { held: false; holds: SeatHold[] }
+  | { held: false; by: SeatBlocker; holds: SeatHold[] }
   | { held: true; holds: SeatHold[]; seats: ClaimedSeat[] };
 
 /**
@@ -139,12 +168,19 @@ export type SeatClaimPlan =
  * player's own live hold is renewed. A $20 another open payment has reserved
  * is not given again: the seat is held without it. Answers the rows as they
  * stand after the claim.
+ *
+ * `invitations` are the group's invitations: each open one holds a seat too
+ * (openInvitations). The payer's own open invitations do not count against
+ * them, one for each seat they are claiming. `claim.paidSeats` is the paid
+ * count the function settles on: the larger of the caller's and the
+ * database's own, read inside the lock.
  */
 export function planSeatClaim(
   holds: readonly SeatHold[],
   claim: SeatClaim,
   now: Date,
-  newId: () => string
+  newId: () => string,
+  invitations: readonly OpenInvitation[] = []
 ): SeatClaimPlan {
   const email = claim.email.trim().toLowerCase();
   const credits = claim.creditBookingIds ?? [];
@@ -159,13 +195,16 @@ export function planSeatClaim(
       ? { ...h, status: "released" as const }
       : h
   );
-  if (claim.seatKeys.length === 0) return { held: false, holds: rows };
+  if (claim.seatKeys.length === 0) return { held: false, by: "payment", holds: rows };
 
   const others = rows.filter(
     (h) => h.cohort_id === claim.cohortId && holdCounts(h, now) && !(h.status === "held" && claim.seatKeys.some((k) => mine(h, k)))
   ).length;
-  if (Math.max(0, claim.paidSeats) + others + claim.seatKeys.length > claim.capacityMax) {
-    return { held: false, holds: rows };
+  const open = openInvitations(invitations, rows, claim.cohortId, now);
+  const own = open.filter((i) => i.email.trim().toLowerCase() === email).length;
+  const invited = open.length - Math.min(own, claim.seatKeys.length);
+  if (Math.max(0, claim.paidSeats) + others + invited + claim.seatKeys.length > claim.capacityMax) {
+    return { held: false, by: invited > 0 ? "invite" : "payment", holds: rows };
   }
 
   const seats: ClaimedSeat[] = [];
@@ -214,14 +253,14 @@ export function reservedCredits(holds: readonly SeatHold[], now: Date, exceptIds
 /** The store a claim goes through: the database (seatHoldsDb.ts), or rows in memory in `npm test`. */
 export type SeatHoldStore = {
   /** null: holds are not set up (the migration has not run) or could not be reached. */
-  claim(claim: SeatClaim): Promise<{ held: false } | { held: true; seats: ClaimedSeat[] } | null>;
+  claim(claim: SeatClaim): Promise<{ held: false; by?: SeatBlocker } | { held: true; seats: ClaimedSeat[] } | null>;
 };
 
 export type SeatHoldOutcome =
   /** Not set up: the route goes on as it did before holds, on the paid count alone. */
   | { status: "off" }
-  /** Someone else holds the seats this payment needs: refused before any money moves. */
-  | { status: "taken" }
+  /** Other people hold the seats this payment needs: refused before any money moves. */
+  | { status: "taken"; by: SeatBlocker }
   | { status: "held"; seats: ClaimedSeat[] };
 
 /**
@@ -237,7 +276,7 @@ export async function holdSeatsForPayment(store: SeatHoldStore, claim: SeatClaim
     return { status: "off" };
   }
   if (answer === null) return { status: "off" };
-  return answer.held ? { status: "held", seats: answer.seats } : { status: "taken" };
+  return answer.held ? { status: "held", seats: answer.seats } : { status: "taken", by: answer.by ?? "payment" };
 }
 
 /** A database answer that means "this table, column or function is not there yet". */
@@ -258,39 +297,50 @@ export function holdHoursLabel(hours: number): string {
   return h === 1 ? "1 hour" : `${h} hours`;
 }
 
-/** The slice of a block the hold wording reads: how it is paid, and how long an e-transfer is waited for. */
+/** The slice of a block the hold wording reads: how it is paid, and how long an invitation or an e-transfer is waited for. */
 export type HoldTerms = { paymentMode?: "card" | "etransfer" | null; inviteHoldHours?: number | null };
 
 const isEtransfer = (block: HoldTerms) => (block.paymentMode ?? "card") === "etransfer";
-const transferHours = (block: HoldTerms) => holdHoursLabel(block.inviteHoldHours ?? 48);
+const inviteHours = (block: HoldTerms) => holdHoursLabel(block.inviteHoldHours ?? 48);
+
+/**
+ * Why a spot is held, and the longest it can stay held, in one sentence
+ * pair. An invited player's spot and an e-transfer on its way last as long
+ * as an invitation does; a card checkout lasts as long as its hold row
+ * (CARD_HOLD_ROW_MINUTES, a few minutes past the time the payer is told).
+ */
+function heldBecause(block: HoldTerms, by: SeatBlocker, spot: string): string {
+  if (by === "invite") {
+    return `${spot} is held for an invited player. If they don't take it, the spot opens again within ${inviteHours(block)}.`;
+  }
+  return isEtransfer(block)
+    ? `${spot} is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within ${inviteHours(block)}.`
+    : `Someone else is paying for ${spot === "One" ? "one" : "the last spot in this group"}. If they don't finish, the spot opens again within ${CARD_HOLD_ROW_MINUTES} minutes.`;
+}
 
 /**
  * Sent back with a 409 when other people's held spots leave too few for this
  * payment: said before anything is created or any money moves, with when
- * the spot can come back.
+ * the spot can come back and the way to reach a person.
  */
-export function seatHeldError(block: HoldTerms): string {
-  return isEtransfer(block)
-    ? `There aren't enough open spots in this group right now. One is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within ${transferHours(block)}.`
-    : `There aren't enough open spots in this group right now. Someone else is paying for one. If they don't finish, the spot opens again within ${CARD_HOLD_MINUTES} minutes, so try again then.`;
+export function seatHeldError(block: HoldTerms, by: SeatBlocker = "payment"): string {
+  return `There aren't enough open spots in this group right now. ${heldBecause(block, by, "One")} Try again then, or email info@tennisbootcamp.ca.`;
 }
 
 /** The sign-up page's heading when every open spot is held and none is paid for yet. */
 export const SEAT_HELD_HEADING = "No open spots right now";
 
 /** Under that heading: why, and when a spot can come back. */
-export function seatHeldGateLine(block: HoldTerms): string {
-  return isEtransfer(block)
-    ? `The last spot in this group is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within ${transferHours(block)}.`
-    : `Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within ${CARD_HOLD_MINUTES} minutes, so check back then.`;
+export function seatHeldGateLine(block: HoldTerms, by: SeatBlocker = "payment"): string {
+  return heldBecause(block, by, "The last spot in this group");
 }
 
 /** Under "Continue to Payment" on a card group: how long the spot is held. */
 export const CARD_HOLD_LINE = `Your spot is held for ${CARD_HOLD_MINUTES} minutes once you continue to payment.`;
 
-/** On the e-transfer step: how long the spot is held once "I've sent the e-transfer" is tapped. */
+/** On the e-transfer step: how long the spot is held once "I've sent the e-transfer" is chosen. */
 export function etransferHoldLine(hours: number): string {
-  return `Your spot is held for ${holdHoursLabel(hours)} from when you tap "I've sent the e-transfer".`;
+  return `Choose "I've sent the e-transfer" and your spot is held for ${holdHoursLabel(hours)}.`;
 }
 
 /** The same step for an invited player, whose invitation already names the time. */

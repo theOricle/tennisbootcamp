@@ -34,6 +34,7 @@ import {
   heldSeats,
   holdIdsFromCookie,
   holdSeatsForPayment,
+  openInvitations,
   notSetUp,
   planSeatClaim,
   seatHeldError,
@@ -56,9 +57,10 @@ import { seatsFromSnapshot } from "../lib/seatCount";
 import { blockSeatsFromSnapshot } from "../lib/groupSeats";
 import { groupStatus } from "../lib/programCatalog";
 import { groupById } from "../content/programs";
-import { paidSeatCount, paidSeatList } from "../lib/paidSeats";
+import { inviteRowPlan, paidSeatCount, paidSeatList } from "../lib/paidSeats";
 import {
   adminMarkInvitePaid,
+  adminMarkInviteUnpaid,
   cohortMembers,
   inviteAmountDue,
   maybeConfirmCohort,
@@ -70,7 +72,7 @@ import {
 import { getCohortById } from "../lib/cohortsDb";
 import { creditsForSeats } from "../lib/assessmentCredit";
 import { decideCredits, invitesAhead, type CreditBooking } from "../lib/creditRules";
-import { pickEtransferSeat, seatNamesStored, seatsRefuse } from "../lib/enrollGate";
+import { enrollmentRowsToFlip, pickEtransferSeat, seatNamesStored, seatsRefuse } from "../lib/enrollGate";
 import { settleEnrollmentPayment, type SettlementDeps } from "../lib/paymentSettlement";
 import { enrollmentSessionParams } from "../lib/payments";
 import { etransferTally, settledFromAnswer } from "../lib/etransferHandoff";
@@ -160,8 +162,10 @@ async function main() {
     check("one hold exists for the group", rowsOf("seat_holds").filter((h) => h.status === "held").length === 1);
     const third = await pay("c@example.com", "Sam Lee");
     check("a third person is refused too, while it is held", third.status === "taken");
-    check("the refusal says someone is paying and when the spot comes back", seatHeldError({ paymentMode: "card" }).includes("Someone else is paying for one") && seatHeldError({ paymentMode: "card" }).includes(`within ${CARD_HOLD_MINUTES} minutes`));
-    check("…on an e-transfer group, by the group's own hold time", seatHeldError({ paymentMode: "etransfer", inviteHoldHours: 48 }).includes("within 48 hours"));
+    check("the refusal says someone is paying, the real time the spot can come back, and the way to a person", seatHeldError({ paymentMode: "card" }) === `There aren't enough open spots in this group right now. Someone else is paying for one. If they don't finish, the spot opens again within ${CARD_HOLD_ROW_MINUTES} minutes. Try again then, or email info@tennisbootcamp.ca.` && CARD_HOLD_ROW_MINUTES === 35);
+    check("…on an e-transfer group, by the group's own hold time", seatHeldError({ paymentMode: "etransfer", inviteHoldHours: 48 }) === "There aren't enough open spots in this group right now. One is held while another player's e-transfer arrives. If it doesn't arrive, the spot opens again within 48 hours. Try again then, or email info@tennisbootcamp.ca.");
+    check("…and when an invited player's spot is in the way, it says that", seatHeldError({ paymentMode: "card", inviteHoldHours: 48 }, "invite") === "There aren't enough open spots in this group right now. One is held for an invited player. If they don't take it, the spot opens again within 48 hours. Try again then, or email info@tennisbootcamp.ca.");
+    check("no refusal names a gesture or promises a time shorter than the hold", [seatHeldError({}), seatHeldError({}, "invite"), seatHeldGateLine({}), etransferHoldLine(48), CARD_HOLD_LINE].every((line) => !/\b(tap|click)\b/i.test(line)) && !seatHeldError({}).includes(`within ${CARD_HOLD_MINUTES} minutes`));
 
     const holder = first.status === "held" ? "a@example.com" : "b@example.com";
     const again = await pay(holder, holder === "a@example.com" ? "Maya Chen" : "Leo Park");
@@ -354,6 +358,86 @@ async function main() {
     const list = read("src/app/api/admin/cohorts/route.ts");
     const detail = read("src/app/api/admin/cohorts/[id]/route.ts");
     check("the coach's list and the block's page read that count", list.includes("await paidSeatsByCohort(ids)") && detail.includes("paidCount: members.length") && detail.includes("paidPlayers: members.map("));
+  }
+
+  console.log("Two siblings on separate invites: marking one paid counts one");
+  {
+    setMigrated(true);
+    const invite = (id: string, name: string, at: string) => ({
+      id, cohort_id: "sib2", email: "family@example.com", user_id: null, participant_id: null, token: `t-${id}`, status: "invited", invited_at: at, expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: name, paid_at: null, player_name: name,
+    });
+    setTables({
+      cohorts: [cohortRow("sib2", { payment_mode: "etransfer", capacity_min: 2 })],
+      cohort_invites: [invite("iMaya", "Maya Chen", "2026-11-28T10:00:00.000Z"), invite("iLeo", "Leo Chen", "2026-11-28T10:01:00.000Z")],
+      enrollments: [
+        { id: "eMaya", cohort_id: "sib2", contact_email: "Family@example.com", participant_name: "Maya Chen", status: "pending", user_id: null },
+        { id: "eLeo", cohort_id: "sib2", contact_email: "family@example.com", participant_name: "Leo Chen", status: "pending", user_id: null },
+      ],
+      cohort_sessions: [], assessment_bookings: [], seat_holds: [],
+    });
+    const status = (id: string) => rowsOf("enrollments").find((r) => r.id === id)?.status;
+    const first = await quiet(() => adminMarkInvitePaid("sib2", "iMaya", "received"));
+    check("the marked child's sign-up row reads paid, the sibling's stays pending", first.ok && status("eMaya") === "paid" && status("eLeo") === "pending", [status("eMaya"), status("eLeo")]);
+    check("one of two siblings marked paid counts 1", (await paidSeatsIn("sib2")) === 1);
+    const one = await quiet(() => cohortMembers("sib2"));
+    check("…and only that child is on the confirm and Cancel lists", one.map((m) => m.participantName).join() === "Maya Chen", one);
+    check("…so a block that needs two is not confirmed, and has no class dates", rowsOf("cohorts")[0].status === "inviting" && rowsOf("cohort_sessions").length === 0);
+    const second = await quiet(() => adminMarkInvitePaid("sib2", "iLeo", null));
+    check("both marked paid count 2, and the block confirms with its dates", second.ok && status("eLeo") === "paid" && (await paidSeatsIn("sib2")) === 2 && rowsOf("cohorts")[0].status === "confirmed" && rowsOf("cohort_sessions").length === 6);
+    const undo = await quiet(() => adminMarkInviteUnpaid("sib2", "iLeo"));
+    check("taking one mark back moves only that child's row", undo.ok && status("eLeo") === "pending" && status("eMaya") === "paid" && (await paidSeatsIn("sib2")) === 1);
+
+    const rows = [{ id: "a", participant_name: "Maya Chen" }, { id: "b", participant_name: "Leo Chen" }];
+    check("plan: a named invite moves its player's rows only, on the Sheet too", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: " maya  chen ", rows, otherNames: ["Leo Chen"] })) === JSON.stringify({ ids: ["a"], sheet: { name: "maya  chen" } }));
+    check("plan: an invite that names nobody takes the one row no other invite names", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: ["Leo Chen"] }).ids.join() === "a");
+    check("plan: …and none when it cannot tell whose row is whose", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).ids.length === 0 && inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).sheet === "none");
+    check("plan: before migration 0014 every row for the email moves, as it did", JSON.stringify(inviteRowPlan({ namesStored: false, seatName: null, rows, otherNames: [] })) === JSON.stringify({ ids: ["a", "b"], sheet: "all" }));
+    const snapshot = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["sib2", "Maya Chen", "family@example.com", "pending_etransfer", ""], ["sib2", "Leo Chen", "family@example.com", "pending_etransfer", ""]] };
+    check("the Sheet flip by name moves one child's row", enrollmentRowsToFlip(snapshot, { cohortId: "sib2", email: "family@example.com", from: ["pending_etransfer"], playerName: "leo chen" }).join() === "3");
+    check("…and without a name it moves both, as before", enrollmentRowsToFlip(snapshot, { cohortId: "sib2", email: "family@example.com", from: ["pending_etransfer"] }).join() === "2,3");
+
+    const coachMarked = { email: "family@example.com", status: "paid", playerName: "Maya Chen" };
+    const siblingWalkIn = { contact_email: "family@example.com", participant_name: "Leo Chen", status: "paid" };
+    check("a coach-marked invite with no row plus a sibling's walk-in row counts 2", paidSeatCount([coachMarked], [siblingWalkIn]) === 2 && paidSeatList([coachMarked], [siblingWalkIn]).map((s) => s.participantName).sort().join() === "Leo Chen,Maya Chen");
+    check("…and an invite that names nobody is still one of the paid rows, not a seat more", paidSeatCount([{ email: "family@example.com", status: "paid" }], [siblingWalkIn]) === 1);
+  }
+
+  console.log("An open invitation holds its spot");
+  {
+    const invitation = (id: string, email: string, over: Record<string, unknown> = {}) => ({
+      id, cohort_id: "inv", email, user_id: null, participant_id: null, token: `t-${id}`, status: "invited", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: null, payment_note: null, paid_at: null, player_name: null, ...over,
+    });
+    setTables({ cohorts: [cohortRow("inv", { capacity_max: 2 })], cohort_invites: [invitation("i1", "invited@example.com")], enrollments: [], seat_holds: [] });
+    const claimFor = (email: string, key: string, paidSeats = 1) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "inv", email, kind: "card", seatKeys: [key], capacityMax: 2, paidSeats, expiresAt: inMinutes(35) });
+    // Capacity 2, one paid, one open invitation: nothing is open.
+    const held = await readHeldSeats(["inv"]);
+    check("the cards and the sign-up page count the invitation as a held spot", held?.inv === 1 && seatsFromSnapshot(sheet("inv", 1), "inv", 2, held?.inv ?? 0) === 0);
+    const walkIn = await claimFor("walkin@example.com", "n:walk");
+    check("a walk-in is refused the spot, and told an invited player holds it", walkIn.status === "taken" && walkIn.by === "invite");
+    check("the invited player's own page does not count their invitation against them", (await readHeldSeats(["inv"], [], { inviteIds: ["i1"] }))?.inv === 0 && (await readHeldSeats(["inv"], [], { email: "Invited@example.com" }))?.inv === 0);
+    const invited = await claimFor("invited@example.com", "n:kid");
+    check("the invited player is never refused by it", invited.status === "held");
+    if (invited.status === "held") await linkSeatHold(invited.seats[0].id, { inviteId: "i1" });
+    check("an invitation with a live hold tied to it counts once", (await readHeldSeats(["inv"]))?.inv === 1);
+
+    setTables({ cohorts: [cohortRow("inv", { capacity_max: 2 })], cohort_invites: [invitation("i1", "invited@example.com", { expires_at: inMinutes(-1).toISOString() }), invitation("i2", "no@example.com", { status: "declined" })], enrollments: [], seat_holds: [] });
+    check("a lapsed or declined invitation holds nothing", (await readHeldSeats(["inv"]))?.inv === 0 && (await claimFor("walkin@example.com", "n:walk")).status === "held");
+    setTables({ cohorts: [cohortRow("inv", { capacity_max: 2 })], cohort_invites: [invitation("i1", "invited@example.com", { status: "paid", player_name: "Kid" })], enrollments: [], seat_holds: [] });
+    check("a paid invitation is a paid seat, counted once, not a held one", (await readHeldSeats(["inv"]))?.inv === 0 && (await paidSeatsIn("inv")) === 1);
+    const open = [invitation("a", "x@example.com"), invitation("b", "y@example.com", { expires_at: inMinutes(-1).toISOString() })] as never[];
+    check("the rule: only invitations still inside their hold", openInvitations(open, [], "inv", new Date()).length === 1);
+  }
+
+  console.log("The paid count is read inside the seat lock");
+  {
+    // The caller's count (the Sheet) says nobody has paid: a flip failed, or the webhook is late.
+    setTables({ cohorts: [cohortRow("lock", { capacity_max: 2 })], cohort_invites: [{ id: "p", cohort_id: "lock", email: "a@example.com", status: "paid", user_id: null, participant_id: null, player_name: "Maya Chen", expires_at: inMinutes(600).toISOString() }], enrollments: [{ id: "e", cohort_id: "lock", contact_email: "b@example.com", participant_name: "Ivy Stone", status: "paid" }], seat_holds: [] });
+    const stale = await holdSeatsForPayment(seatHoldStore, { cohortId: "lock", email: "c@example.com", kind: "card", seatKeys: ["n:new"], capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("two paid seats on record fill a group of two, whatever the caller counted", stale.status === "taken" && stale.by === "payment");
+    const sql = read("supabase/migrations/0014_seat_holds.sql");
+    check("the function counts paid seats itself, after taking the lock, and goes by the larger", sql.indexOf("pg_advisory_xact_lock(") < sql.indexOf("into v_db_paid") && sql.includes("if greatest(p_paid, v_db_paid, 0) + v_others + v_invited + v_want > p_capacity then"));
+    check("…and the open invitations, less the payer's own", sql.includes("v_invited := v_invited - least(v_own, v_want);") && sql.includes("and i.status = 'invited'\n     and i.expires_at > v_now"));
   }
 
   // ─── 3. One $20, once ──────────────────────────────────────────────────────
@@ -555,18 +639,18 @@ async function main() {
   console.log("The sign-up page says how long the spot is held");
   {
     check("a card group: under the payment button", signupHoldLine({ holdsOn: true, block: { paymentMode: "card" } }) === CARD_HOLD_LINE && CARD_HOLD_LINE === "Your spot is held for 30 minutes once you continue to payment.");
-    check("an e-transfer group: by its own hold hours", signupHoldLine({ holdsOn: true, block: { paymentMode: "etransfer", inviteHoldHours: 48 } }) === "Your spot is held for 48 hours from when you tap \"I've sent the e-transfer\"." && etransferHoldLine(1).includes("for 1 hour "));
+    check("an e-transfer group: by its own hold hours, in the button's own words", signupHoldLine({ holdsOn: true, block: { paymentMode: "etransfer", inviteHoldHours: 48 } }) === "Choose \"I've sent the e-transfer\" and your spot is held for 48 hours." && etransferHoldLine(1).endsWith("for 1 hour."));
     check("an invited player: by their invitation's deadline", signupHoldLine({ holdsOn: true, block: { paymentMode: "etransfer" }, invitedUntil: "Fri, Nov 27, 6pm" }) === "Your spot is held until Fri, Nov 27, 6pm.");
     const details = { amount: `$${(PRICE / 100).toFixed(2)} CAD`, breakdown: null, recipientEmail: "pay@example.com", memo: "Leo Chen – Winter A" };
     const withLine = words(renderToStaticMarkup(createElement(EtransferStep, { details, cardOffer: false, submitting: false, onPayByCard: () => {}, holdLine: etransferHoldLine(48) })));
-    check("the e-transfer step shows it", withLine.includes("Send an Interac e-transfer with the details below. Your spot is held for 48 hours from when you tap \"I've sent the e-transfer\". Once the coach confirms the transfer arrived, you're in, and the confirmation email follows."), withLine);
+    check("the e-transfer step shows it", withLine.includes("Send an Interac e-transfer with the details below. Choose \"I've sent the e-transfer\" and your spot is held for 48 hours. Once the coach confirms the transfer arrived, you're in, and the confirmation email follows."), withLine);
     const asBefore = words(renderToStaticMarkup(createElement(EtransferStep, { details, cardOffer: false, submitting: false, onPayByCard: () => {} })));
     check("…and reads as it did while holds are not set up", asBefore.includes("Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in"));
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("a card group shows the line on the step with \"Continue to Payment\"", wizard.includes("{isConsentStep && !etransfer && holdLine && ("));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
-    check("the page counts other people's held seats, never the visitor's own", page.includes("holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value)") && page.includes("readHeldSeats([cohort.id], ownHoldIds)") && page.includes("getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers)"));
-    check("full only by held spots: the page says so, and when one comes back", page.includes("heldLine={withoutHolds !== null && withoutHolds > 0 ? seatHeldGateLine(cohort) : null}") && SEAT_HELD_HEADING === "No open spots right now" && seatHeldGateLine({ paymentMode: "card" }) === "Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within 30 minutes, so check back then.");
+    check("the page counts other people's held seats and open invitations, never the visitor's own", page.includes("holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value)") && page.includes("readHeldDetail([cohort.id], ownHoldIds, {\n    inviteIds: claimed ? [claimed.id] : [],\n    email: sessionEmail,\n  })") && page.includes("getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers)"));
+    check("full only by held spots: the page says so, and when one comes back", page.includes("? seatHeldGateLine(cohort, heldDetail.paying > 0 ? \"payment\" : \"invite\")") && SEAT_HELD_HEADING === "No open spots right now" && seatHeldGateLine({ paymentMode: "card" }) === "Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within 35 minutes." && seatHeldGateLine({ inviteHoldHours: 48 }, "invite") === "The last spot in this group is held for an invited player. If they don't take it, the spot opens again within 48 hours.");
   }
 
   console.log("The payment routes hold the seat before anything is created");
@@ -574,7 +658,7 @@ async function main() {
     const order = (source: string, ...marks: string[]) => marks.every((m, i) => source.indexOf(m) !== -1 && (i === 0 || source.indexOf(marks[i - 1]) < source.indexOf(m)));
     const checkout = read("src/app/api/checkout/route.ts");
     check("card: the paid count, then the hold, then the rows and the Stripe session", order(checkout, "seatsRefuse(seatsRemaining, players.length)", "holdSeatsForPayment(seatHoldStore", "saveEnrollmentToSupabase(", "createCheckoutSession("));
-    check("card: a taken seat is a 409 with the reason, and the try is given back", /if \(hold\.status === "taken"\) \{\s*await ticket\.release\(\);\s*return NextResponse\.json\(\{ error: seatHeldError\(cohort\) \}, \{ status: 409 \}\);/.test(checkout));
+    check("card: a taken seat is a 409 with the reason, and the try is given back", /if \(hold\.status === "taken"\) \{\s*await ticket\.release\(\);\s*return NextResponse\.json\(\{ error: seatHeldError\(cohort, hold\.by\) \}, \{ status: 409 \}\);/.test(checkout));
     check("card: only the $20s the hold kept come off", checkout.includes("seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null") && order(checkout, "holdSeatsForPayment(seatHoldStore", "const discountCents = Math.min("));
     check("card: the checkout carries the holds and closes in time; a failure or a test run gives them back", checkout.includes("seatHoldIds: heldSeatIds,") && checkout.includes("expiresAt: sessionExpiresAt,") && order(checkout, "to: \"test_paid\",", "await releaseSeatHolds(heldSeatIds);") && /catch \(err\) \{\s*\/\/[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(checkout));
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");

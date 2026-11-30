@@ -10,7 +10,9 @@
 --    both use the same $20.
 -- 2. public.claim_seat_holds(): the one place a hold is taken. It runs under
 --    a lock for the group, so two people at the last seat are answered one
---    after the other: the first gets the hold, the second gets none.
+--    after the other: the first gets the hold, the second gets none. Inside
+--    the lock it also counts the group's paid seats from the database's own
+--    records, and the invitations still inside their hold.
 -- 3. cohort_invites.player_name: the player a seat is for, kept apart from
 --    payment_note, which the coach's "Mark paid" note replaces.
 --
@@ -58,19 +60,33 @@ alter table public.cohort_invites add column if not exists player_name text;
 
 -- Take a hold for each seat of one payment, or none at all.
 --
---   p_paid      the group's paid seats, as the caller counted them
+--   p_paid      the group's paid seats, as the caller counted them; the
+--               function counts them again from the paid invites and paid
+--               enrollment rows, inside the lock, and goes by the larger
 --   p_capacity  the group's most players
 --   p_seat_keys one entry per player; p_credit_ids the $20 each one takes off
 --               (null for none), in the same order
 --
--- Answers {"held": false} when the seats do not fit, and otherwise
+-- Answers {"held": false, "by": "invite" | "payment"} when the seats do not
+-- fit ("invite": an invited player's held spot is in the way), and otherwise
 -- {"held": true, "seats": [{"key", "id", "credit"}]}. "credit" is null when
 -- the $20 asked for is already reserved by another open payment.
 --
--- Counted against the group: every other live hold, and every hold paid in
--- the last minute (so a count the caller read a moment before that payment
--- landed cannot free its seat early). A person's own live hold for the same
--- player is renewed, never counted twice.
+-- Counted against the group:
+--   - its paid seats (above);
+--   - every other live hold, and every hold paid in the last minute (so a
+--     payment that is landing right now cannot be missed between its two
+--     records). A person's own live hold for the same player is renewed,
+--     never counted twice;
+--   - every invitation still inside its hold (status 'invited', not yet
+--     expired) that no live hold is tied to: an invited player is told the
+--     spot is held, so nobody else's hold may take it. The payer's own
+--     invitations do not count against them, one for each seat claimed.
+--
+-- A paid seat, by contact email (the rule of src/lib/paidSeats.ts): each
+-- paid enrollment row, one per player's name; each paid invite that names a
+-- player with no such row; and each paid invite that names nobody, beyond
+-- the rows no named invite accounts for.
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
   p_email       text,
@@ -87,13 +103,16 @@ declare
   v_now     timestamptz := clock_timestamp();
   v_want    integer := coalesce(cardinality(p_seat_keys), 0);
   v_others  integer;
+  v_db_paid integer;
+  v_invited integer;
+  v_own     integer;
   v_credit  uuid;
   v_id      uuid;
   v_seats   jsonb := '[]'::jsonb;
   i         integer;
 begin
   if v_want = 0 then
-    return jsonb_build_object('held', false);
+    return jsonb_build_object('held', false, 'by', 'payment');
   end if;
 
   -- One claim at a time for a group.
@@ -115,8 +134,51 @@ begin
        or (h.status = 'paid' and h.paid_at > v_now - interval '60 seconds')
      );
 
-  if greatest(p_paid, 0) + v_others + v_want > p_capacity then
-    return jsonb_build_object('held', false);
+  -- The paid seats, from the database's own records.
+  with inv as (
+    select lower(trim(i.email)) as e,
+           nullif(lower(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n
+      from public.cohort_invites i
+      left join public.participants p on p.id = i.participant_id
+     where i.cohort_id = p_cohort_id and i.status = 'paid'
+  ),
+  rws as (
+    select distinct lower(trim(en.contact_email)) as e,
+           lower(regexp_replace(trim(coalesce(en.participant_name, '')), '\s+', ' ', 'g')) as n
+      from public.enrollments en
+     where en.cohort_id = p_cohort_id and en.status = 'paid'
+       and coalesce(trim(en.contact_email), '') <> ''
+  ),
+  named as (select distinct e, n from inv where n is not null),
+  emails as (select e from inv union select e from rws)
+  select coalesce(sum(
+           (select count(*) from rws r where r.e = k.e)
+           + (select count(*) from named a where a.e = k.e
+                 and not exists (select 1 from rws r where r.e = a.e and r.n = a.n))
+           + greatest(
+               (select count(*) from inv i where i.e = k.e and i.n is null)
+               - (select count(*) from rws r where r.e = k.e
+                     and not exists (select 1 from named a where a.e = r.e and a.n = r.n)),
+               0)
+         ), 0)::integer
+    into v_db_paid
+    from emails k;
+
+  -- The invitations still inside their hold, less the payer's own.
+  select count(*), count(*) filter (where lower(trim(i.email)) = p_email)
+    into v_invited, v_own
+    from public.cohort_invites i
+   where i.cohort_id = p_cohort_id
+     and i.status = 'invited'
+     and i.expires_at > v_now
+     and not exists (
+       select 1 from public.seat_holds h
+        where h.invite_id = i.id and h.status = 'held' and h.expires_at > v_now
+     );
+  v_invited := v_invited - least(v_own, v_want);
+
+  if greatest(p_paid, v_db_paid, 0) + v_others + v_invited + v_want > p_capacity then
+    return jsonb_build_object('held', false, 'by', case when v_invited > 0 then 'invite' else 'payment' end);
   end if;
 
   for i in 1 .. v_want loop
