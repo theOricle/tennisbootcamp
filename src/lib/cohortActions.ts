@@ -127,36 +127,8 @@ function fmtDateShort(iso: string): string {
   });
 }
 
-const DAY_PLURAL: Record<string, string> = {
-  Mon: "Mondays",
-  Tue: "Tuesdays",
-  Wed: "Wednesdays",
-  Thu: "Thursdays",
-  Fri: "Fridays",
-  Sat: "Saturdays",
-  Sun: "Sundays",
-};
-
-/** "Tuesdays & Thursdays 6–7pm" from a cohort's weekly slots. */
-export function cohortDayTimeLabel(cohort: Cohort): string {
-  if (cohort.sessions.length === 0) return "Schedule to be confirmed";
-  const days = cohort.sessions
-    .map((s) => DAY_PLURAL[s.day] ?? s.day)
-    .join(" & ");
-  const first = cohort.sessions[0];
-  return `${days} ${fmtTime(first.start)}–${fmtTime(first.end)}`;
-}
-
 function programTitle(programId: string): string {
   return programs.find((p) => p.id === programId)?.title ?? programId;
-}
-
-/** "3.0" for a single-level band, "3.0–3.5" for a spread, null when untiered. */
-export function cohortLevelLabel(cohort: Cohort): string | null {
-  const min = cohort.levelMin ?? cohort.levelMax;
-  const max = cohort.levelMax ?? cohort.levelMin;
-  if (min == null || max == null) return null;
-  return min === max ? min.toFixed(1) : `${min.toFixed(1)}–${max.toFixed(1)}`;
 }
 
 // ─── Invites ──────────────────────────────────────────────────────────────────

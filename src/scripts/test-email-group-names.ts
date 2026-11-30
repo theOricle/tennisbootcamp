@@ -6,22 +6,24 @@
 // dates ("Jan 16 – Feb 20"); never the coach's block label ("Winter
 // Saturday") or the start date the coach typed ("Jan 11").
 //
-//   1. Each family email, rendered with the group as its send passes it, and
-//      with the block's label and typed date passed too, as the callers did
-//      before #109: the card's name in the subject (the cancellation's
-//      subject names only the session's date, as before), the card's name,
-//      class days and dates in the HTML and the text alike, and neither the
-//      label nor the typed date anywhere but in the e-transfer message, which
-//      keeps the label word for word: the coach matches payments by it.
+//   1. Each family email, rendered with the group as its send passes it: the
+//      card's name in the subject (the cancellation's subject names only the
+//      session's date, as before), the card's name, class days and dates in
+//      the HTML and the text alike, and neither the label nor the typed date
+//      anywhere but in the e-transfer message, which keeps the label word for
+//      word: the coach matches payments by it. A cancelled session's email
+//      names the group and its class days and never the card's dates: a
+//      make-up moves the end, and the make-up line says where to.
 //   2. A name a person typed, and the group itself, stay text in the HTML.
 //   3. emailGroup reads the card itself: for each block, what its card on
 //      /programs shows (groupCards), on the planned lineup or off it, twice a
 //      week, by approval, into a new year; and a name that still reads for a
 //      block with no class, no start date, no group card, or none at all.
-//   4. Every family send takes the group and no block label; cohortActions,
-//      the account emails and the three routes that send them pass
-//      emailGroup(cohort), to the same people as before; the coach's own
-//      emails keep the label; this script is in the npm test chain.
+//   4. Every family builder and send requires the group and takes no block
+//      label; cohortActions, the account emails and the three routes that send
+//      them pass emailGroup(cohort), to the same people as before; the old
+//      first-slot and band labels are gone; the coach's own emails keep the
+//      label; this script is in the npm test chain.
 //
 // Sections 3 and 4 load emailGroup through import(), so sections 1 and 2
 // still run, and fail check by check, on a checkout from before #109.
@@ -120,68 +122,78 @@ check(
   JSON.stringify(CARD)
 );
 
-/** The values the callers passed before #109: the block's label, its first slot and the typed start date. */
-const BEFORE = {
-  levelLabel: "1.0–1.5",
-  programTitle: "Adult Bootcamps",
-  cohortLabel: LABEL,
-  dayTimeLabel: "Saturdays 12–1pm",
-  startDateLabel: TYPED_START,
-};
 const MEMO = etransferMemo("Leo Reyes", LABEL);
 const SESSIONS = ["Sat Jan 16 · 12–1pm", "Sat Jan 23 · 12–1pm", "Sat Jan 30 · 12–1pm"];
 const ENROLL_URL = "https://tennisbootcamp.ca/enroll/c-winter-saturday?invite=tok123";
 const SETUP_LINK = "https://tennisbootcamp.ca/auth/callback?token_hash=abc&type=invite&next=/set-password";
 
+/**
+ * A render that throws, as a builder from before #109 does without the
+ * block's label, fails its own checks with the error instead of stopping
+ * the script.
+ */
+const safely = (build: () => EmailBody): EmailBody => {
+  try {
+    return build();
+  } catch (err) {
+    const failed = `(render failed: ${err instanceof Error ? err.message : String(err)})`;
+    return { subject: failed, html: failed, text: failed };
+  }
+};
+
 const invite = (group: EmailGroup, participantName: string | null = "Leo Reyes") =>
-  buildCohortInviteEmail({
-    participantName,
-    tierNames: ["Beginner"],
-    ...BEFORE,
-    group,
-    weeks: 6,
-    priceCents: COHORT_TOTAL_CENTS,
-    creditCents: 0,
-    holdHours: 48,
-    enrollUrl: ENROLL_URL,
-  });
+  safely(() =>
+    buildCohortInviteEmail({
+      participantName,
+      tierNames: ["Beginner"],
+      group,
+      weeks: 6,
+      priceCents: COHORT_TOTAL_CENTS,
+      creditCents: 0,
+      holdHours: 48,
+      enrollUrl: ENROLL_URL,
+    })
+  );
 const confirmed = (group: EmailGroup, participantName: string | null = "Leo Reyes") =>
-  buildCohortConfirmedEmail({ participantName, ...BEFORE, group, sessionLines: SESSIONS });
+  safely(() => buildCohortConfirmedEmail({ participantName, group, sessionLines: SESSIONS }));
 const cancelled = (group: EmailGroup, makeup = true) =>
-  buildSessionCancelledEmail({
-    cohortLabel: LABEL,
-    group,
-    dateLabel: "Saturday, January 23",
-    reasonLine: "Weather made the courts unplayable.",
-    makeup: makeup ? { dateLabel: "Saturday, February 27", newEndDateLabel: "Saturday, February 27" } : null,
-    makeupMaxWeeks: 2,
-  });
+  safely(() =>
+    buildSessionCancelledEmail({
+      group,
+      dateLabel: "Saturday, January 23",
+      reasonLine: "Weather made the courts unplayable.",
+      makeup: makeup ? { dateLabel: "Saturday, February 27", newEndDateLabel: "Saturday, February 27" } : null,
+      makeupMaxWeeks: 2,
+    })
+  );
 const etransfer = (group: EmailGroup, firstName = "Leo") =>
-  buildEtransferInstructionsEmail({
-    firstName,
-    ...BEFORE,
-    group,
-    priceCents: COHORT_TOTAL_CENTS,
-    creditCents: 0,
-    amountCents: COHORT_TOTAL_CENTS,
-    recipientEmail: "pay@example.com",
-    memo: MEMO,
-    cardUrl: null,
-  });
+  safely(() =>
+    buildEtransferInstructionsEmail({
+      firstName,
+      group,
+      priceCents: COHORT_TOTAL_CENTS,
+      creditCents: 0,
+      amountCents: COHORT_TOTAL_CENTS,
+      recipientEmail: "pay@example.com",
+      memo: MEMO,
+      cardUrl: null,
+    })
+  );
 const received = (group: EmailGroup, participantName: string | null = "Leo Reyes") =>
-  buildPaymentReceivedEmail({ participantName, ...BEFORE, group, amountCents: COHORT_TOTAL_CENTS });
+  safely(() => buildPaymentReceivedEmail({ participantName, programTitle: "Adult Bootcamps", group, amountCents: COHORT_TOTAL_CENTS }));
 const enrolled = (group: EmailGroup, paid: boolean, participantName: string | null = "Leo Reyes", name = "Maya Reyes") =>
-  buildEnrolledEmail({ name, participantName, ...BEFORE, group, paid });
+  safely(() => buildEnrolledEmail({ name, participantName, group, paid }));
 const setup = (group: EmailGroup, paid: boolean, playerNames: string[] = ["Leo Reyes"]) =>
-  buildAccountSetupEmail({ playerNames, ...BEFORE, group, paid, link: SETUP_LINK });
+  safely(() => buildAccountSetupEmail({ playerNames, group, paid, link: SETUP_LINK }));
 
 // ─── 1. Each family email ─────────────────────────────────────────────────────
 
-const EMAILS: { name: string; email: EmailBody; subjectNamesGroup: boolean; memo?: string }[] = [
+/** What each email shows of the group: a cancellation, its name and class days and never the card's dates. */
+const EMAILS: { name: string; email: EmailBody; subjectNamesGroup: boolean; memo?: string; noDates?: boolean }[] = [
   { name: "the invitation", email: invite(CARD), subjectNamesGroup: true },
   { name: "“You're in” when the group confirms", email: confirmed(CARD), subjectNamesGroup: true },
-  { name: "a session cancelled, with its make-up", email: cancelled(CARD), subjectNamesGroup: false },
-  { name: "a session cancelled, past the make-up cap", email: cancelled(CARD, false), subjectNamesGroup: false },
+  { name: "a session cancelled, with its make-up", email: cancelled(CARD), subjectNamesGroup: false, noDates: true },
+  { name: "a session cancelled, past the make-up cap", email: cancelled(CARD, false), subjectNamesGroup: false, noDates: true },
   { name: "the e-transfer instructions", email: etransfer(CARD), subjectNamesGroup: true, memo: MEMO },
   { name: "the payment confirmation", email: received(CARD), subjectNamesGroup: true },
   { name: "“You're enrolled”, paid", email: enrolled(CARD, true), subjectNamesGroup: true },
@@ -191,15 +203,21 @@ const EMAILS: { name: string; email: EmailBody; subjectNamesGroup: boolean; memo
 ];
 
 console.log("Each family email names the group as its card does, with the card's class days and dates");
-for (const { name, email, subjectNamesGroup, memo } of EMAILS) {
+for (const { name, email, subjectNamesGroup, memo, noDates } of EMAILS) {
   const shown = visibleText(email.html);
-  const facts = [CARD.name, CARD.days ?? "(no days)", CARD.dates ?? "(no dates)"];
+  const facts = noDates ? [CARD.name, CARD.days ?? "(no days)"] : [CARD.name, CARD.days ?? "(no days)", CARD.dates ?? "(no dates)"];
+  if (noDates) {
+    check(
+      `${name}: never the card's dates, which a make-up would contradict`,
+      ![email.subject, shown, email.text].some((s) => s.includes(CARD.dates ?? "(no dates)") || s.includes("Feb 20"))
+    );
+  }
   check(
     `${name}: the subject ${subjectNamesGroup ? "names the group as its card does" : "names the session's date and no block"}`,
     subjectNamesGroup ? email.subject.includes(CARD.name) && !email.subject.includes(LABEL) : !email.subject.includes(LABEL),
     email.subject
   );
-  check(`${name}: the HTML names the group, its class days and its dates`, facts.every((f) => shown.includes(f)), shown.slice(0, 400));
+  check(`${name}: the HTML names the group, its class days${noDates ? "" : " and its dates"}`, facts.every((f) => shown.includes(f)), shown.slice(0, 400));
   check(`${name}: the text says the same`, facts.every((f) => email.text.includes(f)), email.text.slice(0, 400));
   // The label shows only where the e-transfer message carries it.
   const labels = count(email.subject, LABEL) + count(shown, LABEL) + count(email.text, LABEL);
@@ -254,10 +272,20 @@ console.log("The words, subject and body");
 {
   const e = cancelled(CARD);
   check(
-    "a cancelled session: the headline names the group, the card's class days and dates under it",
-    visibleText(e.html).includes("Saturday, January 23's Beginner Adult Bootcamp session is cancelled. Saturdays 12–1pm, Jan 16 – Feb 20 Weather made") &&
-      e.text.startsWith("Saturday, January 23's Beginner Adult Bootcamp session is cancelled.\nSaturdays 12–1pm, Jan 16 – Feb 20\n\nWeather made"),
+    "a cancelled session: the headline names the group, its class days alone on the line under it",
+    visibleText(e.html).includes("Saturday, January 23's Beginner Adult Bootcamp session is cancelled. Saturdays 12–1pm Weather made") &&
+      e.text.startsWith("Saturday, January 23's Beginner Adult Bootcamp session is cancelled.\nSaturdays 12–1pm\n\nWeather made"),
     e.text.slice(0, 200)
+  );
+  check(
+    "a cancelled session with a make-up: one end date, the new one, on the make-up's line",
+    e.text.includes("Make-up: Saturday, February 27, same time. Your cohort now ends Saturday, February 27.") &&
+      count(e.text, "ends") === 1 && count(visibleText(e.html), "ends") === 1 && !/Feb 20|February 20/.test(e.text + visibleText(e.html))
+  );
+  const credit = cancelled(CARD, false);
+  check(
+    "a cancelled session past the cap, after earlier make-ups: no end date at all, so none can be stale",
+    !/Feb 20|February 20|ends/.test(credit.text + visibleText(credit.html)) && credit.text.includes("converts to a credit toward your next program")
   );
   check("a cancelled session: the subject and the make-up are as before", e.subject === "Saturday, January 23's session is cancelled — your make-up is set" && e.text.includes("Make-up: Saturday, February 27, same time."));
 }
@@ -322,7 +350,8 @@ console.log("A block with no class set yet: the group's name alone, and no empty
       invite(bare).text.includes("  Schedule: 6 weeks\n  Where:") &&
       !received(bare).text.includes("Schedule:") &&
       confirmed(bare).text.includes("The Beginner Adult Bootcamp reached its minimum. Every session") &&
-      etransfer(bare).text.includes("To finish enrolling in the Beginner Adult Bootcamp, send")
+      etransfer(bare).text.includes("To finish enrolling in the Beginner Adult Bootcamp, send") &&
+      cancelled(bare).text.startsWith("Saturday, January 23's Beginner Adult Bootcamp session is cancelled.\n\nWeather made")
   );
 }
 
@@ -337,7 +366,7 @@ console.log("The coach's own emails keep the block's label");
 console.log("A name a person typed, and the group itself, stay text in the HTML");
 {
   const HOSTILE = ['<a href="https://x.test">x</a>', "<img src=x>", '"><b>'];
-  const MARKED: EmailGroup = { name: "<b>Beginner</b> Adult Bootcamp", days: "Saturdays <i>12–1pm</i>", dates: "Jan 16 & Feb 20" };
+  const MARKED: EmailGroup = { name: "<b>Beginner</b> Adult Bootcamp", days: "Saturdays & Sundays <i>12–1pm</i>", dates: "Jan 16 & Feb 20" };
   for (const who of HOSTILE) {
     const all: [string, EmailBody][] = [
       ["invitation", invite(MARKED, who)],
@@ -350,7 +379,7 @@ console.log("A name a person typed, and the group itself, stay text in the HTML"
     ];
     const live = all.filter(([, e]) => liveInputTags(e.html).length > 0).map(([n]) => n);
     check(`${who}: no link, image, bold or italic from it is live`, live.length === 0, live.join(", "));
-    const hidden = all.filter(([, e]) => !visibleText(e.html).includes(MARKED.name) || !visibleText(e.html).includes("Jan 16 & Feb 20")).map(([n]) => n);
+    const hidden = all.filter(([, e]) => !visibleText(e.html).includes(MARKED.name) || !visibleText(e.html).includes("Saturdays & Sundays <i>12–1pm</i>")).map(([n]) => n);
     check(`${who}: the group shows in the inbox as text`, hidden.length === 0, hidden.join(", "));
     const subjects = all.filter(([, e]) => /&(?:amp|lt|gt|quot|#39);/.test(e.subject)).map(([n]) => n);
     check(`${who}: the subject keeps it as typed`, subjects.length === 0, subjects.join(", "));
@@ -391,17 +420,32 @@ import("../lib/groupForEmail")
   })
   .catch((err) => check("emailGroup loads from src/lib/groupForEmail.ts", false, err instanceof Error ? err.message : String(err)))
   .then(() => {
-    console.log("Every family send takes the group, and every caller passes emailGroup(cohort)");
-    const email = read("src/lib/email.ts");
-    /** One send in src/lib/email.ts, from its signature to the next export. */
-    const send = (name: string) => {
-      const at = email.indexOf(`export async function ${name}(`);
+    console.log("Every family builder and send requires the group, and every caller passes emailGroup(cohort)");
+    /** One exported function in a source, from its signature to the next export. */
+    const part = (src: string, start: string) => {
+      const at = src.indexOf(start);
       if (at < 0) return "";
-      const next = email.indexOf("\nexport ", at + 1);
-      return email.slice(at, next < 0 ? undefined : next);
+      const next = src.indexOf("\nexport ", at + 1);
+      return src.slice(at, next < 0 ? undefined : next);
     };
+    const OLD_NAMING = /cohortLabel|startDateLabel|dayTimeLabel|levelLabel/;
+    const bodies = read("src/lib/emailBodies.ts");
+    const BUILDERS = [
+      "export type CohortInviteParams",
+      "export function buildCohortConfirmedEmail(",
+      "export function buildSessionCancelledEmail(",
+      "export function buildEtransferInstructionsEmail(",
+      "export function buildPaymentReceivedEmail(",
+      "export function buildEnrolledEmail(",
+      "export function buildAccountSetupEmail(",
+    ];
+    for (const start of BUILDERS) {
+      const body = part(bodies, start);
+      check(`${start.replace(/^export (type|function) /, "").replace("(", "")}: requires the group, and names no block any other way`, /\n\s+group: EmailGroup;/.test(body) && !OLD_NAMING.test(body));
+    }
+    check("no builder reads a group that may be missing", !/group\?: EmailGroup/.test(bodies) && !OLD_NAMING.test(part(bodies, "export function buildCohortInviteEmail(")));
+    const email = read("src/lib/email.ts");
     const FAMILY = [
-      "sendCohortInviteEmail",
       "sendCohortConfirmedEmail",
       "sendSessionCancelledEmail",
       "sendEtransferInstructionsEmail",
@@ -409,17 +453,14 @@ import("../lib/groupForEmail")
       "sendEnrolledEmail",
       "sendAccountSetupEmail",
     ];
+    check("sendCohortInviteEmail: the invitation's own params, which require the group", part(email, "export async function sendCohortInviteEmail(").includes("params: CohortInviteParams & {"));
     for (const name of FAMILY) {
-      const body = send(name);
-      const noLabel =
-        name === "sendCohortInviteEmail"
-          ? /Omit<\s*CohortInviteParams,[^>]*"cohortLabel"[^>]*"startDateLabel"/.test(body)
-          : !body.includes("cohortLabel") && !body.includes("startDateLabel");
-      check(`${name}: requires the group and takes no block label or typed date`, /\n\s+group: EmailGroup;/.test(body) && noLabel);
+      const body = part(email, `export async function ${name}(`);
+      check(`${name}: requires the group and takes no block label or typed date`, /\n\s+group: EmailGroup;/.test(body) && !OLD_NAMING.test(body));
     }
     check(
       "the coach's own sends keep the block's label",
-      send("sendEtransferPendingAdminEmail").includes("cohortLabel: string;") && read("src/lib/emailBodies.ts").includes("export function buildPaymentUnmatchedAdminEmail(params: {\n  sessionId: string;\n  cohortLabel: string;")
+      part(email, "export async function sendEtransferPendingAdminEmail(").includes("cohortLabel: string;") && bodies.includes("export function buildPaymentUnmatchedAdminEmail(params: {\n  sessionId: string;\n  cohortLabel: string;")
     );
 
     const actions = read("src/lib/cohortActions.ts");
@@ -445,6 +486,7 @@ import("../lib/groupForEmail")
     }
     check("cohortActions: the e-transfer message is built from the block's label, as before", actions.includes("const memo = etransferMemo(params.participantName, cohort.label);") && call("sendEtransferInstructionsEmail").includes("memo,"));
     check("cohortActions: the coach's e-transfer note keeps the label", call("sendEtransferPendingAdminEmail").includes("cohortLabel: cohort.label,"));
+    check("cohortActions: the old first-slot and band labels are gone", !/cohortDayTimeLabel|cohortLevelLabel|DAY_PLURAL/.test(actions));
 
     const accounts = read("src/lib/supabase/enrollmentActions.ts");
     check(

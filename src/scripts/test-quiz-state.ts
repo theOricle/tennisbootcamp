@@ -287,19 +287,22 @@ check("the players phrase", playersPhrase(["Maya"]) === "Maya" && playersPhrase(
 
 console.log("Set up your account (the guest enrollment's one account email)");
 {
-  const paid = buildAccountSetupEmail({ playerNames: ["Maya Chen", "Leo Chen"], programTitle: "Youth Bootcamps", cohortLabel: "Fall A", paid: true, link: "https://tennisbootcamp.ca/auth/callback?token_hash=x&type=invite&next=/set-password" });
-  check("the subject states the fact and names the players", paid.subject === "Set up your account: Maya Chen and Leo Chen are enrolled in Fall A");
-  check("the body names every player, the group and the payment", paid.text.includes("Maya Chen and Leo Chen are enrolled in Youth Bootcamps — Fall A, and the payment is in."));
+  // The group as its card names it (backlog #109), as every send passes it.
+  const youth = { name: "Novice Youth Bootcamp", days: "Saturdays 1–2pm", dates: "Jan 16 – Feb 20" };
+  const adult = { name: "Beginner Adult Bootcamp", days: "Saturdays 12–1pm", dates: "Jan 16 – Feb 20" };
+  const paid = buildAccountSetupEmail({ playerNames: ["Maya Chen", "Leo Chen"], group: youth, paid: true, link: "https://tennisbootcamp.ca/auth/callback?token_hash=x&type=invite&next=/set-password" });
+  check("the subject states the fact and names the players", paid.subject === "Set up your account: Maya Chen and Leo Chen are enrolled in the Novice Youth Bootcamp");
+  check("the body names every player, the group and the payment", paid.text.includes("Maya Chen and Leo Chen are enrolled in the Novice Youth Bootcamp (Saturdays 1–2pm, Jan 16 – Feb 20), and the payment is in."));
   check("it says why there is an account and what the dashboard shows", paid.text.includes("We created a Tennis Bootcamp account for this email address.") && paid.text.includes("every session date"));
   check("the link is the button, HTML and text alike", paid.html.includes('href="https://tennisbootcamp.ca/auth/callback?token_hash=x&type=invite&next=/set-password"') && paid.text.includes("Set your password: https://tennisbootcamp.ca/auth/callback?token_hash=x"));
   check("the way to a new link is named", paid.text.includes("Forgot password?"));
   check("an activation link: no commercial footer", !(paid.html + paid.text).includes(senderLine()) && !(paid.html + paid.text).includes("Don't want"));
   check("signed by the coaching team, HTML and text alike", paid.html.includes(`<strong style="color:#fff;">${SIGN_OFF_NAME}</strong>`) && paid.text.includes(`See you on the court,\n${SIGN_OFF_NAME}`));
   check("speaks as we, never I", !/\bI\b|\bme\b/.test(paid.text.replace(/https?:\S+/g, "")));
-  const held = buildAccountSetupEmail({ playerNames: ["Maya Chen"], programTitle: "Adult Bootcamps", cohortLabel: "Fall B", paid: false, link: "https://tennisbootcamp.ca/auth/x" });
-  check("an e-transfer on its way reads as a held spot, one player singular", held.subject === "Set up your account: the spot for Maya Chen in Fall B is held" && held.text.includes("Maya Chen is down for Adult Bootcamps — Fall B. Once your e-transfer arrives"));
-  const nameless = buildAccountSetupEmail({ playerNames: [], programTitle: "Adult Bootcamps", cohortLabel: "Fall B", paid: true, link: "https://tennisbootcamp.ca/auth/x" });
-  check("no name on the row still reads", nameless.subject === "Set up your account: you're enrolled in Fall B" && nameless.text.includes("You are enrolled in Adult Bootcamps — Fall B"));
+  const held = buildAccountSetupEmail({ playerNames: ["Maya Chen"], group: adult, paid: false, link: "https://tennisbootcamp.ca/auth/x" });
+  check("an e-transfer on its way reads as a held spot, one player singular", held.subject === "Set up your account: the spot for Maya Chen in the Beginner Adult Bootcamp is held" && held.text.includes("Maya Chen is down for the Beginner Adult Bootcamp (Saturdays 12–1pm, Jan 16 – Feb 20). Once your e-transfer arrives"));
+  const nameless = buildAccountSetupEmail({ playerNames: [], group: adult, paid: true, link: "https://tennisbootcamp.ca/auth/x" });
+  check("no name on the row still reads", nameless.subject === "Set up your account: you're enrolled in the Beginner Adult Bootcamp" && nameless.text.includes("You are enrolled in the Beginner Adult Bootcamp"));
   check("no retired tier name, no coach named", !/\b(Love|Deuce|Match Point|Grand Slam|Sina|Kassaian)\b|Head Coach/.test(paid.html + paid.text + held.text));
 }
 

@@ -494,16 +494,18 @@ check("5.5 reads as High Performance with the next step, not the top", insideTop
 const childComplete = buildAssessmentCompleteEmail({ name: "Maya Chen", participantName: "Leo Chen", levelLabel: "2.5", coachNote: "—" });
 check("a child's result greets the holder and names the player", childComplete.html.includes("Leo's read from the court is in, Maya.") && childComplete.html.includes("Leo is in the Novice tier.") && !childComplete.html.includes("Nice work out there from"));
 check("tierStandingLine and tierLineTable", tierStandingLine("2.5") === "Tier 2 of 5. Halfway to Intermediate. Next tier at 3.0." && tierStandingLine("") === "" && (tierLineTable(2.5).match(/bgcolor="#AEBBCD"/g) ?? []).length === 2 && (tierLineTable(7).match(/bgcolor="#E3C46F"/g) ?? []).length === 5 && (tierLineTable(7).match(/bgcolor="#1C2A3C"/g) ?? []).length === 0);
-const inviteBase = { participantName: "Alex Kim", levelLabel: "3.0", tierNames: ["Intermediate"], programTitle: "Adult Bootcamps", cohortLabel: "Fall A", dayTimeLabel: "Saturdays 9–10am", startDateLabel: "Oct 17", weeks: 6, priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=tok" };
-check("invite subject leads with the tier (D9)", cohortInviteSubject(inviteBase) === "Alex's Intermediate group (3.0) is forming — Saturdays 9–10am, starts Oct 17");
-check("invite subject: a spread, and the holder's own", cohortInviteSubject({ ...inviteBase, levelLabel: "3.0–4.5", tierNames: ["Intermediate", "Advanced"] }).startsWith("Alex's Intermediate – Advanced group (3.0–4.5) is forming") && cohortInviteSubject({ ...inviteBase, participantName: null }).startsWith("Your Intermediate group (3.0) is forming"));
-check("invite subject: an untiered cohort names the program", cohortInviteSubject({ ...inviteBase, levelLabel: null, tierNames: [] }) === "Alex's Adult Bootcamps group is forming — Saturdays 9–10am, starts Oct 17");
+// The group as its card names it (backlog #109): its title leads with the level, as the tier led before (D9).
+const inviteGroup = { name: "Intermediate Adult Bootcamp", days: "Saturdays 9–10am", dates: "Oct 17 – Nov 21" };
+const inviteBase = { participantName: "Alex Kim", tierNames: ["Intermediate"], group: inviteGroup, weeks: 6, priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=tok" };
+check("invite subject leads with the level, in the group's name (D9)", cohortInviteSubject(inviteBase) === "Alex's Intermediate Adult Bootcamp is forming: Saturdays 9–10am, Oct 17 – Nov 21");
+check("invite subject: a spread keeps the group's one name, and the holder's own reads Your", buildCohortInviteEmail({ ...inviteBase, tierNames: ["Intermediate", "Advanced"] }).subject.startsWith("Alex's Intermediate Adult Bootcamp is forming") && cohortInviteSubject({ ...inviteBase, participantName: null }).startsWith("Your Intermediate Adult Bootcamp is forming"));
+check("invite subject: a block for any level names its card's group", buildCohortInviteEmail({ ...inviteBase, tierNames: [], group: { ...inviteGroup, name: "Adult Bootcamp" } }).subject === "Alex's Adult Bootcamp is forming: Saturdays 9–10am, Oct 17 – Nov 21");
 const invite = buildCohortInviteEmail(inviteBase);
-const spreadInvite = buildCohortInviteEmail({ ...inviteBase, levelLabel: "3.0–4.5", tierNames: ["Intermediate", "Advanced"] });
+const spreadInvite = buildCohortInviteEmail({ ...inviteBase, tierNames: ["Intermediate", "Advanced"] });
 check("invite: the chip separator is a real colour, not template text", spreadInvite.html.includes(`<span style="color:${INK_MUTED};margin:0 6px;">–</span>`) && !spreadInvite.html.includes("${"));
-check("invite chip carries a 16px emblem img with empty alt", invite.html.includes("/tier-emblem/intermediate") && invite.html.includes('width="16"') && invite.html.includes('alt=""') && invite.html.includes("Alex's Intermediate group (3.0) is forming."));
-const confirmed = buildCohortConfirmedEmail({ cohortLabel: "Fall A", programTitle: "Adult Bootcamps", startDateLabel: "Oct 17", sessionLines: ["Sat Oct 17 · 9–10am"] });
-const received = buildPaymentReceivedEmail({ programTitle: "Adult Bootcamps", cohortLabel: "Fall A", amountCents: 21000 });
+check("invite chip carries a 16px emblem img with empty alt", invite.html.includes("/tier-emblem/intermediate") && invite.html.includes('width="16"') && invite.html.includes('alt=""') && invite.html.includes("Alex's Intermediate Adult Bootcamp is forming."));
+const confirmed = buildCohortConfirmedEmail({ group: inviteGroup, sessionLines: ["Sat Oct 17 · 9–10am"] });
+const received = buildPaymentReceivedEmail({ programTitle: "Adult Bootcamps", group: inviteGroup, amountCents: 21000 });
 for (const [label, email] of [["quiz", quizTier], ["assessment complete", complete], ["cohort confirmed", confirmed], ["payment received", received]] as const) {
   check(`${label} email links the dashboard in HTML and text`, email.html.includes(`href="${DASHBOARD_URL}"`) && email.html.includes("See it on your dashboard") && email.text.includes(`See it on your dashboard: ${DASHBOARD_URL}`));
   check(`${label} email has no rgba text colour (L22)`, !/color:\s*rgba\(/.test(email.html));

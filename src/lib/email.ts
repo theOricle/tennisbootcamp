@@ -187,14 +187,9 @@ export async function sendAssessmentRequestAdminEmail(params: {
  * so the invitee sees which tier band the group is for.
  */
 export async function sendCohortInviteEmail(
-  params: Omit<
-    CohortInviteParams,
-    "group" | "levelLabel" | "programTitle" | "cohortLabel" | "dayTimeLabel" | "startDateLabel"
-  > & {
+  params: CohortInviteParams & {
     /** The account holder — every email goes to them. */
     to: string;
-    /** The group as its card names it, with its class days and dates. */
-    group: EmailGroup;
   }
 ): Promise<void> {
   const { to, ...rest } = params;

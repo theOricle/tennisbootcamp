@@ -233,6 +233,9 @@ const recommendation = {
   reason: "",
 } as unknown as Recommendation;
 
+/** The group as its card names it (backlog #109), as every send passes it. */
+const GROUP = { name: "Intermediate Adult Bootcamp", days: "Saturdays 9–10am", dates: "Oct 17 – Nov 21" };
+
 const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
   [
     "quiz result",
@@ -269,12 +272,8 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     () =>
       buildCohortInviteEmail({
         participantName: null,
-        levelLabel: "3.0",
         tierNames: ["Intermediate"],
-        programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A",
-        dayTimeLabel: "Saturdays 9–10am",
-        startDateLabel: "Oct 17",
+        group: GROUP,
         weeks: 6,
         priceCents: 21000,
         creditCents: 2000,
@@ -287,9 +286,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     "cohort confirmed",
     () =>
       buildCohortConfirmedEmail({
-        cohortLabel: "Fall A",
-        programTitle: "Adult Bootcamps",
-        startDateLabel: "Oct 17",
+        group: GROUP,
         sessionLines: ["Sat Oct 17 · 9–10am"],
       }),
     UNSUB_GENERAL,
@@ -298,7 +295,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     "session cancelled (make-up)",
     () =>
       buildSessionCancelledEmail({
-        cohortLabel: "Fall A",
+        group: GROUP,
         dateLabel: "Saturday, October 24",
         reasonLine: "Rain closed the courts.",
         makeup: { dateLabel: "Saturday, November 28", newEndDateLabel: "November 28" },
@@ -310,7 +307,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     "session cancelled (credit)",
     () =>
       buildSessionCancelledEmail({
-        cohortLabel: "Fall A",
+        group: GROUP,
         dateLabel: "Saturday, October 24",
         reasonLine: "Rain closed the courts.",
         makeup: null,
@@ -323,8 +320,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     () =>
       buildEtransferInstructionsEmail({
         firstName: "Maya",
-        programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A",
+        group: GROUP,
         priceCents: 21000,
         creditCents: 0,
         amountCents: 21000,
@@ -339,7 +335,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     () =>
       buildPaymentReceivedEmail({
         programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A",
+        group: GROUP,
         amountCents: 21000,
       }),
     UNSUB_GENERAL,
@@ -349,8 +345,7 @@ const PLAYER_EMAILS: [string, () => EmailBody, string][] = [
     () =>
       buildEnrolledEmail({
         name: "Maya Chen",
-        programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A",
+        group: GROUP,
         paid: true,
       }),
     UNSUB_GENERAL,
@@ -367,8 +362,7 @@ const NO_FOOTER_EMAILS: [string, () => EmailBody][] = [
     () =>
       buildAccountSetupEmail({
         playerNames: ["Maya Chen"],
-        programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A",
+        group: GROUP,
         paid: true,
         link: "https://tennisbootcamp.ca/auth/x",
       }),

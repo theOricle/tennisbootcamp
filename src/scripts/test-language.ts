@@ -194,6 +194,8 @@ check("site meta: no placement line, or the team's", !/\bplaces? (you|them|every
 
 console.log("Emails: the coaching team signs, and nobody says I");
 const recommendation = { program: { title: "Adult Bootcamps" }, score: 1, reason: "" } as unknown as Recommendation;
+/** The group as its card names it (backlog #109), as every send passes it. */
+const GROUP = { name: "Intermediate Adult Bootcamp", days: "Saturdays 9–10am", dates: "Oct 17 – Nov 21" };
 const EMAILS: [string, () => EmailBody][] = [
   ["password link", () => buildLinkEmail("Set your password", "https://tennisbootcamp.ca/auth/x", "set your password")],
   ["quiz result", () => buildRecommendationEmail("Maya Chen", [recommendation], "Novice")],
@@ -206,24 +208,23 @@ const EMAILS: [string, () => EmailBody][] = [
     "cohort invitation",
     () =>
       buildCohortInviteEmail({
-        participantName: "Alex Kim", levelLabel: "3.0", tierNames: ["Intermediate"], programTitle: "Adult Bootcamps",
-        cohortLabel: "Fall A", dayTimeLabel: "Saturdays 9–10am", startDateLabel: "Oct 17", weeks: 6,
+        participantName: "Alex Kim", tierNames: ["Intermediate"], group: GROUP, weeks: 6,
         priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=t",
       }),
   ],
-  ["cohort confirmed", () => buildCohortConfirmedEmail({ cohortLabel: "Fall A", programTitle: "Adult Bootcamps", startDateLabel: "Oct 17", sessionLines: ["Sat Oct 17 · 9–10am"] })],
-  ["session cancelled", () => buildSessionCancelledEmail({ cohortLabel: "Fall A", dateLabel: "Saturday, October 24", reasonLine: "Rain.", makeup: null, makeupMaxWeeks: 2 })],
+  ["cohort confirmed", () => buildCohortConfirmedEmail({ group: GROUP, sessionLines: ["Sat Oct 17 · 9–10am"] })],
+  ["session cancelled", () => buildSessionCancelledEmail({ group: GROUP, dateLabel: "Saturday, October 24", reasonLine: "Rain.", makeup: null, makeupMaxWeeks: 2 })],
   [
     "e-transfer instructions",
     () =>
       buildEtransferInstructionsEmail({
-        firstName: "Maya", programTitle: "Adult Bootcamps", cohortLabel: "Fall A", priceCents: 21000, creditCents: 0,
+        firstName: "Maya", group: GROUP, priceCents: 21000, creditCents: 0,
         amountCents: 21000, recipientEmail: "info@tennisbootcamp.ca", memo: "TB-FALLA-MAYA", cardUrl: "https://tennisbootcamp.ca/enroll/abc",
       }),
   ],
-  ["payment received", () => buildPaymentReceivedEmail({ programTitle: "Adult Bootcamps", cohortLabel: "Fall A", amountCents: 21000 })],
-  ["you're enrolled", () => buildEnrolledEmail({ name: "Maya Chen", programTitle: "Adult Bootcamps", cohortLabel: "Fall A", paid: false })],
-  ["set up your account", () => buildAccountSetupEmail({ playerNames: ["Maya Chen", "Leo Chen"], programTitle: "Youth Bootcamps", cohortLabel: "Fall A", paid: false, link: "https://tennisbootcamp.ca/auth/x" })],
+  ["payment received", () => buildPaymentReceivedEmail({ programTitle: "Adult Bootcamps", group: GROUP, amountCents: 21000 })],
+  ["you're enrolled", () => buildEnrolledEmail({ name: "Maya Chen", group: GROUP, paid: false })],
+  ["set up your account", () => buildAccountSetupEmail({ playerNames: ["Maya Chen", "Leo Chen"], group: { ...GROUP, name: "Novice Youth Bootcamp" }, paid: false, link: "https://tennisbootcamp.ca/auth/x" })],
 ];
 check('the sign-off is "The Tennis Bootcamp coaching team"', SIGN_OFF_NAME === "The Tennis Bootcamp coaching team");
 const SENDER = senderLine();
@@ -251,8 +252,9 @@ check(
   const [, buildInvite] = EMAILS.find(([n]) => n === "cohort invitation")!;
   const invite = buildInvite();
   check(
-    'cohort invitation: "an Adult Bootcamps group", HTML and text alike',
-    invite.html.includes("We've built an Adult Bootcamps group") && invite.text.includes("We've built an Adult Bootcamps group") && !/built a Adult/.test(invite.html + invite.text),
+    "cohort invitation: the group by its card's name, then \"this group\", HTML and text alike (backlog #109)",
+    invite.html.includes("Alex's Intermediate Adult Bootcamp is forming.") && invite.text.startsWith("Alex's Intermediate Adult Bootcamp is forming.") &&
+      invite.html.includes("We've built this group around") && invite.text.includes("We've built this group around"),
   );
 }
 
