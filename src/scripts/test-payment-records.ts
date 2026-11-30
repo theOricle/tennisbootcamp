@@ -122,6 +122,9 @@ import { SEAT_HELD_HEADING, seatHeldGateLine } from "../lib/seatHolds";
 import { buildEtransferInstructionsEmail, etransferEmailHoldLine } from "../lib/emailBodies";
 import { etransferHeldUntil } from "../lib/seatHolds";
 import { fmtHoldDeadline } from "../lib/dashboardState";
+import { adminMatchSignup, listInvites, unmatchedSignups } from "../lib/cohortActions";
+import { MATCH_SIGNUP_CONFIRM, MATCH_SIGNUP_LEAD, accountRowsWithPaidSeats, paidInviteOf } from "../lib/paidSeats";
+import { enrollmentState } from "../lib/dashboardState";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1241,6 +1244,130 @@ async function main() {
 
     const actions = read("src/lib/cohortActions.ts");
     check("the step hands the email that time, in words", actions.includes("heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,") && read("src/app/api/enroll/etransfer/route.ts").includes("holdExpiresAt: holdExpiresAt.toISOString(),"));
+  }
+
+  console.log("\n17. Counting and record leftovers: a paid seat is counted, seen and written as paid, and no sibling's row moves");
+  {
+    const EMAIL = "parent@example.com";
+    const invite = (id: string, over: Record<string, unknown> = {}) => ({
+      id,
+      cohort_id: "left",
+      email: EMAIL,
+      status: "invited",
+      token: `t-${id}`,
+      expires_at: inMinutes(600).toISOString(),
+      invited_at: "2026-11-20T10:00:00.000Z",
+      payment_method: null,
+      payment_note: null,
+      paid_at: null,
+      participant_id: null,
+      user_id: null,
+      player_name: null,
+      ...over,
+    });
+    const base = (over: Record<string, unknown[]>) => ({
+      cohorts: [cohortRow("left", { payment_mode: "etransfer", capacity_min: 2, capacity_max: 6 })],
+      cohort_invites: [],
+      enrollments: [],
+      participants: [],
+      assessment_bookings: [],
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+      ...over,
+    });
+    const rowStatus = (id: string) => rowsOf("enrollments").find((r) => r.id === id)?.status;
+
+    // (a) An invitation to the email alone, marked paid with no sign-up at
+    // all, beside a sibling's card-paid walk-in row.
+    setMigrated(true);
+    setTables(base({
+      cohort_invites: [invite("i-bare")],
+      enrollments: [{ id: "e-mia", cohort_id: "left", contact_email: EMAIL, participant_name: "Mia Reyes", status: "paid", created_at: "2026-11-21T10:00:00.000Z" }],
+    }));
+    check("one seat is paid before the mark: the sibling's card payment", (await paidSeatsIn("left")) === 1);
+    await quiet(() => adminMarkInvitePaid("left", "i-bare", "cash at the club"));
+    check("the invite marked paid with no sign-up is a second seat (it counted 1)", (await paidSeatsIn("left")) === 2, await paidSeatsIn("left"));
+    check("…so a group that needs two confirms", (await getCohortById("left"))?.dbStatus === "confirmed");
+    check("…and the sibling's row is not touched", rowStatus("e-mia") === "paid" && rowsOf("enrollments").length === 1);
+    check("an invite that names nobody and was paid by card is still its own paid row, once", paidSeatCount([paidInviteOf({ email: EMAIL, status: "paid", payment_method: "card", player_name: null } as never, null)], [{ contact_email: EMAIL, participant_name: "Mia Reyes", status: "paid" }]) === 1);
+    check("before migration 0014 the count is as it was", paidSeatCount([paidInviteOf({ email: EMAIL, status: "paid", payment_method: "etransfer" }, null)], [{ contact_email: EMAIL, participant_name: "Mia Reyes", status: "paid" }]) === 1);
+
+    // (b) The sign-up row was typed another way than the account's player's
+    // name; a sibling's row waits on her own invite.
+    const household = () => base({
+      participants: [{ id: "pLeo", account_id: "u1", full_name: "Leo Reyes", relationship: "child" }, { id: "pMia", account_id: "u1", full_name: "Mia Reyes", relationship: "child" }],
+      cohort_invites: [invite("i-leo", { participant_id: "pLeo", user_id: "u1", payment_method: "etransfer" }), invite("i-mia", { participant_id: "pMia", user_id: "u1", payment_method: "etransfer", invited_at: "2026-11-20T10:00:01.000Z" })],
+      enrollments: [
+        { id: "e-leo", cohort_id: "left", contact_email: EMAIL, participant_name: "Leonardo R.", status: "pending", user_id: "u1", created_at: "2026-11-21T10:00:00.000Z" },
+        { id: "e-mia", cohort_id: "left", contact_email: EMAIL, participant_name: "Mia Reyes", status: "pending", user_id: "u1", created_at: "2026-11-21T10:00:01.000Z" },
+      ],
+    });
+    setTables(household());
+    await quiet(() => adminMarkInvitePaid("left", "i-leo", null));
+    check("the row typed another way is not moved by the mark, and neither is the sibling's", rowStatus("e-leo") === "pending" && rowStatus("e-mia") === "pending");
+    check("the seat counts once, through the paid invite", (await paidSeatsIn("left")) === 1);
+    const seats = () => rowsOf("cohort_invites").map((i) => ({ id: String(i.id), cohort_id: "left", status: String(i.status), seatName: i.participant_id === "pLeo" ? "Leo Reyes" : "Mia Reyes", paid_at: (i.paid_at as string | null) ?? null }));
+    const dash = () => accountRowsWithPaidSeats(rowsOf("enrollments").map((r) => ({ id: String(r.id), cohort_id: "left", participant_name: (r.participant_name as string | null) ?? null, status: String(r.status) })), seats(), (seat) => ({ id: `seat-${seat.id}`, cohort_id: seat.cohort_id, participant_name: seat.seatName, status: "paid" }));
+    const seen = dash();
+    check("the family's dashboard reads that seat as paid (it read \"Payment pending\")", seen.find((r) => r.id === "e-leo")?.status === "paid", seen);
+    check("…and the sibling, who has not paid, still reads pending", seen.find((r) => r.id === "e-mia")?.status === "pending" && seen.length === 2);
+    check("…which the page's own state rule turns into \"Enrolled\"", enrollmentState({ status: seen.find((r) => r.id === "e-leo")?.status ?? "" }, { dbStatus: "inviting", paymentMode: "etransfer" }) === "enrolled");
+    check("nothing was written to do it", rowStatus("e-leo") === "pending");
+
+    // The coach can match the row by hand.
+    const offered = await unmatchedSignups("left", (await listInvites("left")) as never);
+    check("the admin page offers the row typed another way under the paid invite, and never the sibling's", JSON.stringify(offered.get("i-leo")) === JSON.stringify([{ id: "e-leo", participantName: "Leonardo R." }]) && !offered.has("i-mia"), [...offered]);
+    check("a sibling's row cannot be matched to this seat", (await quiet(() => adminMatchSignup("left", "i-leo", "e-mia"))).ok === false && rowStatus("e-mia") === "pending");
+    check("nor a row to an invite that is not paid", (await quiet(() => adminMatchSignup("left", "i-mia", "e-leo"))).ok === false);
+    const matched = await quiet(() => adminMatchSignup("left", "i-leo", "e-leo"));
+    check("matching marks the row paid and gives it the seat's player's name", matched.ok && rowStatus("e-leo") === "paid" && rowsOf("enrollments").find((r) => r.id === "e-leo")?.participant_name === "Leo Reyes", rowsOf("enrollments"));
+    check("…so the seat is still counted once", (await paidSeatsIn("left")) === 1);
+    check("…and nothing is offered or matched twice", !(await unmatchedSignups("left", (await listInvites("left")) as never)).has("i-leo") && (await quiet(() => adminMatchSignup("left", "i-leo", "e-leo"))).ok === false);
+    check("the sibling's row is as it was", rowStatus("e-mia") === "pending");
+
+    // More unmatched rows than paid seats: nobody's row is guessed.
+    const guess = accountRowsWithPaidSeats(
+      [{ id: "a", cohort_id: "left", participant_name: "Leonardo R.", status: "pending" }, { id: "b", cohort_id: "left", participant_name: "Sam Reyes", status: "pending" }],
+      [{ id: "i-leo", cohort_id: "left", status: "paid", seatName: "Leo Reyes" }],
+      (seat) => ({ id: `seat-${seat.id}`, cohort_id: seat.cohort_id, participant_name: seat.seatName, status: "paid" })
+    );
+    check("with two unmatched rows and one paid seat, neither is shown as paid", guess.every((r) => r.status === "pending") && guess.length === 2);
+    const fine = accountRowsWithPaidSeats(
+      [{ id: "a", cohort_id: "left", participant_name: "Leo Reyes", status: "paid" }, { id: "b", cohort_id: "other", participant_name: "Leo Reyes", status: "pending" }],
+      [{ id: "i-leo", cohort_id: "left", status: "paid", seatName: "Leo Reyes" }],
+      (seat) => ({ id: `seat-${seat.id}`, cohort_id: seat.cohort_id, participant_name: seat.seatName, status: "paid" })
+    );
+    check("a seat whose row already reads paid changes nothing, and another group's row is never touched", JSON.stringify(fine.map((r) => r.status)) === JSON.stringify(["paid", "pending"]));
+
+    // (c) The family never chose "I've sent the e-transfer": no database row.
+    setTables(base({
+      participants: [{ id: "pLeo", account_id: "u1", full_name: "Leo Reyes", relationship: "child" }],
+      cohort_invites: [invite("i-leo", { participant_id: "pLeo", user_id: "u1" })],
+    }));
+    await quiet(() => adminMarkInvitePaid("left", "i-leo", null));
+    const shown = accountRowsWithPaidSeats([], [{ id: "i-leo", cohort_id: "left", status: "paid", seatName: "Leo Reyes", paid_at: "2026-12-01T10:00:00.000Z" }], (seat) => ({ id: `seat-${seat.id}`, cohort_id: seat.cohort_id, participant_name: seat.seatName, status: "paid" }));
+    check("a paid seat with no sign-up row at all shows on the dashboard as paid, in the player's name", shown.length === 1 && shown[0].status === "paid" && shown[0].participant_name === "Leo Reyes", shown);
+    check("…and counts once", (await paidSeatsIn("left")) === 1);
+
+    // The Sheet says paid too, where the row is certain to be the seat's.
+    const sheet = (rows: string[][]) => ({ header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows });
+    const withId = sheet([["left", "Leonardo R.", EMAIL, "pending", "pLeo"], ["left", "Mia Reyes", EMAIL, "pending", "pMia"]]);
+    check("the Sheet row is found by the player's own id, whatever name was typed (it stayed \"pending\")", enrollmentRowsToFlip(withId, { cohortId: "left", email: EMAIL, from: ["pending", "pending_etransfer"], participantId: "pLeo", only: "participant" }).join() === "2");
+    check("…and never falls back to the household when no row carries the id", enrollmentRowsToFlip(sheet([["left", "Leonardo R.", EMAIL, "pending", ""], ["left", "Mia Reyes", EMAIL, "pending", ""]]), { cohortId: "left", email: EMAIL, from: ["pending"], participantId: "pLeo", only: "participant" }).length === 0);
+    check("an invite to the email alone takes the email's one waiting row", enrollmentRowsToFlip(sheet([["left", "Leo Reyes", EMAIL, "pending", ""], ["left", "Other Family", "other@example.com", "pending", ""]]), { cohortId: "left", email: EMAIL, from: ["pending"], only: "single" }).join() === "2");
+    check("…and none when there are two: one could be a sibling's", enrollmentRowsToFlip(sheet([["left", "Leo Reyes", EMAIL, "pending", ""], ["left", "Mia Reyes", EMAIL, "pending", ""]]), { cohortId: "left", email: EMAIL, from: ["pending"], only: "single" }).length === 0);
+    const actions = read("src/lib/cohortActions.ts");
+    check("a paid mark that found no row by name still writes the Sheet, by that rule only", /const only = plan\.sheet === "none" \? await sheetScopeWithoutRow\(cohortId, invite\) : null;/.test(actions) && actions.includes('if (invite.participant_id) return "participant";') && actions.includes('every((row) => row.id === invite.id) ? "single" : null'));
+
+    // The admin row: the offer, then the confirm step.
+    const adminRow: AdminInviteRow = { id: "i-leo", email: EMAIL, participant_name: "Leo Reyes", token: "t", status: "paid", invited_at: "2026-12-01T15:00:00.000Z", expires_at: "2026-12-03T15:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: "2026-12-01T16:00:00.000Z", amountDueCents: null, unmatchedRows: [{ id: "e-leo", participantName: "Leonardo R." }] };
+    const idle = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: adminRow, onChanged: () => {} })));
+    check("the paid invite's row says no sign-up is marked paid and offers the waiting one", idle.includes(MATCH_SIGNUP_LEAD) && idle.includes("Mark Leonardo R. paid…"));
+    const confirm = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: adminRow, onChanged: () => {}, initialMode: "matching" })));
+    check("the confirm step says what changes and the one condition", confirm.includes("Leonardo R.'s sign-up will read paid for this spot and take the name Leo Reyes. Do this only if it is the same player. No other sign-up changes.") && confirm.includes(MATCH_SIGNUP_CONFIRM), confirm);
+    check("a paid invite whose row is matched shows none of it", !words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "left", invite: { ...adminRow, unmatchedRows: [] }, onChanged: () => {} }))).includes(MATCH_SIGNUP_LEAD));
+    check("the dashboard page draws its rows through the rule", read("src/app/dashboard/page.tsx").includes("accountRowsWithPaidSeats<DashboardEnrollment>("));
   }
 
   console.log("\nWiring");

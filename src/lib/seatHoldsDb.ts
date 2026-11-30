@@ -13,7 +13,7 @@ import {
   type SeatHold,
   type SeatHoldStore,
 } from "@/lib/seatHolds";
-import { paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
+import { paidInviteOf, paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
 
 // The reads and writes behind src/lib/seatHolds.ts (backlog #87), on the
 // service-role client. Every one of them answers "not set up" (null, or
@@ -116,11 +116,7 @@ export async function readHeldDetail(
         paidOnRecord: paidSeatCount(
           invites
             .filter((i) => i.cohort_id === id)
-            .map((i) => ({
-              email: i.email,
-              status: i.status,
-              playerName: names.get(i.participant_id ?? "") ?? i.player_name ?? null,
-            })),
+            .map((i) => paidInviteOf(i, names.get(i.participant_id ?? "") ?? i.player_name ?? null)),
           enrollments.filter((e) => e.cohort_id === id)
         ),
       } satisfies HeldSeats,

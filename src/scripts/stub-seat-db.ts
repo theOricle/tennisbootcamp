@@ -17,7 +17,7 @@
 
 import Module from "node:module";
 import { planSeatClaim, type OpenInvitation, type SeatHold } from "../lib/seatHolds";
-import { paidSeatCount } from "../lib/paidSeats";
+import { paidInviteOf, paidSeatCount } from "../lib/paidSeats";
 
 type Resolve = (this: unknown, request: string, ...rest: unknown[]) => string;
 type Row = Record<string, unknown>;
@@ -275,14 +275,14 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
   const cohortId = String(args.p_cohort_id);
   const invites = (tables.cohort_invites ?? []).filter((r) => r.cohort_id === cohortId);
   const dbPaid = paidSeatCount(
-    invites.map((r) => ({
-      email: String(r.email ?? ""),
-      status: String(r.status ?? ""),
-      playerName:
+    invites.map((r) =>
+      paidInviteOf(
+        r as { email: string | null; status: string; payment_method?: string | null },
         ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ??
-        (r.player_name as string | null | undefined) ??
-        null,
-    })),
+          (r.player_name as string | null | undefined) ??
+          null
+      )
+    ),
     (tables.enrollments ?? [])
       .filter((r) => r.cohort_id === cohortId)
       .map((r) => ({

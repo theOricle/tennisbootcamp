@@ -34,6 +34,12 @@ import {
   type OpeningControl,
   type OpeningMove,
 } from "@/lib/cohortOpening";
+import {
+  MATCH_SIGNUP_CONFIRM,
+  MATCH_SIGNUP_LEAD,
+  matchSignupButton,
+  matchSignupLine,
+} from "@/lib/paidSeats";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { PaymentFlags } from "@/components/admin/PaymentFlags";
 import {
@@ -63,6 +69,8 @@ export type InviteRow = {
   payment_note: string | null;
   paid_at: string | null;
   amountDueCents: number | null; // price − assessment credit; null once paid
+  /** Waiting sign-up rows the coach may match to this paid seat (backlog #108). */
+  unmatchedRows?: { id: string; participantName: string | null }[];
 };
 
 type SessionRow = {
@@ -226,11 +234,16 @@ export function InviteItem({
   invite: InviteRow;
   onChanged: () => void;
   /** The step open under the row as first drawn; the page leaves it out. */
-  initialMode?: "idle" | "paying" | "undoing" | "releasing";
+  initialMode?: "idle" | "paying" | "undoing" | "releasing" | "matching";
   /** The row's $20 line as first drawn; the page leaves it out. */
   initialCredit?: "missing" | "recorded" | "failed" | null;
 }) {
-  const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing">(initialMode);
+  const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing" | "matching">(initialMode);
+  // The waiting sign-up the coach is about to match to this paid seat.
+  const unmatchedRows = invite.status === "paid" ? invite.unmatchedRows ?? [] : [];
+  const [matching, setMatching] = useState<{ id: string; participantName: string | null } | null>(
+    initialMode === "matching" ? unmatchedRows[0] ?? null : null
+  );
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -348,6 +361,27 @@ export function InviteItem({
               {receiptLine(receipt)}
             </p>
           )}
+          {unmatchedRows.length > 0 && mode === "idle" && (
+            <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" data-unmatched-signups="">
+              <p className="text-sm text-yellow-200">{MATCH_SIGNUP_LEAD}</p>
+              <ul className="mt-1 space-y-1">
+                {unmatchedRows.map((row) => (
+                  <li key={row.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMatching(row);
+                        setMode("matching");
+                      }}
+                      className="min-h-[44px] rounded-full border border-white/35 px-4 text-sm font-semibold text-white transition hover:border-white/60"
+                    >
+                      {matchSignupButton(row.participantName)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
           {(credit === "missing" || credit === "failed") && (
             <div className="mt-2 rounded-lg border border-red-400/40 bg-red-400/10 px-3 py-2" role="alert">
@@ -453,6 +487,37 @@ export function InviteItem({
               disabled={busy}
               onClick={() => {
                 setMode("idle");
+                setError(null);
+              }}
+              className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "matching" && matching && (
+        <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+          <p className="text-sm leading-relaxed text-white/80">
+            {matchSignupLine(matching.participantName, invite.participant_name ?? null)}
+          </p>
+          {error && <p className="text-sm text-red-300">{error}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void post({ action: "match_signup", inviteId: invite.id, enrollmentId: matching.id })}
+              className="min-h-[44px] flex-1 rounded-full bg-[#B4E655] px-4 py-2 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40"
+            >
+              {busy ? "Saving…" : MATCH_SIGNUP_CONFIRM}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode("idle");
+                setMatching(null);
                 setError(null);
               }}
               className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white"

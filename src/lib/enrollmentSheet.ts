@@ -151,6 +151,8 @@ export async function setEnrollmentStatusByEmail(params: {
   playerName?: string | null;
   /** At most this many of that player's rows, the earliest first (backlog #108). */
   limit?: number;
+  /** A flip that never falls back to the whole household (enrollmentRowsToFlip). */
+  only?: "participant" | "single";
 }): Promise<number[]> {
   try {
     const sheets = getSheets();
@@ -172,6 +174,7 @@ export async function setEnrollmentStatusByEmail(params: {
         participantId: params.participantId,
         playerName: params.playerName,
         limit: params.limit,
+        only: params.only,
       }
     );
     if (changed.length === 0) return [];

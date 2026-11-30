@@ -303,6 +303,14 @@ export function enrollmentRowsToFlip(
      * (backlog #108): two children with one name are marked one at a time.
      */
     limit?: number;
+    /**
+     * A flip that never falls back (backlog #108), for a paid mark whose
+     * sign-up row was not found by name:
+     *   participant  only rows that carry the participant id, else none;
+     *   single       the email's one row in `from`, and only when there is
+     *                exactly one; else none.
+     */
+    only?: "participant" | "single";
   }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
@@ -330,6 +338,11 @@ export function enrollmentRowsToFlip(
 
   const scopeTo =
     params.participantId && participantCol !== -1 ? params.participantId.trim() : null;
+  if (params.only === "participant") return scopeTo ? pass(scopeTo) : [];
+  if (params.only === "single") {
+    const all = pass(null);
+    return all.length === 1 ? all : [];
+  }
   if (scopeTo) {
     const scoped = pass(scopeTo);
     if (scoped.length > 0) return scoped;

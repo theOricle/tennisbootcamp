@@ -51,6 +51,7 @@ const BEFORE = `
     participant_id uuid references public.participants(id),
     invited_at timestamptz not null default now(),
     expires_at timestamptz not null,
+    payment_method text,
     payment_note text
   );
   create table public.enrollments (
@@ -98,10 +99,10 @@ async function main() {
     }
     for (const i of seed.invites ?? []) {
       await db.exec(
-        `insert into public.cohort_invites (id, cohort_id, email, status, participant_id, invited_at, expires_at, player_name)
+        `insert into public.cohort_invites (id, cohort_id, email, status, participant_id, invited_at, expires_at, player_name, payment_method)
          values (${lit(String(i.id))}, ${lit(String(i.cohort_id ?? C1))}, ${lit(String(i.email))}, ${lit(String(i.status ?? "invited"))},
                  ${lit((i.participant_id as string | null) ?? null)}, ${lit(String(i.invited_at))}, ${lit(String(i.expires_at ?? "2099-01-01T00:00:00Z"))},
-                 ${lit((i.player_name as string | null) ?? null)});`
+                 ${lit((i.player_name as string | null) ?? null)}, ${lit((i.payment_method as string | null) ?? null)});`
       );
     }
     for (const e of seed.enrollments ?? []) {
@@ -181,13 +182,13 @@ async function main() {
   }
   /** The same count by the rule's TypeScript side, for cases with holds or invitations in the way. */
   async function paidTwin(cohortId: string): Promise<number> {
-    const { paidSeatCount } = await import("../lib/paidSeats");
+    const { paidInviteOf, paidSeatCount } = await import("../lib/paidSeats");
     const inv = await rows<Row>(
-      `select i.email, i.status, coalesce(p.full_name, i.player_name) as name from public.cohort_invites i left join public.participants p on p.id = i.participant_id where i.cohort_id = ${lit(cohortId)}`
+      `select i.email, i.status, i.payment_method, i.player_name, coalesce(p.full_name, i.player_name) as name from public.cohort_invites i left join public.participants p on p.id = i.participant_id where i.cohort_id = ${lit(cohortId)}`
     );
     const en = await rows<Row>(`select contact_email, participant_name, status from public.enrollments where cohort_id = ${lit(cohortId)}`);
     return paidSeatCount(
-      inv.map((i) => ({ email: String(i.email), status: String(i.status), playerName: (i.name as string | null) ?? null })),
+      inv.map((i) => paidInviteOf(i as { email: string; status: string; payment_method: string | null; player_name: string | null }, (i.name as string | null) ?? null)),
       en.map((e) => ({ contact_email: (e.contact_email as string | null) ?? null, participant_name: (e.participant_name as string | null) ?? null, status: String(e.status) }))
     );
   }
@@ -291,6 +292,20 @@ async function main() {
     const full = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 2 });
     check("so a group of two with both paid takes nobody else, and the twin agrees", full.held === false && full.agrees, full);
     check("the function's count is the rule's count", (await paidOnRecord(C1)) === (await paidTwin(C1)));
+  }
+
+  console.log("\nAn invite that names nobody, marked paid, beside a sibling's card-paid row");
+  {
+    const bare = { id: uuid(51), email: "parent@example.com", status: "paid", invited_at: "2026-11-01T10:00:00Z", player_name: null };
+    const sibling = { contact_email: "parent@example.com", participant_name: "Mia Reyes" };
+    await reset({ invites: [{ ...bare, payment_method: "etransfer" }], enrollments: [sibling] });
+    check("marked paid by e-transfer with no sign-up, it is a seat of its own: 2 are paid (they counted 1)", (await paidOnRecord(C1)) === 2, await paidOnRecord(C1));
+    await reset({ invites: [{ ...bare, payment_method: "card" }], enrollments: [sibling] });
+    check("paid by card, the paid row is its own sign-up: 1", (await paidOnRecord(C1)) === 1);
+    await reset({ invites: [{ ...bare, payment_method: "etransfer" }] });
+    check("on its own it is one seat", (await paidOnRecord(C1)) === 1);
+    await reset({ invites: [{ ...bare, payment_method: "etransfer" }], enrollments: [sibling] });
+    check("the function's count is the rule's count", (await paidOnRecord(C1)) === (await paidTwin(C1)) && (await paidTwin(C1)) === 2);
   }
 
   console.log("\nInvitations hold spots, capped at the free seats");

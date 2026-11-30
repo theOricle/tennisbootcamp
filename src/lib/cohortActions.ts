@@ -27,6 +27,7 @@ import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/asses
 import { invitesAhead } from "@/lib/creditRules";
 import {
   inviteRowPlan,
+  paidInviteOf,
   paidSeatCount,
   paidSeatCounts,
   paidSeatList,
@@ -570,9 +571,7 @@ async function paidSeatRecords(cohortIds: readonly string[]): Promise<{
   return {
     invites: rows.map((r) => ({
       cohort_id: r.cohort_id,
-      email: r.email,
-      status: r.status,
-      playerName: byId.get(r.participant_id ?? "")?.full_name ?? r.player_name ?? null,
+      ...paidInviteOf(r, byId.get(r.participant_id ?? "")?.full_name ?? r.player_name ?? null),
     })),
     enrollments: (enrollments as (PaidEnrollment & { cohort_id: string | null })[] | null) ?? [],
   };
@@ -1327,6 +1326,136 @@ async function setEnrollmentRowsStatus(
   return plan;
 }
 
+/**
+ * How the Sheet row of a paid seat may be found when no sign-up row in the
+ * database is in its player's name (backlog #108): by the player's own id
+ * when the invite names an account's player; or, for an invite that names
+ * nobody, as the email's one waiting row, and only when that email has no
+ * other invite in the group (so no sibling's row is in play). Null: it
+ * cannot be told apart, and the coach matches the row by hand.
+ */
+async function sheetScopeWithoutRow(cohortId: string, invite: InviteRef): Promise<"participant" | "single" | null> {
+  if (!seatNamesStored([invite])) return null;
+  if (invite.participant_id) return "participant";
+  if (seatNameOf(invite)) return null;
+  const email = normalizeEmail(invite.email);
+  if (!email) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("cohort_invites")
+      .select("id")
+      .eq("cohort_id", cohortId)
+      .eq("email", email);
+    if (error) return null;
+    return ((data as { id: string }[] | null) ?? []).every((row) => row.id === invite.id) ? "single" : null;
+  } catch {
+    return null;
+  }
+}
+
+// ─── Matching a sign-up row to a paid seat by hand (backlog #108) ────────────
+
+/** A waiting sign-up row the coach may match to a paid seat. */
+export type UnmatchedSignup = { id: string; participantName: string | null };
+
+/**
+ * For each paid invite that has no paid sign-up row in its player's name:
+ * the waiting rows under the same email that the coach may match to it. A
+ * row in another invite's player's name is that player's own and is never
+ * offered. Empty for every invite whose seat already has its row. A read
+ * that fails offers nothing.
+ */
+export async function unmatchedSignups(
+  cohortId: string,
+  invites: readonly (InviteRow & { participant_name?: string })[]
+): Promise<Map<string, UnmatchedSignup[]>> {
+  const out = new Map<string, UnmatchedSignup[]>();
+  const paid = invites.filter((i) => i.status === "paid");
+  if (paid.length === 0) return out;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("enrollments")
+      .select("id, contact_email, participant_name, status")
+      .eq("cohort_id", cohortId)
+      .in("status", ["pending", "paid"]);
+    if (error) return out;
+    const rows = (data ?? []) as { id: string; contact_email: string | null; participant_name: string | null; status: string }[];
+    const nameOf = (i: InviteRow & { participant_name?: string }) =>
+      normalizeParticipantName(i.participant_id ? i.participant_name ?? null : seatNameOf(i));
+    for (const invite of paid) {
+      const email = normalizeEmail(invite.email);
+      const mine = rows.filter((r) => normalizeEmail(r.contact_email ?? "") === email);
+      const seat = nameOf(invite);
+      if (seat && mine.some((r) => r.status === "paid" && normalizeParticipantName(r.participant_name) === seat)) continue;
+      // A nameless invite paid by card has its own paid row already.
+      if (!seat && mine.some((r) => r.status === "paid")) continue;
+      const others = new Set(
+        invites.filter((i) => i.id !== invite.id && normalizeEmail(i.email) === email).map(nameOf).filter(Boolean)
+      );
+      const waiting = mine
+        .filter((r) => r.status === "pending" && !others.has(normalizeParticipantName(r.participant_name)))
+        .map((r) => ({ id: r.id, participantName: r.participant_name }));
+      if (waiting.length > 0) out.set(invite.id, waiting);
+    }
+  } catch (err) {
+    console.error("Unmatched sign-ups read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return out;
+}
+
+/**
+ * The coach says a waiting sign-up row is a paid seat's own. The row reads
+ * paid, and takes the seat's player's name when the invite names one, so the
+ * two records are one seat and are counted once. The Sheet's row in the name
+ * the family typed reads paid too. Guarded: the invite is paid, the row is
+ * in the same group under the same email and still waiting, and the seat
+ * has no paid row yet. Nothing else moves.
+ */
+export async function adminMatchSignup(
+  cohortId: string,
+  inviteId: string,
+  enrollmentId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
+  const supabase = createServiceClient();
+  const { data } = await supabase
+    .from("enrollments")
+    .select("id, cohort_id, contact_email, participant_name, status")
+    .eq("id", enrollmentId)
+    .maybeSingle();
+  const row = data as { id: string; cohort_id: string; contact_email: string | null; participant_name: string | null; status: string } | null;
+  const refusal = "That sign-up can't be matched to this spot. Refresh the page.";
+  if (!row || row.cohort_id !== cohortId || row.status !== "pending") return { ok: false, error: refusal };
+  if (normalizeEmail(row.contact_email ?? "") !== normalizeEmail(invite.email)) return { ok: false, error: refusal };
+  const player = invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+  const seatName = (player?.full_name ?? seatNameOf(invite) ?? "").trim();
+  // Only a row the page would offer: never one in another invite's player's name.
+  const offered = (await unmatchedSignups(cohortId, await listInvites(cohortId))).get(invite.id) ?? [];
+  if (!offered.some((r) => r.id === row.id)) return { ok: false, error: refusal };
+  const typed = (row.participant_name ?? "").trim();
+  const { data: moved, error } = await supabase
+    .from("enrollments")
+    .update({ status: "paid", ...(seatName ? { participant_name: seatName } : {}) })
+    .eq("id", row.id)
+    .eq("status", "pending")
+    .select("id");
+  if (error || ((moved as { id: string }[] | null) ?? []).length === 0) return { ok: false, error: refusal };
+  if (typed) {
+    await setEnrollmentStatusByEmail({
+      cohortId,
+      email: invite.email,
+      from: ["pending", "pending_etransfer"],
+      to: "paid",
+      playerName: typed,
+      limit: 1,
+    });
+  }
+  revalidateCohortPages();
+  return { ok: true };
+}
+
 async function settleEtransferEnrollment(
   cohortId: string,
   invite: InviteRef
@@ -1363,14 +1492,45 @@ async function settleEtransferEnrollment(
     }
   }
 
+  // An invite from before the name was kept apart holds its player's name in
+  // the note this mark has just replaced. The name is put on the seat now
+  // (backlog #108), so the seat still names its player: its row is found by
+  // it, and the count reads an invite that names nobody as what it is.
+  const kept = seatNameOf(invite);
+  if (seatNamesStored([invite]) && !invite.participant_id && !(invite.player_name ?? "").trim() && kept) {
+    const { error } = await createServiceClient()
+      .from("cohort_invites")
+      .update({ player_name: kept.slice(0, 500) })
+      .eq("id", invite.id)
+      .is("player_name", null);
+    if (error) console.error("Seat name not kept (non-blocking):", error.code ?? "unknown");
+  }
+
   const plan = await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");
 
   // The Sheet flip is this player's rows too: by the participant id when a
   // row carries it, else by the player's name; a sibling's row stays as it
   // is (backlog #87). `all` is the database before migration 0014.
+  // No sign-up row was found in the player's name (backlog #108): it was
+  // typed another way, or the family never chose "I've sent the e-transfer"
+  // and so has no database row. The seat counts through the paid invite,
+  // and the Sheet must say paid too. It is flipped only where the row is
+  // certain to be this seat's: by the player's own id, or the email's one
+  // waiting row when the email has no other invite in the group. Never a
+  // row found by guessing among a household's.
+  const only = plan.sheet === "none" ? await sheetScopeWithoutRow(cohortId, invite) : null;
   const rows =
     plan.sheet === "none"
-      ? []
+      ? only
+        ? await setEnrollmentStatusByEmail({
+            cohortId,
+            email,
+            from: ["pending", "pending_etransfer"],
+            to: "paid",
+            participantId,
+            only,
+          })
+        : []
       : await setEnrollmentStatusByEmail({
           cohortId,
           email,
@@ -1419,6 +1579,21 @@ export async function adminMarkInviteUnpaid(
   if (invite.payment_method === "etransfer") {
     // Only this invite's player's rows go back, never a paid sibling's.
     const plan = await setEnrollmentRowsStatus(cohortId, invite, "paid", "pending");
+    if (plan.sheet === "none") {
+      // The Sheet row a mark flipped without a database row goes back the
+      // same way it was found (backlog #108).
+      const only = await sheetScopeWithoutRow(cohortId, invite);
+      if (only) {
+        await setEnrollmentStatusByEmail({
+          cohortId,
+          email: invite.email,
+          from: ["paid"],
+          to: "pending_etransfer",
+          participantId: invite.participant_id,
+          only,
+        });
+      }
+    }
     if (plan.sheet !== "none") {
       await setEnrollmentStatusByEmail({
         cohortId,

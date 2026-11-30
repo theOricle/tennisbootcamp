@@ -18,6 +18,8 @@ import {
   adminMarkInviteUnpaid,
   adminRecordInviteCredit,
   adminReleaseHold,
+  adminMatchSignup,
+  unmatchedSignups,
   inviteAmountDueCents,
   type CohortInput,
 } from "@/lib/cohortActions";
@@ -70,6 +72,10 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     listOpenPaymentFlags(id),
   ]);
 
+  // A paid seat whose sign-up row was typed another way (backlog #108): the
+  // waiting rows the coach may match to it by hand.
+  const unmatched = await unmatchedSignups(id, rawInvites);
+
   // Amount still owed per unpaid invite (price − assessment credit) so the
   // coach can match an e-transfer against it. Paid rows show their record.
   const invites = await Promise.all(
@@ -80,6 +86,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       paid_at: i.paid_at ?? null,
       amountDueCents:
         i.status === "paid" ? null : await inviteAmountDueCents(i, cohort),
+      unmatchedRows: unmatched.get(i.id) ?? [],
     }))
   );
 
@@ -236,6 +243,21 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
       return NextResponse.json({ ok: true, recorded: result.recorded === true });
+    }
+
+    // The coach matches a waiting sign-up row to a paid seat by hand
+    // (backlog #108), after the page's confirm step.
+    if (action === "match_signup") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      const enrollmentId = String(body.enrollmentId ?? "").trim();
+      if (!inviteId || !enrollmentId) {
+        return NextResponse.json({ error: "Pick the invite and the sign-up." }, { status: 400 });
+      }
+      const result = await adminMatchSignup(id, inviteId, enrollmentId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true });
     }
 
     // Release an e-transfer spot before its hold runs out (backlog #108):

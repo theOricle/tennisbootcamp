@@ -98,7 +98,9 @@ alter table public.cohort_invites add column if not exists player_name text;
 -- A paid seat, by contact email (the rule of src/lib/paidSeats.ts): each
 -- paid invite that names a player (two that name the same player are two
 -- seats: two children with one name); each paid enrollment row, one per
--- player's name, that no such invite names; and each paid invite that names
+-- player's name, that no such invite names; each paid invite that names
+-- nobody and was marked paid by e-transfer (the coach's mark on it moves no
+-- row, so it is a seat of its own); and each other paid invite that names
 -- nobody, beyond those rows.
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
@@ -154,7 +156,8 @@ begin
   -- The paid seats, from the database's own records.
   with inv as (
     select lower(trim(i.email)) as e,
-           nullif(lower(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n
+           nullif(lower(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n,
+           i.payment_method as m
       from public.cohort_invites i
       left join public.participants p on p.id = i.participant_id
      where i.cohort_id = p_cohort_id and i.status = 'paid'
@@ -172,8 +175,9 @@ begin
            (select coalesce(sum(a.k), 0) from named a where a.e = k.e)
            + (select count(*) from rws r where r.e = k.e
                  and not exists (select 1 from named a where a.e = r.e and a.n = r.n))
+           + (select count(*) from inv i where i.e = k.e and i.n is null and i.m = 'etransfer')
            + greatest(
-               (select count(*) from inv i where i.e = k.e and i.n is null)
+               (select count(*) from inv i where i.e = k.e and i.n is null and i.m is distinct from 'etransfer')
                - (select count(*) from rws r where r.e = k.e
                      and not exists (select 1 from named a where a.e = r.e and a.n = r.n)),
                0)
