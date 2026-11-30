@@ -2,7 +2,6 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { ilikePattern } from "@/lib/enrollmentLink";
-import { noteWithoutMarks } from "@/lib/stripeOutcome";
 import {
   doublePaymentDetail,
   doublePaymentRef,
@@ -172,11 +171,9 @@ export async function findDoublePayments(input: {
     }
     const paidInvites: PaidInviteRecord[] = [...invites.values()].map((i) => ({
       id: i.id,
-      // The account's player, else the name kept on the seat (0014), else, on
-      // a row from before 0014, whatever its note says besides payment marks.
-      seatName:
-        names.get(i.participant_id ?? "") ??
-        ((i.player_name ?? "").trim() || (i.player_name == null ? noteWithoutMarks(i.payment_note) : null)),
+      // The account's player, else the name kept on the seat (0014). Never
+      // the note: once an invite is paid it may hold the coach's words (108b).
+      seatName: names.get(i.participant_id ?? "") ?? ((i.player_name ?? "").trim() || null),
       payment_method: i.payment_method,
       payment_note: i.payment_note,
     }));

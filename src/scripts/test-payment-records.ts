@@ -126,6 +126,8 @@ import { adminMatchSignup, listInvites, unmatchedSignups } from "../lib/cohortAc
 import { MATCH_SIGNUP_CONFIRM, MATCH_SIGNUP_LEAD, accountRowsWithPaidSeats, paidInviteOf } from "../lib/paidSeats";
 import { enrollmentState } from "../lib/dashboardState";
 import { paymentRowsToMove } from "../lib/enrollGate";
+import { sheetScopeWithoutRow } from "../lib/cohortActions";
+import { accountSeatName } from "../lib/paidSeats";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1431,6 +1433,66 @@ async function main() {
     );
     check("a payment with database rows keeps its own guard and its Sheet move as it was", asked === false && withRows.w.credits === 0);
     check("the Sheet's own flip passes the guard through", read("src/lib/enrollmentSheet.ts").includes("...(params.guardReversed ? { reversedUnless: params.to } : {})") && read("src/app/api/webhooks/stripe/route.ts").includes("flipSheetRows: flipPaymentRows,"));
+  }
+
+  console.log("\n108b-2. A coach's note is never a player's name");
+  {
+    const EMAIL = "p@example.com";
+    const NOTE = "e-transfer received 2026-09-30, ref C1A2B3";
+    const seat = (id: string, over: Record<string, unknown> = {}) => ({ id, cohort_id: "note", email: EMAIL, status: "invited", token: `t-${id}`, expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: null, payment_note: null, paid_at: null, participant_id: null, user_id: null, player_name: null, ...over });
+    const tables = (over: Record<string, unknown[]>) => ({ cohorts: [cohortRow("note", { payment_mode: "etransfer", capacity_min: 3, capacity_max: 6 })], cohort_invites: [], enrollments: [], participants: [], assessment_bookings: [], cohort_sessions: [], seat_holds: [], payment_flags: [], ...over });
+    const invite = (id: string) => rowsOf("cohort_invites").find((r) => r.id === id) as Record<string, unknown>;
+    const rowStatus = (id: string) => rowsOf("enrollments").find((r) => r.id === id)?.status;
+
+    // An invitation to the email alone, marked paid with the coach's note.
+    setMigrated(true);
+    setTables(tables({
+      cohort_invites: [seat("i-bare")],
+      enrollments: [{ id: "e-wait", cohort_id: "note", contact_email: EMAIL, participant_name: "Leo Reyes", status: "pending", created_at: "2026-11-21T10:00:00.000Z" }],
+    }));
+    await quiet(() => adminMarkInvitePaid("note", "i-bare", NOTE));
+    check("the note is the coach's, and the seat names nobody", invite("i-bare").payment_note === NOTE && invite("i-bare").player_name === "");
+    check("the dashboard reads no player from it (it showed the note as a player)", accountSeatName(invite("i-bare") as never, new Map()) === null);
+    const shown = accountRowsWithPaidSeats([], [{ id: "i-bare", cohort_id: "note", status: "paid", seatName: accountSeatName(invite("i-bare") as never, new Map()) }], (s) => ({ id: `seat-${s.id}`, cohort_id: s.cohort_id, participant_name: s.seatName, status: "paid" }));
+    check("…and adds no row for a seat that names nobody", shown.length === 0, shown);
+    check("…while a seat that names its player still shows", accountRowsWithPaidSeats([], [{ id: "i", cohort_id: "note", status: "paid", seatName: "Leo Reyes" }], (s) => ({ id: `seat-${s.id}`, cohort_id: s.cohort_id, participant_name: s.seatName, status: "paid" })).length === 1);
+    check("the account's own player's name still wins", accountSeatName({ participant_id: "pA", player_name: null }, new Map([["pA", "Ana Reyes"]])) === "Ana Reyes" && accountSeatName({ participant_id: null, player_name: " Leo Reyes " }, new Map()) === "Leo Reyes");
+
+    // Undo: the Sheet row the mark flipped is found again the same way.
+    check("with a note on it, the paid seat's Sheet row is still found as the email's one row, so Undo puts it back (it stayed \"paid\" and counted)", (await sheetScopeWithoutRow("note", invite("i-bare") as never)) === "single");
+    await quiet(() => adminMarkInviteUnpaid("note", "i-bare"));
+    check("undo moves no sign-up row by the note", rowStatus("e-wait") === "pending" && invite("i-bare").status === "invited");
+
+    // A second mark does not store the first mark's note as the player.
+    await quiet(() => adminMarkInvitePaid("note", "i-bare", "second note"));
+    check("a second mark never stores a note as the seat's player (it did)", invite("i-bare").player_name === "" && invite("i-bare").payment_note === "second note", invite("i-bare"));
+    check("…and the waiting sign-up is not renamed or moved by it", rowsOf("enrollments")[0].participant_name === "Leo Reyes" && rowStatus("e-wait") === "pending");
+
+    // An invite from before 0014, its player's name in the note: the first
+    // mark still finds the child's row, and keeps the name for good.
+    setTables(tables({
+      cohort_invites: [seat("i-old", { payment_method: "etransfer", payment_note: "Maya Chen" })],
+      enrollments: [
+        { id: "e-maya", cohort_id: "note", contact_email: EMAIL, participant_name: "Maya Chen", status: "pending", created_at: "2026-11-21T10:00:00.000Z" },
+        { id: "e-leo", cohort_id: "note", contact_email: EMAIL, participant_name: "Leo Chen", status: "pending", created_at: "2026-11-21T10:00:01.000Z" },
+      ],
+    }));
+    await quiet(() => adminMarkInvitePaid("note", "i-old", NOTE));
+    check("its first mark finds the child's row by the name it held, and keeps that name on the seat", rowStatus("e-maya") === "paid" && rowStatus("e-leo") === "pending" && invite("i-old").player_name === "Maya Chen" && invite("i-old").payment_note === NOTE);
+    await quiet(() => adminMarkInviteUnpaid("note", "i-old"));
+    check("undo puts that child's row back by the stored name, not by the note", rowStatus("e-maya") === "pending" && rowStatus("e-leo") === "pending");
+    await quiet(() => adminMarkInvitePaid("note", "i-old", "third note"));
+    check("a later mark still knows the child, whatever the notes said", rowStatus("e-maya") === "paid" && rowStatus("e-leo") === "pending" && invite("i-old").player_name === "Maya Chen");
+
+    // A payment line in the note is not a name either.
+    setTables(tables({ cohort_invites: [seat("i-card", { payment_method: "etransfer", payment_note: "Card payment refunded in Stripe" })], enrollments: [{ id: "e-x", cohort_id: "note", contact_email: EMAIL, participant_name: "Card payment refunded in Stripe", status: "pending", created_at: "2026-11-21T10:00:00.000Z" }] }));
+    await quiet(() => adminMarkInvitePaid("note", "i-card", null));
+    check("one of the site's own payment lines in the note is never taken for a name", invite("i-card").player_name === "" && rowStatus("e-x") === "pending");
+
+    const actions = read("src/lib/cohortActions.ts");
+    const body = actions.slice(actions.indexOf("function seatNameOf("), actions.indexOf("function firstMarkSeatName("));
+    check("a seat's name is read from its stored name only", !body.slice(0, body.indexOf("\n}\n")).includes("payment_note"));
+    check("the dashboard and the second-payment check read no note for a name", !read("src/app/dashboard/page.tsx").includes("noteWithoutMarks") && !read("src/lib/paymentFlagsDb.ts").includes("noteWithoutMarks"));
   }
 
   console.log("\nWiring");

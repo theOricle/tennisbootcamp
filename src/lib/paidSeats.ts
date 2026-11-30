@@ -252,6 +252,20 @@ export type AccountSeat = { id: string; cohort_id: string; status: string; seatN
 const WAITING = ["pending", "pending_etransfer"];
 
 /**
+ * Who one of the account's invites is for, as its dashboard reads it: the
+ * account's own player, else the name kept on the seat (migration 0014),
+ * else nobody. Never the payment note (108b): the coach's "Mark paid" note
+ * replaces it, and it was shown to the family as a player.
+ */
+export function accountSeatName(
+  invite: { participant_id?: string | null; player_name?: string | null },
+  playerNames: ReadonlyMap<string, string | null>
+): string | null {
+  const player = (playerNames.get(invite.participant_id ?? "") ?? "").trim();
+  return player || (invite.player_name ?? "").trim() || null;
+}
+
+/**
  * The account's sign-up rows as its dashboard shows them (backlog #108).
  *
  * The coach marks a seat paid on its invite. The sign-up row moves with it
@@ -266,7 +280,8 @@ const WAITING = ["pending", "pending_etransfer"];
  *     sibling's, and is never one);
  *   - when every unmatched row can be covered by an unmatched paid seat,
  *     those rows read paid; and a paid seat still left with no row at all is
- *     shown as a paid row of its own, in the invite's player's name.
+ *     shown as a paid row of its own, in the invite's player's name, when it
+ *     names one (a seat that names nobody adds no row).
  *   - with more unmatched rows than paid seats there is no telling whose is
  *     whose, so nothing changes: the coach matches the row by hand.
  *
@@ -301,7 +316,9 @@ export function accountRowsWithPaidSeats<T extends AccountRow>(
     // already on show; a paid seat is added only when the group shows the
     // account no row for it at all.
     for (const seat of unmatched.slice(waiting.length)) {
-      if (here.some((r) => key(r.participant_name) === key(seat.seatName) && key(seat.seatName))) continue;
+      // A seat that names nobody has nobody to show (108b): no row is made.
+      if (!key(seat.seatName)) continue;
+      if (here.some((r) => key(r.participant_name) === key(seat.seatName))) continue;
       extra.push(makeRow(seat));
     }
   }

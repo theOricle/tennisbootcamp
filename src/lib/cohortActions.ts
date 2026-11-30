@@ -78,6 +78,7 @@ import {
   duplicatePaymentNote,
   noteNamesDuplicate,
   noteSettledBy,
+  noteWithoutMarks,
   paidInviteHit,
 } from "@/lib/stripeOutcome";
 import { cardPaymentIsLive } from "@/lib/payments";
@@ -1223,14 +1224,31 @@ async function sendMarkPaidReceipt(
 }
 
 /**
- * The player a seat is for: the name kept on it (migration 0014), else, on a
- * row from before 0014, its note, which held the name until the coach wrote
- * one. The same reading as pickEtransferSeat (src/lib/enrollGate.ts).
+ * The player a seat is for: the name kept on it (migration 0014), and
+ * nothing else (108b). The payment note is never read as a name here: the
+ * coach's "Mark paid" note replaces it, so a note such as "e-transfer
+ * received 2026-09-30, ref C1A2B3" was taken for a player once the mark
+ * was undone, matched by hand or shown on a dashboard.
  */
-function seatNameOf(invite: Pick<InviteRef, "player_name" | "payment_note">): string | null {
-  const name = (invite.player_name ?? "").trim();
-  if (name) return name;
-  return invite.player_name == null ? (invite.payment_note ?? "").trim() || null : null;
+function seatNameOf(invite: Pick<InviteRef, "player_name">): string | null {
+  return (invite.player_name ?? "").trim() || null;
+}
+
+/**
+ * The name a seat takes the first time it is marked paid, when it has none
+ * stored: an invite recorded before migration 0014 kept its player's name
+ * in the note, and until a first mark nothing but the family's typed name
+ * and this module's own payment lines is ever written there. So this reads
+ * the note with those lines taken out, from the invite as it was before the
+ * mark. It applies once: the mark then settles `player_name` (to the name,
+ * or to "" for a seat that names nobody), and from then on the note is
+ * never read again, whatever the coach writes in it.
+ */
+function firstMarkSeatName(invite: Pick<InviteRef, "player_name" | "payment_note" | "participant_id">): string | null {
+  const stored = seatNameOf(invite);
+  if (stored) return stored;
+  if (invite.player_name != null || invite.participant_id || !seatNamesStored([invite])) return null;
+  return noteWithoutMarks(invite.payment_note);
 }
 
 /**
@@ -1302,11 +1320,13 @@ async function setEnrollmentRowsStatus(
   const namesStored = seatNamesStored([invite]);
   const participant =
     namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
-  const seatName = participant?.full_name ?? seatNameOf(invite);
+  const seatName =
+    participant?.full_name ?? (from === "pending" ? firstMarkSeatName(invite) : seatNameOf(invite));
   const plan = inviteRowPlan({
     namesStored,
     // An invite recorded before 0014 has the player's name only in its
-    // note: that note finds the child's row, as the e-transfer match does.
+    // note: on its first mark that note finds the child's row
+    // (firstMarkSeatName). Never afterwards, and never on an undo.
     seatName,
     rows,
     // Two children with one name under one email (backlog #108): this mark
@@ -1334,7 +1354,10 @@ async function setEnrollmentRowsStatus(
  * other invite in the group (so no sibling's row is in play). Null: it
  * cannot be told apart, and the coach matches the row by hand.
  */
-async function sheetScopeWithoutRow(cohortId: string, invite: InviteRef): Promise<"participant" | "single" | null> {
+export async function sheetScopeWithoutRow(
+  cohortId: string,
+  invite: Pick<InviteRef, "id" | "email" | "participant_id" | "player_name">
+): Promise<"participant" | "single" | null> {
   if (!seatNamesStored([invite])) return null;
   if (invite.participant_id) return "participant";
   if (seatNameOf(invite)) return null;
@@ -1492,15 +1515,15 @@ async function settleEtransferEnrollment(
     }
   }
 
-  // An invite from before the name was kept apart holds its player's name in
-  // the note this mark has just replaced. The name is put on the seat now
-  // (backlog #108), so the seat still names its player: its row is found by
-  // it, and the count reads an invite that names nobody as what it is.
-  const kept = seatNameOf(invite);
-  if (seatNamesStored([invite]) && !invite.participant_id && !(invite.player_name ?? "").trim() && kept) {
+  // A first mark settles who the seat names (108b), on a database that
+  // keeps names apart: the name an invite from before 0014 held in the note
+  // this mark has just replaced, or "" for a seat that names nobody. Either
+  // way `player_name` is no longer null, so no later mark, undo or match
+  // ever reads the note for a name: by then it may hold the coach's words.
+  if (seatNamesStored([invite]) && !invite.participant_id && invite.player_name == null) {
     const { error } = await createServiceClient()
       .from("cohort_invites")
-      .update({ player_name: kept.slice(0, 500) })
+      .update({ player_name: (firstMarkSeatName(invite) ?? "").slice(0, 500) })
       .eq("id", invite.id)
       .is("player_name", null);
     if (error) console.error("Seat name not kept (non-blocking):", error.code ?? "unknown");

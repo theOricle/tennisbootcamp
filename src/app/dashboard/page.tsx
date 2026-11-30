@@ -33,8 +33,7 @@ import { hasLevel, placedSpanFor, type PlacedSpan } from "@/lib/tiers";
 import { rosterVoice, trainingRoster } from "@/lib/householdView";
 import { creditLine, heldCohortIds, nextStepFor, nothingOnFile, welcomeHeading } from "@/lib/dashboardState";
 import { accountQuizStatus } from "@/lib/quizStatus";
-import { accountRowsWithPaidSeats } from "@/lib/paidSeats";
-import { noteWithoutMarks } from "@/lib/stripeOutcome";
+import { accountRowsWithPaidSeats, accountSeatName } from "@/lib/paidSeats";
 import { DashboardView, type DashboardEnrollment } from "./DashboardView";
 import { DashboardErrorState, DashboardSkeleton } from "./DashboardStates";
 
@@ -121,9 +120,9 @@ async function DashboardContent({
       cohort_id: i.cohort_id,
       status: i.status,
       paid_at: i.paid_at ?? null,
-      seatName:
-        nameById.get(i.participant_id ?? "") ??
-        ((i.player_name ?? "").trim() || (i.player_name == null ? noteWithoutMarks(i.payment_note) : null)),
+      // The account's player, else the name kept on the seat. Never the
+      // payment note, which may hold the coach's words (108b).
+      seatName: accountSeatName(i, nameById),
     })),
     (seat) => ({
       id: `seat-${seat.id}`,
