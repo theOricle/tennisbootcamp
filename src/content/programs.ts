@@ -471,7 +471,9 @@ export const programs: Program[] = [
     longDescription:
       `${CLASS_LINE} ` +
       `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
-      "The groups go by level: Beginner, Intermediate and Advanced. Players 16 and up are welcome. Each group below shows its dates and class times. " +
+      // No list and no span of levels (backlog #88): the "Levels in this
+      // program" block names the levels its groups carry, read from the cards.
+      "The groups go by level. Players 16 and up are welcome. Each group below shows its dates and class times. " +
       PLACEMENT_LINE,
     type: "Group bootcamp",
     comingSoon: false,
@@ -489,7 +491,8 @@ export const programs: Program[] = [
     plateCaption: "As the level goes up, the ball flies flatter and lands deeper.",
     ageBands: ADULT_BANDS,
     ...spanFor("bootcamps"),
-    levelNote: "Beginner, Intermediate and Advanced groups",
+    // No level note (backlog #88): the tags above where it sat name the
+    // levels the groups carry, and a note can only repeat them or overreach.
     priceSummary: PRICE_SUMMARY,
     enrollmentStatus: "forming",
     schedule: scheduleFor("bootcamps", "Sunday"),

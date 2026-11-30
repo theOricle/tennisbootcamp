@@ -3,6 +3,7 @@ import { getAdminUser } from "@/lib/adminAuth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { mapRowToCohort, type CohortRow } from "@/lib/cohortsDb";
 import { createCohort, type CohortInput } from "@/lib/cohortActions";
+import { youthLevelsRefusal } from "@/lib/youthLevels";
 
 // Admin cohort list + create. Reads the database directly (no static fallback):
 // the admin edits real rows, so "run migration 0004" surfaces as dbReady: false.
@@ -106,6 +107,11 @@ function parseInput(body: Record<string, unknown>): CohortInput | string {
   if (levelMin !== null && levelMax !== null && levelMin > levelMax) {
     return "Level min can't be above level max.";
   }
+  // A youth group takes both levels or neither (backlog #88), as the form
+  // asks, in the form's own words: a block sent with one level alone is
+  // never created; both blank stays allowed (all levels, by approval).
+  const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);
+  if (levelsRefusal) return levelsRefusal;
 
   return {
     programId,

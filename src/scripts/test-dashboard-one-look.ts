@@ -533,9 +533,11 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
     const mine = words(part(html, "my-programs"));
     return mine.endsWith("Sam Patel Test enrollment A test enrollment: no money was taken.") && mine.startsWith("Your group Novice , tier 2 of 5, levels 2.0–2.5 Novice Adult Bootcamp Jan 13 – Feb 17 Wednesdays 7–8pm");
   }, () => words(part(html, "my-programs")));
-  check("…its block has no dated classes yet: the step says the dates are coming, and no class is shown with a date", () =>
+  // Re-pinned for backlog #88: the step named the program and said the dates
+  // were coming, above a card that showed them.
+  check("…its block has no dated classes yet: the step names the group and its card's dates, and no class is shown with a date", () =>
     step.kind === "dates-coming" &&
-    words(stepCard(html)) === "Session dates are coming. Adult Bootcamps trains Wednesdays 7–8pm. Our coaches confirm the dates once the group is set." &&
+    words(stepCard(html)) === "The Novice Adult Bootcamp runs Jan 13 – Feb 17. Wednesdays 7–8pm. Each class date shows here once our coaches confirm the group." &&
     !html.includes('id="coming-up"') &&
     !/First class|Next class|Make-up class|Class dates/.test(text),
     () => `${words(stepCard(html))} | ${words(part(html, "coming-up"))}`

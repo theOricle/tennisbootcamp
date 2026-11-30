@@ -77,7 +77,7 @@ import { COOLING_OFF_DAYS } from "../content/policies";
 import { groupStatus } from "../lib/programCatalog";
 import { blockFacts } from "../lib/groupBlocks";
 import type { Cohort } from "../types/cohort";
-import { TIER_COUNT, TIER_COUNT_WORD } from "../lib/tiers";
+import { TIER_COUNT, TIER_COUNT_WORD, TIERS } from "../lib/tiers";
 import {
   CardioIcon,
   FocusIcon,
@@ -605,10 +605,15 @@ check(
     youth.includes?.[5] === "One level per group, confirmed on court in week one"
 );
 check(
+  // Re-pinned for backlog #88: the paragraph says the groups go by level and
+  // names no list or span of levels (it named the lineup's three), and the
+  // note under the tags is gone: the tags, read from the cards, name the
+  // levels. Checked against the cards' own tags in test-signup-leftovers.ts.
   "Adult Bootcamps keeps its levels and ages, and the coach's corrections in the list",
-  adults.longDescription.includes("The groups go by level: Beginner, Intermediate and Advanced. Players 16 and up are welcome.") &&
+  adults.longDescription.includes("The groups go by level. Players 16 and up are welcome.") &&
+    !TIERS.some((t) => adults.longDescription.includes(t.name)) &&
     adults.description.endsWith("groups by level for adults and players 16 and up.") &&
-    adults.levelNote === "Beginner, Intermediate and Advanced groups" &&
+    adults.levelNote === undefined &&
     adults.includes?.[5] === "Corrections from the coach every session"
 );
 const programsSrc = read("src/content/programs.ts");
@@ -851,7 +856,8 @@ const bootcampWords = voice.slice(voice.indexOf("## Bootcamp words"), voice.inde
 const briefPoints = BOOTCAMP_POINTS.map((point) => bootcampWords.indexOf(`**${point.lead}** ${point.rest}`));
 check("the brief names the three points, word for word and in order, and where they sit", briefPoints.every((index, i) => index > 0 && (i === 0 || index > briefPoints[i - 1])) && /straight under the hero/.test(bootcampWords), briefPoints.join(","));
 check("the brief's class-length rule: no general class length, no classes a week; a group's own day and time stays", /- \*\*Never\*\* state a general class length or how many classes there are a week/.test(bootcampWords) && /own day and time/.test(bootcampWords));
-check("the brief's price rule: the whole price only, the per-session figure only on the sign-up step of one bootcamp, none on the home page", voice.includes("## Price (owner, 2026-11-17)") && /whole price only/i.test(voice) && /per-session figure[^\n]*only on the sign-up step of one bootcamp/.test(voice) && /No price of any kind on the home page/.test(voice));
+// Re-pinned for backlog #88: the per-class line is on the sign-up page of one block today (backlog #86), so the brief says so.
+check("the brief's price rule: the whole price only, the per-class figure only on the sign-up page of one block, none on the home page", voice.includes("## Price (owner, 2026-11-17)") && /whole price only/i.test(voice) && /per-class figure[^\n]*one public page only, the sign-up page of one block/.test(voice) && /No price of any kind on the home page/.test(voice));
 check("the joining-flow section names the three steps and Good to know", voice.includes('"Pick a group"') && voice.includes('"Pay online"') && voice.includes('"Start on court"') && voice.includes("Good to know"));
 // Backlog #71 (owner, 2026-11-18): the card buttons, where they lead, and a before → after row for each changed string.
 const joiningFlowBrief = voice.slice(voice.indexOf("## Joining flow"), voice.indexOf("## Locations"));

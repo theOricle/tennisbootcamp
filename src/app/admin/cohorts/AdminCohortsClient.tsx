@@ -16,6 +16,7 @@ import { artFocusForCohort } from "@/lib/plates/variant";
 import { COHORT_STATUS_LABELS, programTitleFor, statusLabel } from "@/lib/adminLabels";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { loadCohortList, type LoadProblem } from "@/lib/adminLoad";
+import { YOUTH_LEVELS_LINE, asksBothLevels, youthLevelsRefusal } from "@/lib/youthLevels";
 import type { SessionSlot } from "@/types/cohort";
 
 type AdminCohort = Cohort & { paidCount: number };
@@ -174,12 +175,24 @@ function CreateCohortForm({
     [startDate, weeks, slots]
   );
 
+  // A youth group takes both levels or neither (backlog #88;
+  // src/lib/youthLevels.ts, the rule the create route holds too): once one
+  // is set, the other is required; both blank stays allowed, all levels.
+  const youthGroup = asksBothLevels(programId);
+
   function setSlot(i: number, patch: Partial<SlotDraft>) {
     setSlots((s) => s.map((slot, idx) => (idx === i ? { ...slot, ...patch } : slot)));
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    // The browser asks for the missing level first (`required`); this holds
+    // the same line wherever it does not, as the create route does.
+    const levelsRefusal = youthLevelsRefusal(programId, levelMin, levelMax);
+    if (levelsRefusal) {
+      setError(levelsRefusal);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -268,6 +281,8 @@ function CreateCohortForm({
             id="new-cohort-level-min"
             value={levelMin}
             onChange={(e) => setLevelMin(e.target.value)}
+            required={youthGroup && levelMax !== ""}
+            aria-describedby={youthGroup ? "new-cohort-levels-youth" : undefined}
             className={inputClass}
           >
             <option value="" className="bg-[#061427]">—</option>
@@ -282,6 +297,8 @@ function CreateCohortForm({
             id="new-cohort-level-max"
             value={levelMax}
             onChange={(e) => setLevelMax(e.target.value)}
+            required={youthGroup && levelMin !== ""}
+            aria-describedby={youthGroup ? "new-cohort-levels-youth" : undefined}
             className={inputClass}
           >
             <option value="" className="bg-[#061427]">—</option>
@@ -290,6 +307,11 @@ function CreateCohortForm({
             ))}
           </select>
         </div>
+        {youthGroup && (
+          <p id="new-cohort-levels-youth" className="col-span-2 -mt-1 text-xs text-white/60">
+            {YOUTH_LEVELS_LINE}
+          </p>
+        )}
       </div>
       {/* The band as the players will see it (audit M29): the span rail and
           its words, live as the selects change. */}

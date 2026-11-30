@@ -1410,6 +1410,8 @@ export function WhoIsThisFor({
           {signup?.youth ? "+ Add another child" : "+ Add another person"}
         </button>
       )}
+      {/* No arrow after the link's words (backlog #88), as on the rest of
+          the sign-up page and the assessment booking page that share it. */}
       {signInHref && (
         <p className="text-sm text-white/70">
           Have an account?{" "}
@@ -1417,7 +1419,7 @@ export function WhoIsThisFor({
             href={signInHref}
             className={`rounded font-semibold text-[#B4E655] underline-offset-2 hover:underline ${FOCUS_RING}`}
           >
-            Sign in to choose your player →
+            Sign in to choose your player
           </Link>
         </p>
       )}

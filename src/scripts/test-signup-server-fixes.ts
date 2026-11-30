@@ -651,8 +651,11 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
       ETRANSFER_ALL_PAID_NO_EMAIL === "We haven't sent a new email."
     );
   });
+  // Re-pinned for backlog #88: the block's group says which line (a youth
+  // group's is this one; an adult group's reads "Enrolling someone else?",
+  // test-signup-leftovers.ts).
   check("…signed out, with one line for a parent enrolling a different child, pointing to info@, and no player named", () => {
-    const c = conf({ allPaid: true, firstName: "Maya" });
+    const c = conf({ allPaid: true, firstName: "Maya", youth: true });
     return (
       c.otherChildLine === ETRANSFER_ALL_PAID_OTHER_CHILD &&
       ETRANSFER_ALL_PAID_OTHER_CHILD === "Enrolling a different child? Email info@tennisbootcamp.ca and our coaches will add them." &&
@@ -662,7 +665,10 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
       confirmedPage.indexOf("{copy.lead}") < confirmedPage.indexOf("{copy.otherChildLine}")
     );
   });
-  check("…and that line shows nowhere else: not signed in, not while a player still owes, not after a card payment", () =>
+  // Backlog #88: while a player still owes, the line sits beside "Already
+  // paid for …" in the e-transfer details instead (test-signup-leftovers.ts),
+  // so the page's own words still carry none.
+  check("…and the page's own line shows nowhere else: not signed in, not while a player still owes, not after a card payment", () =>
     conf({ allPaid: true, signedIn: true }).otherChildLine === undefined &&
     conf({}).otherChildLine === undefined &&
     conf({ signedIn: true }).otherChildLine === undefined &&
@@ -712,7 +718,8 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     confirmedPage.includes('const allPaid = viaEtransfer && sp.paid === "1";') &&
     (confirmedPage.match(/allPaid/g) ?? []).length === 3 &&
     confirmedPage.includes("    firstName,\n    allPaid,\n  });") &&
-    confirmedPage.includes("{copy.inboxLine && <EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} />}")
+    // Backlog #88: the details also take the line for another player.
+    confirmedPage.includes("<EtransferDetailsFromStep cohortId={cohortId} inboxLine={copy.inboxLine} otherLine={otherPlayerLine(youth)} />")
   );
 }
 
