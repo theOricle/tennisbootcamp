@@ -486,7 +486,8 @@ const login = read("src/app/login/page.tsx");
       lines(quizView({ signedIn: true, account: null })) === "quiz"
   );
 }
-check("enroll gates are quiz-aware", (read("src/app/enroll/[cohortId]/page.tsx").match(/track="quiz"/g) ?? []).length >= 3);
+// Backlog #108: the full panel moved to FullGate.tsx and reaches the quiz through the site's own side line (MainAction), which is quiz-aware.
+check("enroll gates are quiz-aware", (read("src/app/enroll/[cohortId]/page.tsx").match(/track="quiz"/g) ?? []).length >= 2 && read("src/app/enroll/[cohortId]/FullGate.tsx").includes('<MainAction source="enroll-full"'));
 const dashView = read("src/app/dashboard/DashboardView.tsx");
 check("dashboard: a taker keeps Add another player and Retake the quiz; an account that never took it is offered it", dashView.includes('href="/intake?add=1"') && dashView.includes('href="/intake?retake=1"') && dashView.includes("Not placed yet? Take the 2-minute quiz") && read("src/app/dashboard/page.tsx").includes("quizTaken={accountQuizStatus(players).taken}"));
 check("dashboard: still one primary", (dashView.match(/<Button href=/g) ?? []).length === 1 && dashView.includes("{step.primary && <Button href={step.primary.href}>{step.primary.label}</Button>}") && (dashView.match(/<Button /g) ?? []).length === 1 + (dashView.match(/<Button variant="secondary"/g) ?? []).length);
