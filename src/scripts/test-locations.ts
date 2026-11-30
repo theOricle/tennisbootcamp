@@ -256,12 +256,8 @@ check(
 );
 const invite = buildCohortInviteEmail({
   participantName: "Alex Doe",
-  levelLabel: "3.0",
   tierNames: ["Intermediate"],
-  programTitle: "Adult Bootcamps",
-  cohortLabel: "Fall Intermediate",
-  dayTimeLabel: "Sundays 5–6pm",
-  startDateLabel: "Oct 18",
+  group: { name: "Intermediate Adult Bootcamp", days: "Sundays 5–6pm", dates: "Oct 18 – Nov 22" },
   weeks: 6,
   priceCents: 21000,
   creditCents: 0,

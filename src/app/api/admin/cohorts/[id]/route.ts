@@ -22,7 +22,7 @@ import {
 import { resendAccountEmail } from "@/lib/supabase/enrollmentActions";
 import { ACCOUNT_EMAIL_NOT_OFFERED, accountEmailOffered } from "@/lib/enrollPlayers";
 import { directStatusRefusal } from "@/lib/cohortOpening";
-import { programs } from "@/content/programs";
+import { emailGroup } from "@/lib/groupForEmail";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -245,8 +245,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const outcome = await resendAccountEmail({
         email: invite.email,
         cohortId: id,
-        programTitle: programs.find((p) => p.id === cohort.programId)?.title ?? cohort.programId,
-        cohortLabel: cohort.label,
+        group: emailGroup(cohort),
         playerNames: invite.participant_name ? [invite.participant_name] : [],
         paid: invite.status === "paid",
       });

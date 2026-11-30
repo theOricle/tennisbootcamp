@@ -28,6 +28,7 @@ import type { Recommendation } from "../lib/recommend";
 import {
   type CohortInviteParams,
   type EmailBody,
+  type EmailGroup,
   buildLinkEmail,
   buildRecommendationEmail,
   buildBookingConfirmationEmail,
@@ -110,14 +111,19 @@ const recommendation = {
   reason: "",
 } as unknown as Recommendation;
 
+/**
+ * The group as its card names it (src/lib/groupForEmail.ts, backlog #109).
+ * The app builds it, never a person, and the HTML escapes it all the same: in
+ * the cases below it takes the hostile values where the block's label and the
+ * program title did before it.
+ */
+const GROUP: EmailGroup = { name: "Intermediate Adult Bootcamp", days: "Saturdays 9–10am", dates: "Oct 17 – Nov 7" };
+const groupOf = (v: string): EmailGroup => ({ name: v, days: v, dates: v });
+
 const INVITE: CohortInviteParams = {
   participantName: "Alex Chen",
-  levelLabel: "3.0",
   tierNames: ["Intermediate"],
-  programTitle: "Adult Bootcamps",
-  cohortLabel: "Fall A",
-  dayTimeLabel: "Saturdays 9–10am",
-  startDateLabel: "Oct 17",
+  group: GROUP,
   weeks: 4,
   priceCents: 20000,
   creditCents: 2000,
@@ -168,36 +174,25 @@ const CASES: Case[] = [
   {
     label: "cohort invitation, a tiered group",
     builder: "buildCohortInviteEmail",
-    render: (v, w) =>
-      buildCohortInviteEmail({ ...INVITE, participantName: w, programTitle: v, cohortLabel: v, dayTimeLabel: v, locationLine: v }),
+    render: (v, w) => buildCohortInviteEmail({ ...INVITE, participantName: w, group: groupOf(v), locationLine: v }),
   },
   {
-    label: "cohort invitation, an untiered group named by its program",
+    label: "cohort invitation, an untiered group",
     builder: "buildCohortInviteEmail",
     render: (v, w) =>
-      buildCohortInviteEmail({
-        ...INVITE,
-        levelLabel: null,
-        tierNames: [],
-        participantName: w,
-        programTitle: v,
-        cohortLabel: v,
-        dayTimeLabel: v,
-        locationLine: v,
-      }),
+      buildCohortInviteEmail({ ...INVITE, tierNames: [], participantName: w, group: groupOf(v), locationLine: v }),
   },
   {
     label: "cohort confirmed",
     builder: "buildCohortConfirmedEmail",
-    render: (v, w) =>
-      buildCohortConfirmedEmail({ participantName: w, cohortLabel: v, programTitle: v, startDateLabel: "Oct 17", sessionLines: ["Sat Oct 17 · 9–10am"] }),
+    render: (v, w) => buildCohortConfirmedEmail({ participantName: w, group: groupOf(v), sessionLines: ["Sat Oct 17 · 9–10am"] }),
   },
   {
     label: "session cancelled",
     builder: "buildSessionCancelledEmail",
     render: (v) =>
       buildSessionCancelledEmail({
-        cohortLabel: v,
+        group: groupOf(v),
         dateLabel: "Saturday, October 24",
         reasonLine: "Weather made the courts unplayable.",
         makeup: { dateLabel: "Saturday, November 28", newEndDateLabel: "November 28" },
@@ -220,8 +215,7 @@ const CASES: Case[] = [
     render: (v, w) =>
       buildEtransferInstructionsEmail({
         firstName: w,
-        programTitle: v,
-        cohortLabel: v,
+        group: groupOf(v),
         priceCents: 20000,
         creditCents: 2000,
         amountCents: 18000,
@@ -233,29 +227,29 @@ const CASES: Case[] = [
   {
     label: "payment received",
     builder: "buildPaymentReceivedEmail",
-    render: (v, w) => buildPaymentReceivedEmail({ participantName: w, programTitle: v, cohortLabel: v, amountCents: 20000 }),
+    render: (v, w) => buildPaymentReceivedEmail({ participantName: w, programTitle: v, group: groupOf(v), amountCents: 20000 }),
   },
   {
     label: "enrolled, paid",
     builder: "buildEnrolledEmail",
-    render: (v, w) => buildEnrolledEmail({ name: v, participantName: w, programTitle: v, cohortLabel: v, paid: true }),
+    render: (v, w) => buildEnrolledEmail({ name: v, participantName: w, group: groupOf(v), paid: true }),
   },
   {
     label: "enrolled, e-transfer on its way",
     builder: "buildEnrolledEmail",
-    render: (v, w) => buildEnrolledEmail({ name: v, participantName: w, programTitle: v, cohortLabel: v, paid: false }),
+    render: (v, w) => buildEnrolledEmail({ name: v, participantName: w, group: groupOf(v), paid: false }),
   },
   {
     label: "account set-up, paid",
     builder: "buildAccountSetupEmail",
     render: (v, w) =>
-      buildAccountSetupEmail({ playerNames: v === w ? [v] : [v, w], programTitle: v, cohortLabel: v, paid: true, link: SETUP_LINK }),
+      buildAccountSetupEmail({ playerNames: v === w ? [v] : [v, w], group: groupOf(v), paid: true, link: SETUP_LINK }),
   },
   {
     label: "account set-up, e-transfer on its way",
     builder: "buildAccountSetupEmail",
     render: (v, w) =>
-      buildAccountSetupEmail({ playerNames: v === w ? [v] : [v, w], programTitle: v, cohortLabel: v, paid: false, link: SETUP_LINK }),
+      buildAccountSetupEmail({ playerNames: v === w ? [v] : [v, w], group: groupOf(v), paid: false, link: SETUP_LINK }),
   },
   {
     label: "e-transfer pending, to the coach's inbox",
@@ -392,21 +386,21 @@ check(
 {
   const child = buildRecommendationEmail("Maya Chen", [recommendation], "Novice", "O'Neil").html;
   check("a player's possessive reads right in the inbox", visibleText(child).includes("O'Neil's likely tier is Novice") && child.includes("O&#39;Neil's likely tier"));
-  const setup = buildAccountSetupEmail({ playerNames: ["Ana-María", "Lê Văn"], programTitle: "Youth Bootcamps", cohortLabel: "Fall A", paid: true, link: SETUP_LINK });
-  check("full names read as typed in the set-up email", visibleText(setup.html).includes("Ana-María and Lê Văn are enrolled in Youth Bootcamps — Fall A"));
+  const setup = buildAccountSetupEmail({ playerNames: ["Ana-María", "Lê Văn"], group: GROUP, paid: true, link: SETUP_LINK });
+  check("full names read as typed in the set-up email", visibleText(setup.html).includes("Ana-María and Lê Văn are enrolled in the Intermediate Adult Bootcamp (Saturdays 9–10am, Oct 17 – Nov 7)"));
 }
 
 // ─── 4. The links and labels the app makes ────────────────────────────────────
 
 console.log("The links and labels the app makes still work");
 {
-  const setup = buildAccountSetupEmail({ playerNames: HOSTILE, programTitle: "Adult Bootcamps", cohortLabel: "Fall A", paid: true, link: SETUP_LINK });
+  const setup = buildAccountSetupEmail({ playerNames: HOSTILE, group: GROUP, paid: true, link: SETUP_LINK });
   check("the set-password button opens the app's link, & and all, beside typed names", setup.html.includes(`href="${SETUP_LINK}"`) && setup.text.includes(SETUP_LINK));
   check("the link email's button opens the link it was given", buildLinkEmail("Set your password for Tennis Bootcamp", SETUP_LINK, "set your password").html.includes(`href="${SETUP_LINK}"`));
-  const invite = buildCohortInviteEmail({ ...INVITE, participantName: HOSTILE[0], cohortLabel: HOSTILE[1] });
+  const invite = buildCohortInviteEmail({ ...INVITE, participantName: HOSTILE[0], group: groupOf(HOSTILE[1]) });
   check("the invitation's Claim my spot opens the enroll link", invite.html.includes(`href="${ENROLL_URL}"`));
   check("the invitation's price stays the app's HTML", invite.html.includes('= <strong style="color:#fff;">$180</strong>'));
-  const twoDays = buildCohortInviteEmail({ ...INVITE, dayTimeLabel: "Saturdays & Sundays 9–10am" });
+  const twoDays = buildCohortInviteEmail({ ...INVITE, group: { ...GROUP, days: "Saturdays & Sundays 9–10am" } });
   check(
     "a two-day schedule reads as before: its & escaped once in the HTML, as typed in the text",
     visibleText(twoDays.html).includes("Saturdays & Sundays 9–10am · 4 weeks") &&
@@ -416,8 +410,7 @@ console.log("The links and labels the app makes still work");
   const card = (token: string) =>
     buildEtransferInstructionsEmail({
       firstName: "Maya",
-      programTitle: "Adult Bootcamps",
-      cohortLabel: "Fall A",
+      group: GROUP,
       priceCents: 20000,
       creditCents: 0,
       amountCents: 20000,

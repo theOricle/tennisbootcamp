@@ -232,21 +232,24 @@ console.log("enrollmentNoticeKind — what the address hears");
 console.log("buildEnrolledEmail — the fact and the dashboard, HTML and text alike");
 {
   const dashboard = `${SITE_URL}/dashboard`;
-  const paidSelf = buildEnrolledEmail({ name: "Maya Chen", programTitle: "Adult Bootcamps", cohortLabel: "Fall A", paid: true });
-  check("paid, self: subject states the fact", paidSelf.subject, "You're enrolled: Adult Bootcamps — Fall A");
+  // The group as its card names it (backlog #109), as every send passes it.
+  const adult = { name: "Beginner Adult Bootcamp", days: "Saturdays 12–1pm", dates: "Jan 16 – Feb 20" };
+  const junior = { name: "Beginner Junior Bootcamp", days: "Saturdays 12–1pm", dates: "Jan 16 – Feb 20" };
+  const paidSelf = buildEnrolledEmail({ name: "Maya Chen", group: adult, paid: true });
+  check("paid, self: subject states the fact", paidSelf.subject, "You're enrolled: Beginner Adult Bootcamp");
   check("paid, self: greets by first name (HTML)", paidSelf.html.includes("You're enrolled, Maya."), true);
   check("paid, self: greets by first name (text)", paidSelf.text.includes("You're enrolled, Maya."), true);
   check("paid: says paid and recorded on the account", paidSelf.text.includes("is paid and recorded on your Tennis Bootcamp account"), true);
 
-  const paidChild = buildEnrolledEmail({ name: "Maya Chen", participantName: "Leo Chen", programTitle: "Youth Programs", cohortLabel: "Fall B", paid: true });
-  check("paid, child: subject names the player", paidChild.subject, "Leo is enrolled: Youth Programs — Fall B");
+  const paidChild = buildEnrolledEmail({ name: "Maya Chen", participantName: "Leo Chen", group: junior, paid: true });
+  check("paid, child: subject names the player", paidChild.subject, "Leo is enrolled: Beginner Junior Bootcamp");
   check("paid, child: headline names the player", paidChild.html.includes("Leo is enrolled."), true);
 
-  const pendingSelf = buildEnrolledEmail({ name: "Maya Chen", programTitle: "Adult Bootcamps", cohortLabel: "Fall A", paid: false });
-  check("e-transfer pending, self: subject does not claim enrolled", pendingSelf.subject, "Your spot in Fall A is on your account");
+  const pendingSelf = buildEnrolledEmail({ name: "Maya Chen", group: adult, paid: false });
+  check("e-transfer pending, self: subject does not claim enrolled", pendingSelf.subject, "Your spot in the Beginner Adult Bootcamp is on your account");
   check("pending: says what makes it final", pendingSelf.text.includes("Once your e-transfer arrives and the coach marks it received, you're in"), true);
-  const pendingChild = buildEnrolledEmail({ name: "Maya Chen", participantName: "Leo Chen", programTitle: "Youth Programs", cohortLabel: "Fall B", paid: false });
-  check("e-transfer pending, child: subject names the player", pendingChild.subject, "Leo's spot in Fall B is on your account");
+  const pendingChild = buildEnrolledEmail({ name: "Maya Chen", participantName: "Leo Chen", group: junior, paid: false });
+  check("e-transfer pending, child: subject names the player", pendingChild.subject, "Leo's spot in the Beginner Junior Bootcamp is on your account");
   check("pending, child: the player is in once it lands", pendingChild.text.includes("Leo is in"), true);
 
   for (const [name, email] of [["paid", paidSelf], ["pending", pendingSelf], ["paid child", paidChild]] as const) {

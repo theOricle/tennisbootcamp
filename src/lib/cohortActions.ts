@@ -22,6 +22,7 @@ import {
 } from "@/lib/players";
 import { programs } from "@/content/programs";
 import { cohortWhereLine } from "@/lib/locationCatalog";
+import { emailGroup } from "@/lib/groupForEmail";
 import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
 import { invitesAhead } from "@/lib/creditRules";
 import { paidSeatCount, paidSeatCounts, paidSeatList, type PaidEnrollment, type PaidInvite } from "@/lib/paidSeats";
@@ -134,36 +135,8 @@ function fmtDateShort(iso: string): string {
   });
 }
 
-const DAY_PLURAL: Record<string, string> = {
-  Mon: "Mondays",
-  Tue: "Tuesdays",
-  Wed: "Wednesdays",
-  Thu: "Thursdays",
-  Fri: "Fridays",
-  Sat: "Saturdays",
-  Sun: "Sundays",
-};
-
-/** "Tuesdays & Thursdays 6–7pm" from a cohort's weekly slots. */
-export function cohortDayTimeLabel(cohort: Cohort): string {
-  if (cohort.sessions.length === 0) return "Schedule to be confirmed";
-  const days = cohort.sessions
-    .map((s) => DAY_PLURAL[s.day] ?? s.day)
-    .join(" & ");
-  const first = cohort.sessions[0];
-  return `${days} ${fmtTime(first.start)}–${fmtTime(first.end)}`;
-}
-
 function programTitle(programId: string): string {
   return programs.find((p) => p.id === programId)?.title ?? programId;
-}
-
-/** "3.0" for a single-level band, "3.0–3.5" for a spread, null when untiered. */
-export function cohortLevelLabel(cohort: Cohort): string | null {
-  const min = cohort.levelMin ?? cohort.levelMax;
-  const max = cohort.levelMax ?? cohort.levelMin;
-  if (min == null || max == null) return null;
-  return min === max ? min.toFixed(1) : `${min.toFixed(1)}–${max.toFixed(1)}`;
 }
 
 // ─── Invites ──────────────────────────────────────────────────────────────────
@@ -354,12 +327,8 @@ export async function createInvites(
       await sendCohortInviteEmail({
         to: email,
         participantName: participant?.full_name ?? null,
-        levelLabel: cohortLevelLabel(cohort),
         tierNames,
-        programTitle: programTitle(cohort.programId),
-        cohortLabel: cohort.label,
-        dayTimeLabel: cohortDayTimeLabel(cohort),
-        startDateLabel: fmtDateShort(cohort.startDate),
+        group: emailGroup(cohort),
         weeks: cohort.weeks,
         priceCents: cohort.priceCents,
         creditCents: credit ? Math.min(credit.creditCents, cohort.priceCents) : 0,
@@ -1162,7 +1131,7 @@ async function sendMarkPaidReceipt(
       to: invite.email,
       participantName: participant?.full_name ?? null,
       programTitle: programTitle(cohort.programId),
-      cohortLabel: cohort.label,
+      group: emailGroup(cohort),
       amountCents,
     });
     return { status: "sent" };
@@ -1588,8 +1557,7 @@ export async function recordEtransferIntent(params: {
   await sendEtransferInstructionsEmail({
     to: email,
     firstName,
-    programTitle: programTitle(cohort.programId),
-    cohortLabel: cohort.label,
+    group: emailGroup(cohort),
     priceCents: cohort.priceCents,
     creditCents,
     amountCents,
@@ -1648,9 +1616,7 @@ export async function maybeConfirmCohort(cohortId: string): Promise<void> {
     await sendCohortConfirmedEmail({
       to: member.email,
       participantName: member.participantName,
-      cohortLabel: cohort.label,
-      programTitle: programTitle(cohort.programId),
-      startDateLabel: fmtDateShort(cohort.startDate),
+      group: emailGroup(cohort),
       sessionLines: lines,
     }).catch((err) =>
       console.error(`Confirmed email to ${member.email} failed (non-blocking):`, err)
@@ -1761,7 +1727,7 @@ export async function cancelSession(
   for (const to of emails) {
     await sendSessionCancelledEmail({
       to,
-      cohortLabel: cohort.label,
+      group: emailGroup(cohort),
       dateLabel: fmtDateLong(row.session_date),
       reasonLine: REASON_LINES[reason] ?? REASON_LINES.other,
       makeup: makeupDate

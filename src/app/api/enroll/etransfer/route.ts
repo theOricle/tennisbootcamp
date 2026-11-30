@@ -30,7 +30,7 @@ import {
   notifyEnrollmentAccount,
 } from "@/lib/supabase/enrollmentActions";
 import { setEnrollmentStatusByEmail } from "@/lib/enrollmentSheet";
-import { programs } from "@/content/programs";
+import { emailGroup } from "@/lib/groupForEmail";
 import {
   BOT_REFUSAL_ERROR,
   INVALID_EMAIL_ERROR,
@@ -369,11 +369,7 @@ export async function POST(req: NextRequest) {
             ownerId,
             cohortId,
             enrolled: {
-              programTitle:
-                programs.find((p) => p.id === cohort?.programId)?.title ??
-                programTitle ??
-                "your program",
-              cohortLabel: cohort?.label ?? cohortId,
+              group: emailGroup(cohort),
               participantName: player.name ?? enrollmentMeta.participantName ?? null,
               playerNames: players
                 .map((p) => (p.name ?? "").trim())
