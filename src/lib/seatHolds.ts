@@ -108,29 +108,141 @@ export function heldSeats(
 }
 
 /** The slice of an invitation the seat count reads. */
-export type OpenInvitation = { id: string; cohort_id: string; email: string; status: string; expires_at: string };
+export type OpenInvitation = {
+  id: string;
+  cohort_id: string;
+  email: string;
+  status: string;
+  expires_at: string;
+  invited_at?: string | null;
+  participant_id?: string | null;
+};
+
+/** One invited player's held spot: every open invitation to the same email and player is this one spot. */
+export type InvitedSpot = {
+  id: string;
+  ids: string[];
+  email: string;
+  /** The account's player the invitation names, or null. */
+  participantId: string | null;
+  invitedAt: string;
+};
 
 /**
- * The invitations that hold a seat: still invited, inside their hold, and
- * not already counted through a live seat hold tied to them (an e-transfer
- * on its way). An invited player is told "Your spot is held until …", so
- * that spot counts against the group like any other held seat, until the
- * invitation lapses, is declined or is paid (then the paid seat counts).
+ * The invited spots of one group, earliest first: an invitation still
+ * invited and inside its hold holds a spot, since its player is told "Your
+ * spot is held until …". It stops when the invitation lapses, is declined
+ * or is paid (then the paid seat counts).
+ *
+ *   - One spot per player: a second invitation to the same email and player
+ *     (a re-invite) is the same spot.
+ *   - Not one a live hold is tied to (an e-transfer on its way): that seat
+ *     is counted as the hold.
+ *   - Not one whose family is paying by card right now: a live hold under
+ *     the same email, tied to no invitation, stands for that email's
+ *     earliest invited spot. `ignoreHold` leaves a claim's own holds out of
+ *     that (they are renewed, not counted).
  */
-export function openInvitations<T extends OpenInvitation>(
-  invitations: readonly T[],
+export function invitedSpots(
+  invitations: readonly OpenInvitation[],
   holds: readonly SeatHold[],
   cohortId: string,
-  now: Date
-): T[] {
-  const tied = new Set(holds.filter((h) => holdIsLive(h, now) && h.invite_id).map((h) => h.invite_id as string));
-  return invitations.filter(
-    (i) =>
-      i.cohort_id === cohortId &&
-      i.status === "invited" &&
-      new Date(i.expires_at).getTime() > now.getTime() &&
-      !tied.has(i.id)
-  );
+  now: Date,
+  ignoreHold: (hold: SeatHold) => boolean = () => false
+): InvitedSpot[] {
+  const live = holds.filter((h) => h.cohort_id === cohortId && holdIsLive(h, now));
+  const tied = new Set(live.filter((h) => h.invite_id).map((h) => h.invite_id as string));
+  const groups = new Map<string, InvitedSpot>();
+  for (const i of invitations) {
+    if (i.cohort_id !== cohortId || i.status !== "invited") continue;
+    if (new Date(i.expires_at).getTime() <= now.getTime() || tied.has(i.id)) continue;
+    const email = i.email.trim().toLowerCase();
+    const key = `${email}|${i.participant_id ?? ""}`;
+    const at = i.invited_at ?? "";
+    const g = groups.get(key);
+    if (!g) groups.set(key, { id: i.id, ids: [i.id], email, participantId: i.participant_id ?? null, invitedAt: at });
+    else {
+      g.ids.push(i.id);
+      if (at < g.invitedAt || (at === g.invitedAt && i.id < g.id)) {
+        g.id = i.id;
+        g.invitedAt = at;
+      }
+    }
+  }
+  const byTime = (x: InvitedSpot, y: InvitedSpot) =>
+    x.invitedAt === y.invitedAt ? x.id.localeCompare(y.id) : x.invitedAt.localeCompare(y.invitedAt);
+  const spots = [...groups.values()].sort(byTime);
+  // A card checkout under the same email is that email's earliest invited spot.
+  const paying = new Map<string, number>();
+  for (const h of live) {
+    if (h.invite_id || ignoreHold(h)) continue;
+    paying.set(h.email, (paying.get(h.email) ?? 0) + 1);
+  }
+  return spots.filter((spot) => {
+    const n = paying.get(spot.email) ?? 0;
+    if (n === 0) return true;
+    paying.set(spot.email, n - 1);
+    return false;
+  });
+}
+
+/** Whose invitations are the asker's own: the links they hold, and their email. */
+export type OwnInvitations = {
+  inviteIds?: readonly string[];
+  email?: string | null;
+  /** How many spots under the email are theirs; left out, all of them (a page's view). */
+  emailSeats?: number;
+};
+
+/**
+ * How many invited spots count against the asker. Only as many as there is
+ * room for, earliest first: invitations sent beyond the free seats hold
+ * nothing, so they can never lock the earlier invited players out. Then the
+ * asker's own are left out: the one whose link they hold, whatever email
+ * they type, and those under their own email.
+ */
+export function invitedSeatsAgainst(spots: readonly InvitedSpot[], room: number, own: OwnInvitations = {}): number {
+  const counted = spots.slice(0, Math.max(0, Math.floor(room)));
+  const ids = own.inviteIds ?? [];
+  const email = (own.email ?? "").trim().toLowerCase();
+  const byLink = counted.filter((spot) => spot.ids.some((id) => ids.includes(id)));
+  const byEmail = counted.filter((spot) => !byLink.includes(spot) && email !== "" && spot.email === email);
+  const emailSeats = own.emailSeats === undefined ? byEmail.length : Math.max(0, own.emailSeats);
+  return counted.length - byLink.length - Math.min(byEmail.length, emailSeats);
+}
+
+/**
+ * What holds a group's seats, as a page reads it once and the count below
+ * weighs it against the group's capacity and paid seats.
+ */
+export type HeldSeats = {
+  /** Other people's seats held while they pay. */
+  paying: number;
+  /** The group's invited spots, earliest first (invitedSpots). */
+  invited: readonly InvitedSpot[];
+  /** The visitor's own invitations, never counted against them. */
+  own?: OwnInvitations;
+  /**
+   * The group's paid seats by the database's own records (paidSeatList):
+   * the count goes by the larger of this and the Sheet's paid rows, as the
+   * seat claim does, so a card never shows a spot the claim refuses.
+   */
+  paidOnRecord?: number;
+};
+
+/** The seats a group has taken: paid, being paid for, and held for invited players. */
+export function seatsTaken(input: { capacityMax: number; paidRows: number; held?: HeldSeats | number | null }): {
+  paid: number;
+  paying: number;
+  invited: number;
+} {
+  const held = input.held;
+  if (held == null || typeof held === "number") {
+    return { paid: Math.max(0, input.paidRows), paying: Math.max(0, held ?? 0), invited: 0 };
+  }
+  const paid = Math.max(0, input.paidRows, held.paidOnRecord ?? 0);
+  const paying = Math.max(0, held.paying);
+  return { paid, paying, invited: invitedSeatsAgainst(held.invited, input.capacityMax - paid - paying, held.own) };
 }
 
 /** Seats left: capacity, minus paid seats, minus held seats. Never below zero. */
@@ -151,6 +263,12 @@ export type SeatClaim = {
   /** The group's paid seats, as the caller counted them. */
   paidSeats: number;
   expiresAt: Date;
+  /**
+   * The invitations this payment claims: the one whose link the payer holds.
+   * It is left out of the count whatever email they type, so an invited
+   * player is never refused by their own invitation.
+   */
+  inviteIds?: readonly string[];
 };
 
 export type ClaimedSeat = { key: string; id: string; creditBookingId: string | null };
@@ -169,9 +287,9 @@ export type SeatClaimPlan =
  * is not given again: the seat is held without it. Answers the rows as they
  * stand after the claim.
  *
- * `invitations` are the group's invitations: each open one holds a seat too
- * (openInvitations). The payer's own open invitations do not count against
- * them, one for each seat they are claiming. `claim.paidSeats` is the paid
+ * `invitations` are the group's invitations: each invited spot holds a seat
+ * too (invitedSpots), only as many as there is room for, and never the
+ * payer's own (invitedSeatsAgainst). `claim.paidSeats` is the paid
  * count the function settles on: the larger of the caller's and the
  * database's own, read inside the lock.
  */
@@ -200,10 +318,16 @@ export function planSeatClaim(
   const others = rows.filter(
     (h) => h.cohort_id === claim.cohortId && holdCounts(h, now) && !(h.status === "held" && claim.seatKeys.some((k) => mine(h, k)))
   ).length;
-  const open = openInvitations(invitations, rows, claim.cohortId, now);
-  const own = open.filter((i) => i.email.trim().toLowerCase() === email).length;
-  const invited = open.length - Math.min(own, claim.seatKeys.length);
-  if (Math.max(0, claim.paidSeats) + others + invited + claim.seatKeys.length > claim.capacityMax) {
+  const paid = Math.max(0, claim.paidSeats);
+  const renewed = (h: SeatHold) => claim.seatKeys.some((k) => mine(h, k));
+  const spots = invitedSpots(invitations, rows, claim.cohortId, now, renewed);
+  const byLink = spots.filter((spot) => spot.ids.some((id) => (claim.inviteIds ?? []).includes(id))).length;
+  const invited = invitedSeatsAgainst(spots, claim.capacityMax - paid - others, {
+    inviteIds: claim.inviteIds,
+    email,
+    emailSeats: Math.max(0, claim.seatKeys.length - byLink),
+  });
+  if (paid + others + invited + claim.seatKeys.length > claim.capacityMax) {
     return { held: false, by: invited > 0 ? "invite" : "payment", holds: rows };
   }
 
@@ -333,6 +457,19 @@ export const SEAT_HELD_HEADING = "No open spots right now";
 /** Under that heading: why, and when a spot can come back. */
 export function seatHeldGateLine(block: HoldTerms, by: SeatBlocker = "payment"): string {
   return heldBecause(block, by, "The last spot in this group");
+}
+
+/**
+ * What the coach reads when an invitation would go beyond the free seats:
+ * who was not invited, how many spots were free, and the two ways on.
+ */
+export function inviteRoomRefusal(freeSeats: number, notInvited: readonly string[]): string {
+  const free = Math.max(0, Math.floor(freeSeats));
+  const who = `Not invited: ${notInvited.join(", ")}.`;
+  if (free === 0) return `${who} This group has no spots free. Raise the capacity to invite more players.`;
+  return free === 1
+    ? `${who} This group had 1 spot free. Invite 1 player, or raise the capacity.`
+    : `${who} This group had ${free} spots free. Invite up to ${free} players, or raise the capacity.`;
 }
 
 /** Under "Continue to Payment" on a card group: how long the spot is held. */

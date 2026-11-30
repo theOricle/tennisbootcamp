@@ -29,7 +29,7 @@ import {
   seatHoldCookie,
   seatKeys,
 } from "@/lib/seatHolds";
-import { readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
+import { linkSeatHold, readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
@@ -341,6 +341,9 @@ export async function POST(req: NextRequest) {
         capacityMax: cohort.capacityMax,
         paidSeats,
         expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
+        // The invitation whose link the payer holds is theirs, whatever
+        // email they typed: it never counts against them.
+        inviteIds: inviteId ? [inviteId] : [],
       });
       if (hold.status === "taken") {
         await ticket.release();
@@ -348,6 +351,9 @@ export async function POST(req: NextRequest) {
       }
       if (hold.status === "held") {
         heldSeatIds = hold.seats.map((seat) => seat.id);
+        // The first player's hold stands for the invitation from here, so
+        // the spot is counted once while they pay.
+        if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });
         decided = decided.map((seat, i) =>
           seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null
         );

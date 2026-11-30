@@ -249,6 +249,7 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
       capacityMax: Number(args.p_capacity),
       paidSeats: Math.max(Number(args.p_paid), dbPaid),
       expiresAt: new Date(String(args.p_expires_at)),
+      inviteIds: (args.p_invite_ids as string[] | null) ?? [],
     },
     new Date(),
     newId,
@@ -265,7 +266,9 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
 
 /** The stand-in for src/lib/supabase/service.ts. */
 export function createServiceClient() {
-  return { from: query, rpc };
+  // No accounts: an email looked up among the auth users finds nobody.
+  const auth = { admin: { listUsers: () => Promise.resolve({ data: { users: [], total: 0 }, error: null }) } };
+  return { from: query, rpc, auth };
 }
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";

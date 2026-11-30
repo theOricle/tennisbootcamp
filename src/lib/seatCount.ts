@@ -1,6 +1,6 @@
 import { google } from "googleapis";
 import type { EnrollmentSheetSnapshot } from "@/lib/enrollGate";
-import { seatsLeft } from "@/lib/seatHolds";
+import { seatsLeft, seatsTaken, type HeldSeats } from "@/lib/seatHolds";
 
 const TAB = "enrollments";
 const PAID_STATUSES = new Set(["paid"]);
@@ -62,20 +62,22 @@ export function paidSeatRows(snapshot: EnrollmentSheetSnapshot, cohortId: string
 }
 
 /**
- * Seats left from a snapshot: capacity minus this cohort's paid rows, minus
- * the seats held while someone pays (backlog #87; `held` is heldSeats,
- * src/lib/seatHolds.ts, and 0 while holds are not set up). The group cards,
- * the sign-up page and the payment routes all count with it.
+ * Seats left from a snapshot: capacity minus this cohort's paid seats, minus
+ * the seats held while someone pays or for an invited player (backlog #87;
+ * `held` is what readHeldDetail read, src/lib/seatHoldsDb.ts, and nothing
+ * while holds are not set up). The group cards, the sign-up page, the
+ * dashboard and the payment routes all count with it (seatsTaken).
  */
 export function seatsFromSnapshot(
   snapshot: EnrollmentSheetSnapshot,
   cohortId: string,
   capacityMax: number,
-  held = 0
+  held: HeldSeats | number | null = 0
 ): number | null {
-  const paid = paidSeatRows(snapshot, cohortId);
-  if (paid === null) return null;
-  return seatsLeft({ capacityMax, paidSeats: paid, heldSeats: held });
+  const paidRows = paidSeatRows(snapshot, cohortId);
+  if (paidRows === null) return null;
+  const taken = seatsTaken({ capacityMax, paidRows, held });
+  return seatsLeft({ capacityMax, paidSeats: taken.paid, heldSeats: taken.paying + taken.invited });
 }
 
 /**
@@ -85,10 +87,12 @@ export function seatsFromSnapshot(
  */
 export function cohortsWithSeats<T extends { id: string; capacityMax: number }>(
   cohorts: T[],
-  snapshot: EnrollmentSheetSnapshot
+  snapshot: EnrollmentSheetSnapshot,
+  /** Held seats by cohort (null: holds are not set up, the paid rows alone count). */
+  held: Record<string, HeldSeats> | null = null
 ): T[] {
   return cohorts.filter((c) => {
-    const left = seatsFromSnapshot(snapshot, c.id, c.capacityMax);
+    const left = seatsFromSnapshot(snapshot, c.id, c.capacityMax, held?.[c.id] ?? 0);
     return left === null || left > 0;
   });
 }
@@ -101,7 +105,7 @@ export function cohortsWithSeats<T extends { id: string; capacityMax: number }>(
 export async function getSeatsRemaining(
   cohortId: string,
   capacityMax: number,
-  held = 0
+  held: HeldSeats | number | null = 0
 ): Promise<number | null> {
   const read = await readEnrollmentSheet();
   if (read.status !== "ok") return null;

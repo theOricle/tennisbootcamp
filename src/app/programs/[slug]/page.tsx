@@ -28,7 +28,7 @@ import {
   type GroupCard,
 } from "@/lib/groupBlocks";
 import { seatsFromSnapshot } from "@/lib/seatCount";
-import { readHeldSeats } from "@/lib/seatHoldsDb";
+import { readHeldDetail } from "@/lib/seatHoldsDb";
 import { GROUPS_ANCHOR, JOIN_CTA_LABEL } from "@/lib/mainAction";
 import { locationsForProgram } from "@/lib/locationCatalog";
 import { LocationLine } from "@/components/locations/LocationLine";
@@ -103,7 +103,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // block's id.
   // Seats held while someone pays count too (backlog #87), as on every card.
   const seatSnapshot = openCohorts.length > 0 ? await readSeatSnapshot() : null;
-  const heldSeats = seatSnapshot ? await readHeldSeats(openCohorts.map((c) => c.id)) : null;
+  const heldSeats = seatSnapshot ? await readHeldDetail(openCohorts.map((c) => c.id)) : null;
   const seatCounts: Record<string, number | null> = Object.fromEntries(
     openCohorts.map(
       (c) =>

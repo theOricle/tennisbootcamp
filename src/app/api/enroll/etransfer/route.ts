@@ -5,6 +5,7 @@ import {
   COHORT_FULL_ERROR,
   RECORDS_UNAVAILABLE_ERROR,
   approvalRefusal,
+  claimedInvite,
   contactEmailRefusal,
   gateRefusal,
   priceRefusal,
@@ -228,6 +229,7 @@ export async function POST(req: NextRequest) {
     // before any invite row, email or Sheet write. Until migration 0014 runs
     // there is nothing to claim (`off`) and the route goes on as it did.
     const playerSeatKeys = seatKeys(players);
+    const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
     if (cohort) {
@@ -240,6 +242,9 @@ export async function POST(req: NextRequest) {
         capacityMax: cohort.capacityMax,
         paidSeats,
         expiresAt: new Date(Date.now() + holdSeconds * 1000),
+        // The invitation whose link the family holds is theirs, whatever
+        // email they typed: it never counts against them.
+        inviteIds: claimedInviteId ? [claimedInviteId] : [],
       });
       if (hold.status === "taken") {
         await ticket.release();

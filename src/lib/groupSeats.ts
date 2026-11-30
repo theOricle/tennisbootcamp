@@ -1,6 +1,7 @@
 import type { Cohort } from "@/types/cohort";
 import type { EnrollmentSheetSnapshot } from "@/lib/enrollGate";
 import { readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
+import type { HeldSeats } from "@/lib/seatHolds";
 
 // Seats on a group card (owner-approved design, 2026-11-17; one card per open
 // block, owner 2026-11-19): "Full" and "{n} spots left" come from the seat
@@ -35,8 +36,8 @@ export async function readSeatSnapshot(): Promise<EnrollmentSheetSnapshot | null
 export function blockSeatsFromSnapshot(
   blocks: readonly Pick<Cohort, "id" | "capacityMax">[],
   snapshot: EnrollmentSheetSnapshot | null,
-  /** Seats held while someone pays, by block (null: holds are not set up). */
-  held: Record<string, number> | null = null
+  /** Seats held while someone pays or for an invited player, by block (null: holds are not set up). */
+  held: Record<string, HeldSeats | number> | null = null
 ): Record<string, number> {
   const seats: Record<string, number> = {};
   if (!snapshot) return seats;
@@ -60,6 +61,6 @@ export async function readBlockSeats(
   if (!snapshot) return {};
   // Read where it is used: the holds module is server-only, and the pure
   // helpers above are imported by code that never reads a database.
-  const { readHeldSeats } = await import("@/lib/seatHoldsDb");
-  return blockSeatsFromSnapshot(blocks, snapshot, await readHeldSeats(blocks.map((b) => b.id)));
+  const { readHeldDetail } = await import("@/lib/seatHoldsDb");
+  return blockSeatsFromSnapshot(blocks, snapshot, await readHeldDetail(blocks.map((b) => b.id)));
 }

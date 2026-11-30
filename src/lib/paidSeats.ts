@@ -108,9 +108,13 @@ export type InviteRowPlan = {
  * both read paid, both counted, and a block could confirm a seat early.
  *
  *   - The invite names its player: the rows in that name, and no others.
- *   - It names nobody (an invitation sent to the email alone): the one row
- *     that no other invite for the email names, when there is exactly one;
- *     otherwise none, and the seat still counts through the paid invite.
+ *   - It names nobody (an invitation sent to the email alone), or no row is
+ *     in its player's name (the family typed the name another way than the
+ *     account has it): the one row that no other invite for the email names,
+ *     when there is exactly one; otherwise none, and the seat still counts
+ *     through the paid invite.
+ *   - The Sheet is told the name as that row has it, so the database and the
+ *     Sheet move the same row and the cards and the seat claim agree.
  *   - `namesStored` false is the database before migration 0014, with no
  *     name on the invite to go by: every row for the email, as before.
  */
@@ -126,10 +130,8 @@ export function inviteRowPlan(input: {
   if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
   const wanted = normalizeParticipantName(input.seatName);
   if (wanted) {
-    return {
-      ids: input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted).map((r) => r.id),
-      sheet: { name: (input.seatName ?? "").trim() },
-    };
+    const own = input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted);
+    if (own.length > 0) return { ids: own.map((r) => r.id), sheet: { name: (own[0].participant_name ?? "").trim() } };
   }
   const taken = new Set(input.otherNames.map((n) => normalizeParticipantName(n)).filter(Boolean));
   const free = input.rows.filter((r) => !taken.has(normalizeParticipantName(r.participant_name)));

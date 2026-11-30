@@ -216,7 +216,12 @@ export async function getOpenCohortsForPlayers<
   if (matching.length === 0) return matching;
   const sheet = await readEnrollmentSheet();
   if (sheet.status !== "ok") return matching;
-  const withSeats = new Set(cohortsWithSeats(matching.map((m) => m.cohort), sheet.snapshot).map((c) => c.id));
+  // The shared seat count (backlog #87): paid seats, seats being paid for
+  // and invited players' held spots, as the cards and the sign-up page count
+  // them. Read where it is used: the holds module is server-only.
+  const { readHeldDetail } = await import("@/lib/seatHoldsDb");
+  const held = await readHeldDetail(matching.map((m) => m.cohort.id));
+  const withSeats = new Set(cohortsWithSeats(matching.map((m) => m.cohort), sheet.snapshot, held).map((c) => c.id));
   return matching.filter((m) => withSeats.has(m.cohort.id));
 }
 

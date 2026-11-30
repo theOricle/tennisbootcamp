@@ -34,7 +34,8 @@ import {
   type PaidEnrollment,
   type PaidInvite,
 } from "@/lib/paidSeats";
-import { markInviteHoldPaid, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
+import { markInviteHoldPaid, readHeldDetail, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
+import { inviteRoomRefusal } from "@/lib/seatHolds";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailConfigured,
@@ -274,6 +275,20 @@ export async function createInvites(
     );
   }
 
+  // An invitation holds a spot (backlog #87), so none goes out beyond the
+  // free seats: capacity less the paid seats, the seats being paid for and
+  // the invited players' held spots. Sent anyway, the extra invitation would
+  // promise a spot that the earlier invited players hold. A second
+  // invitation to a player who already holds one is a re-invite and takes no
+  // new spot. `held` is null until migration 0014 runs: an invitation then
+  // holds nothing in the count, and none is refused, as before.
+  const held = (await readHeldDetail([cohortId]))?.[cohortId] ?? null;
+  const freeAtStart = held
+    ? Math.max(0, cohort.capacityMax - (held.paidOnRecord ?? 0) - held.paying - held.invited.length)
+    : null;
+  let free = freeAtStart;
+  const notInvited: string[] = [];
+
   // One invite per (email, player) pair, matched by position (audit M28): two
   // children under one parent's email are two pairs with the same email. A
   // map keyed by email used to fold them into one, so the second child got
@@ -298,6 +313,19 @@ export async function createInvites(
     const participant = participantId
       ? await getParticipant(participantId).catch(() => null)
       : null;
+
+    if (held && free !== null) {
+      const reinvite = held.invited.some(
+        (spot) => spot.email === email && spot.participantId === (participantId ?? null)
+      );
+      if (!reinvite) {
+        if (free <= 0) {
+          notInvited.push(participant?.full_name?.trim() || email);
+          continue;
+        }
+        free -= 1;
+      }
+    }
 
     const inviteRow: Record<string, unknown> = {
       cohort_id: cohortId,
@@ -356,6 +384,10 @@ export async function createInvites(
         );
       }
     }
+  }
+
+  if (notInvited.length > 0 && freeAtStart !== null) {
+    errors.push(inviteRoomRefusal(freeAtStart, notInvited));
   }
 
   if (sent > 0 && cohort.dbStatus === "draft") {
@@ -1151,6 +1183,17 @@ async function sendMarkPaidReceipt(
 }
 
 /**
+ * The player a seat is for: the name kept on it (migration 0014), else, on a
+ * row from before 0014, its note, which held the name until the coach wrote
+ * one. The same reading as pickEtransferSeat (src/lib/enrollGate.ts).
+ */
+function seatNameOf(invite: Pick<InviteRef, "player_name" | "payment_note">): string | null {
+  const name = (invite.player_name ?? "").trim();
+  if (name) return name;
+  return invite.player_name == null ? (invite.payment_note ?? "").trim() || null : null;
+}
+
+/**
  * This cohort's enrollment rows for one address, moved from `from` to `to`.
  * The address is escaped for the ilike and every candidate is re-checked
  * exactly (PostgREST reads `*` as `%`), so a wildcard in an address reaches
@@ -1193,11 +1236,14 @@ async function setEnrollmentRowsStatus(
       .eq("cohort_id", cohortId)
       .eq("email", target)
       .neq("id", invite.id);
-    otherNames = ((others as InviteRef[] | null) ?? []).map((o) => o.player_name ?? null);
+    // A row from before 0014 kept the name in its note (seatNameOf).
+    otherNames = ((others as InviteRef[] | null) ?? []).map((o) => seatNameOf(o));
   }
   const plan = inviteRowPlan({
     namesStored,
-    seatName: participant?.full_name ?? invite.player_name ?? null,
+    // An invite recorded before 0014 has the player's name only in its
+    // note: that note finds the child's row, as the e-transfer match does.
+    seatName: participant?.full_name ?? seatNameOf(invite),
     rows,
     otherNames,
   });

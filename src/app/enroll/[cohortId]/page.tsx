@@ -437,19 +437,24 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
     inviteIds: claimed ? [claimed.id] : [],
     email: sessionEmail,
   });
-  const heldDetail = held?.[cohort.id] ?? { paying: 0, invited: 0 };
-  const heldByOthers = heldDetail.paying + heldDetail.invited;
-  const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers);
+  const heldSeats = held?.[cohort.id] ?? null;
+  const seatsRemaining = await getSeatsRemaining(cohort.id, cohort.capacityMax, heldSeats);
   if (seatsRemaining !== null && seatsRemaining <= 0) {
     // Full only because of held spots: say so, and when one can come back.
-    const withoutHolds = heldByOthers > 0 ? await getSeatsRemaining(cohort.id, cohort.capacityMax) : 0;
+    const withoutHolds = heldSeats
+      ? await getSeatsRemaining(cohort.id, cohort.capacityMax, {
+          paying: 0,
+          invited: [],
+          paidOnRecord: heldSeats.paidOnRecord,
+        })
+      : 0;
     return (
       <FullGate
         eyebrow={group?.name ?? program?.title ?? cohort.programId}
         signedIn={Boolean(sessionEmail)}
         heldLine={
           withoutHolds !== null && withoutHolds > 0
-            ? seatHeldGateLine(cohort, heldDetail.paying > 0 ? "payment" : "invite")
+            ? seatHeldGateLine(cohort, heldSeats && heldSeats.paying > 0 ? "payment" : "invite")
             : null
         }
       />

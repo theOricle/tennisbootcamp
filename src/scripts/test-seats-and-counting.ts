@@ -34,7 +34,9 @@ import {
   heldSeats,
   holdIdsFromCookie,
   holdSeatsForPayment,
-  openInvitations,
+  inviteRoomRefusal,
+  invitedSpots,
+  seatsTaken,
   notSetUp,
   planSeatClaim,
   seatHeldError,
@@ -48,12 +50,12 @@ import {
 import {
   linkSeatHold,
   markSeatHoldsPaid,
-  readHeldSeats,
+  readHeldDetail,
   readReservedCredits,
   releaseSeatHolds,
   seatHoldStore,
 } from "../lib/seatHoldsDb";
-import { seatsFromSnapshot } from "../lib/seatCount";
+import { cohortsWithSeats, seatsFromSnapshot } from "../lib/seatCount";
 import { blockSeatsFromSnapshot } from "../lib/groupSeats";
 import { groupStatus } from "../lib/programCatalog";
 import { groupById } from "../content/programs";
@@ -62,6 +64,7 @@ import {
   adminMarkInvitePaid,
   adminMarkInviteUnpaid,
   cohortMembers,
+  createInvites,
   inviteAmountDue,
   maybeConfirmCohort,
   paidSeatsByCohort,
@@ -77,6 +80,22 @@ import { settleEnrollmentPayment, type SettlementDeps } from "../lib/paymentSett
 import { enrollmentSessionParams } from "../lib/payments";
 import { etransferTally, settledFromAnswer } from "../lib/etransferHandoff";
 import { EtransferStep, etransferDetailsStillDue } from "../app/enroll/[cohortId]/EnrollWizard";
+
+/** Held seats by group as one number each (people paying plus invited spots), with room for all of them. */
+async function readHeldSeats(
+  ids: readonly string[],
+  exceptIds: readonly string[] = [],
+  own: { inviteIds?: readonly string[]; email?: string | null } = {}
+): Promise<Record<string, number> | null> {
+  const detail = await readHeldDetail(ids, exceptIds, own);
+  if (!detail) return null;
+  return Object.fromEntries(
+    Object.entries(detail).map(([id, held]) => {
+      const taken = seatsTaken({ capacityMax: 99, paidRows: 0, held: { ...held, paidOnRecord: 0 } });
+      return [id, taken.paying + taken.invited];
+    })
+  );
+}
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -388,7 +407,7 @@ async function main() {
     check("taking one mark back moves only that child's row", undo.ok && status("eLeo") === "pending" && status("eMaya") === "paid" && (await paidSeatsIn("sib2")) === 1);
 
     const rows = [{ id: "a", participant_name: "Maya Chen" }, { id: "b", participant_name: "Leo Chen" }];
-    check("plan: a named invite moves its player's rows only, on the Sheet too", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: " maya  chen ", rows, otherNames: ["Leo Chen"] })) === JSON.stringify({ ids: ["a"], sheet: { name: "maya  chen" } }));
+    check("plan: a named invite moves its player's rows only, on the Sheet too, in the name the row has", JSON.stringify(inviteRowPlan({ namesStored: true, seatName: " maya  chen ", rows, otherNames: ["Leo Chen"] })) === JSON.stringify({ ids: ["a"], sheet: { name: "Maya Chen" } }));
     check("plan: an invite that names nobody takes the one row no other invite names", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: ["Leo Chen"] }).ids.join() === "a");
     check("plan: …and none when it cannot tell whose row is whose", inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).ids.length === 0 && inviteRowPlan({ namesStored: true, seatName: null, rows, otherNames: [] }).sheet === "none");
     check("plan: before migration 0014 every row for the email moves, as it did", JSON.stringify(inviteRowPlan({ namesStored: false, seatName: null, rows, otherNames: [] })) === JSON.stringify({ ids: ["a", "b"], sheet: "all" }));
@@ -426,7 +445,7 @@ async function main() {
     setTables({ cohorts: [cohortRow("inv", { capacity_max: 2 })], cohort_invites: [invitation("i1", "invited@example.com", { status: "paid", player_name: "Kid" })], enrollments: [], seat_holds: [] });
     check("a paid invitation is a paid seat, counted once, not a held one", (await readHeldSeats(["inv"]))?.inv === 0 && (await paidSeatsIn("inv")) === 1);
     const open = [invitation("a", "x@example.com"), invitation("b", "y@example.com", { expires_at: inMinutes(-1).toISOString() })] as never[];
-    check("the rule: only invitations still inside their hold", openInvitations(open, [], "inv", new Date()).length === 1);
+    check("the rule: only invitations still inside their hold", invitedSpots(open, [], "inv", new Date()).length === 1);
   }
 
   console.log("The paid count is read inside the seat lock");
@@ -436,8 +455,123 @@ async function main() {
     const stale = await holdSeatsForPayment(seatHoldStore, { cohortId: "lock", email: "c@example.com", kind: "card", seatKeys: ["n:new"], capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
     check("two paid seats on record fill a group of two, whatever the caller counted", stale.status === "taken" && stale.by === "payment");
     const sql = read("supabase/migrations/0014_seat_holds.sql");
-    check("the function counts paid seats itself, after taking the lock, and goes by the larger", sql.indexOf("pg_advisory_xact_lock(") < sql.indexOf("into v_db_paid") && sql.includes("if greatest(p_paid, v_db_paid, 0) + v_others + v_invited + v_want > p_capacity then"));
-    check("…and the open invitations, less the payer's own", sql.includes("v_invited := v_invited - least(v_own, v_want);") && sql.includes("and i.status = 'invited'\n     and i.expires_at > v_now"));
+    check("the function counts paid seats itself, after taking the lock, and goes by the larger", sql.indexOf("pg_advisory_xact_lock(") < sql.indexOf("into v_db_paid") && sql.includes("v_paid := greatest(p_paid, v_db_paid, 0);") && sql.includes("if v_paid + v_others + v_invited + v_want > p_capacity then"));
+    check("…and the invited spots: one per player, only up to the free seats, less the payer's own", sql.includes("limit greatest(p_capacity - v_paid - v_others, 0)") && sql.includes("group by lower(trim(i.email)), i.participant_id") && sql.includes("v_invited := v_invited - v_own_id - least(v_own, greatest(v_want - v_own_id, 0));") && sql.includes("p_invite_ids  uuid[] default null"));
+  }
+
+  console.log("More invitations than free seats never lock the invited players out");
+  {
+    const invitation = (cohort: string, id: string, email: string, minute: number, over: Record<string, unknown> = {}) => ({
+      id, cohort_id: cohort, email, user_id: null, participant_id: null, token: `t-${id}`, status: "invited", invited_at: `2026-11-29T10:0${minute}:00.000Z`, expires_at: inMinutes(600).toISOString(), payment_method: null, payment_note: null, paid_at: null, player_name: null, ...over,
+    });
+    const three = (cohort: string) => [invitation(cohort, `${cohort}-a`, "a@example.com", 1), invitation(cohort, `${cohort}-b`, "b@example.com", 2), invitation(cohort, `${cohort}-c`, "c@example.com", 3)];
+    const paidRows = (cohort: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${cohort}-e${i}`, cohort_id: cohort, contact_email: `paid${i}@example.com`, participant_name: `Paid ${i}`, status: "paid" }));
+    // Capacity 2 with three open invitations; and 4 paid of 6 with three.
+    for (const [cohort, capacity, paid] of [["two", 2, 0], ["six", 6, 4]] as const) {
+      setTables({ cohorts: [cohortRow(cohort, { capacity_max: capacity })], cohort_invites: three(cohort), enrollments: paidRows(cohort, paid), seat_holds: [] });
+      const claimFor = (email: string) =>
+        holdSeatsForPayment(seatHoldStore, { cohortId: cohort, email, kind: "card", seatKeys: [`n:${email}`], capacityMax: capacity, paidSeats: paid, expiresAt: inMinutes(35) });
+      const left = async (own: { email?: string } = {}) => seatsFromSnapshot(sheet(cohort, paid), cohort, capacity, (await readHeldDetail([cohort], [], own))?.[cohort] ?? 0);
+      const label = `${paid} paid of ${capacity}, three invitations`;
+      check(`${label}: a visitor sees no open spot`, (await left()) === 0);
+      check(`${label}: the first two invited players each see their spot`, (await left({ email: "a@example.com" })) === 1 && (await left({ email: "b@example.com" })) === 1);
+      check(`${label}: the third, invited beyond the free seats, holds nothing`, (await left({ email: "c@example.com" })) === 0);
+      const third = await claimFor("c@example.com");
+      const walkIn = await claimFor("walkin@example.com");
+      check(`${label}: the third and a walk-in are refused`, third.status === "taken" && third.by === "invite" && walkIn.status === "taken");
+      const first = await claimFor("a@example.com");
+      const second = await claimFor("b@example.com");
+      check(`${label}: the first two are never refused by the extra invitation`, first.status === "held" && second.status === "held", [first.status, second.status]);
+    }
+
+    // The invited player types a different email, holding the invitation's link.
+    setTables({ cohorts: [cohortRow("link", { capacity_max: 1 })], cohort_invites: [invitation("link", "i-link", "parent@example.com", 1), invitation("link", "i-again", "parent@example.com", 2)], enrollments: [], seat_holds: [] });
+    const claim = (inviteIds: string[]) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "link", email: "typed.other@example.com", kind: "card", seatKeys: ["n:kid"], capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(35), inviteIds });
+    check("two invitations to one email and player are one held spot", (await readHeldSeats(["link"]))?.link === 1);
+    const stranger = await claim([]);
+    check("another email without the link is refused the invited spot", stranger.status === "taken" && stranger.by === "invite");
+    const invitee = await claim(["i-again"]);
+    check("an invitee under a different email is never refused by their own invitation", invitee.status === "held");
+    const checkout = read("src/app/api/checkout/route.ts");
+    const etransfer = read("src/app/api/enroll/etransfer/route.ts");
+    check("both payment routes hand the claim the invitation whose link the payer holds", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && etransfer.includes("const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;") && etransfer.includes("inviteIds: claimedInviteId ? [claimedInviteId] : [],"));
+    check("a card checkout's hold stands for the invitation while they pay", checkout.includes("if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });"));
+    // A family paying by card under the invited email: the hold is the spot, counted once.
+    setTables({ cohorts: [cohortRow("once", { capacity_max: 2 })], cohort_invites: [invitation("once", "i-once", "parent@example.com", 1)], enrollments: [], seat_holds: [] });
+    await holdSeatsForPayment(seatHoldStore, { cohortId: "once", email: "parent@example.com", kind: "card", seatKeys: ["n:kid"], capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("an invited family paying by card holds one spot, not two", (await readHeldSeats(["once"]))?.once === 1 && seatsFromSnapshot(sheet("once", 0), "once", 2, (await readHeldDetail(["once"]))?.once ?? 0) === 1);
+  }
+
+  console.log("The coach cannot invite beyond the free seats");
+  {
+    const open = { id: "i-open", cohort_id: "adm", email: "held@example.com", user_id: null, participant_id: null, token: "t-open", status: "invited", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: null, payment_note: null, paid_at: null, player_name: null };
+    const tables = () => ({ cohorts: [cohortRow("adm", { capacity_max: 3 })], cohort_invites: [{ ...open }], enrollments: [{ id: "e1", cohort_id: "adm", contact_email: "paid@example.com", participant_name: "Ivy Stone", status: "paid" }], seat_holds: [], participants: [], assessment_bookings: [] });
+    // Capacity 3: one paid, one invited spot held, one free.
+    setTables(tables());
+    const two = await quiet(() => createInvites("adm", ["x@example.com", "y@example.com"]));
+    check("with one spot free, one of two invitations goes out", two.sent === 1 && rowsOf("cohort_invites").length === 2 && rowsOf("cohort_invites").some((r) => r.email === "x@example.com"));
+    check("…and the coach is told who was not invited, and the two ways on", two.errors.includes("Not invited: y@example.com. This group had 1 spot free. Invite 1 player, or raise the capacity."), two.errors);
+    const none = await quiet(() => createInvites("adm", ["z@example.com"]));
+    check("with no spot free, none goes out", none.sent === 0 && rowsOf("cohort_invites").length === 2 && none.errors.includes("Not invited: z@example.com. This group has no spots free. Raise the capacity to invite more players."), none.errors);
+    const again = await quiet(() => createInvites("adm", ["held@example.com"]));
+    check("a second invitation to a player who already holds one still goes out, and holds no second spot", again.sent === 1 && (await readHeldSeats(["adm"]))?.adm === 2);
+    check("the words for more than one", inviteRoomRefusal(2, ["Leo Park", "c@example.com"]) === "Not invited: Leo Park, c@example.com. This group had 2 spots free. Invite up to 2 players, or raise the capacity.");
+    const actions = read("src/lib/cohortActions.ts");
+    check("players ticked by name go through the same check", /export async function createInvitesForParticipants\([\s\S]*?const result = await createInvites\(cohortId, emails, pairedIds\);/.test(actions));
+    // Before the migration an invitation holds nothing in the count, and none is refused.
+    setMigrated(false);
+    const before = tables();
+    setTables({ ...before, cohort_invites: before.cohort_invites.map((row) => Object.fromEntries(Object.entries(row).filter(([column]) => column !== "player_name"))) });
+    const asToday = await quiet(() => createInvites("adm", ["x@example.com", "y@example.com"]));
+    check("before migration 0014 both go out, as today", asToday.sent === 2 && !asToday.errors.some((e) => e.startsWith("Not invited")));
+    setMigrated(true);
+  }
+
+  console.log("A paid mark on an invite from before the name was kept, and a name typed another way");
+  {
+    // Before 0014 the player's name lived in the note only (player_name is null on those rows).
+    const old = (id: string, name: string, minute: number) => ({ id, cohort_id: "old", email: "family@example.com", user_id: null, participant_id: null, token: `t-${id}`, status: "invited", invited_at: `2026-11-20T10:0${minute}:00.000Z`, expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: name, paid_at: null, player_name: null });
+    setTables({
+      cohorts: [cohortRow("old", { payment_mode: "etransfer", capacity_min: 2 })],
+      cohort_invites: [old("oMaya", "Maya Chen", 1), old("oLeo", "Leo Chen", 2)],
+      enrollments: [
+        { id: "eMaya", cohort_id: "old", contact_email: "family@example.com", participant_name: "Maya Chen", status: "pending", user_id: null },
+        { id: "eLeo", cohort_id: "old", contact_email: "family@example.com", participant_name: "Leo Chen", status: "pending", user_id: null },
+      ],
+      cohort_sessions: [], assessment_bookings: [], seat_holds: [], participants: [],
+    });
+    const status = (id: string) => rowsOf("enrollments").find((r) => r.id === id)?.status;
+    const marked = await quiet(() => adminMarkInvitePaid("old", "oMaya", "received Dec 1"));
+    check("the note finds the child's row: hers reads paid, her sibling's stays pending", marked.ok && status("eMaya") === "paid" && status("eLeo") === "pending", [status("eMaya"), status("eLeo")]);
+    check("…and the paid seat counts once", (await paidSeatsIn("old")) === 1 && rowsOf("cohorts")[0].status === "inviting");
+
+    // The account has "Maya Chen"; the family typed "Maya C." on the sign-up.
+    const typed = [{ id: "a", participant_name: "Maya C." }, { id: "b", participant_name: "Leo Chen" }];
+    const plan = inviteRowPlan({ namesStored: true, seatName: "Maya Chen", rows: typed, otherNames: ["Leo Chen"] });
+    check("a name typed another way: the one row no other invite names moves, in the database and on the Sheet alike", JSON.stringify(plan) === JSON.stringify({ ids: ["a"], sheet: { name: "Maya C." } }));
+    const tab = { header: ["cohort_id", "participant_name", "contact_email", "status", "participant_id"], rows: [["old", "Maya C.", "family@example.com", "pending_etransfer", ""], ["old", "Leo Chen", "family@example.com", "pending_etransfer", ""]] };
+    check("…the Sheet moves that same row", plan.sheet !== "all" && plan.sheet !== "none" && enrollmentRowsToFlip(tab, { cohortId: "old", email: "family@example.com", from: ["pending_etransfer"], playerName: plan.sheet.name }).join() === "2");
+
+    // A paid seat the Sheet has no row for (the coach marked an invite paid): the cards count it as the claim does.
+    setTables({ cohorts: [cohortRow("same", { capacity_max: 2 })], cohort_invites: [{ id: "p1", cohort_id: "same", email: "a@example.com", user_id: null, participant_id: null, status: "paid", invited_at: "2026-11-20T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), player_name: "Maya Chen" }], enrollments: [{ id: "e1", cohort_id: "same", contact_email: "b@example.com", participant_name: "Ivy Stone", status: "paid" }], seat_holds: [], participants: [] });
+    const held = (await readHeldDetail(["same"]))?.same ?? null;
+    const emptySheet = sheet("same", 0);
+    const claim = await holdSeatsForPayment(seatHoldStore, { cohortId: "same", email: "c@example.com", kind: "card", seatKeys: ["n:new"], capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("the card and the claim count the same paid seats: no spot shown that the claim refuses", held?.paidOnRecord === 2 && seatsFromSnapshot(emptySheet, "same", 2, held) === 0 && blockSeatsFromSnapshot([{ id: "same", capacityMax: 2 }], emptySheet, { same: held! }).same === 0 && claim.status === "taken");
+    check("the Sheet's paid rows still count when they are the larger", seatsFromSnapshot(sheet("same", 2), "same", 3, { paying: 0, invited: [], paidOnRecord: 1 }) === 1);
+  }
+
+  console.log("The dashboard's \"Open at your level\" uses the shared seat count");
+  {
+    setTables({ cohorts: [cohortRow("lvl", { capacity_max: 2 }), cohortRow("room", { capacity_max: 3 })], cohort_invites: [{ id: "i1", cohort_id: "lvl", email: "invited@example.com", user_id: null, participant_id: null, status: "invited", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), player_name: null }], enrollments: [], seat_holds: [], participants: [] });
+    const cohorts = [{ id: "lvl", capacityMax: 2 }, { id: "room", capacityMax: 3 }];
+    const snap = { header: ["submitted_at", "cohort_id", "contact_email", "status"], rows: [["", "lvl", "p@example.com", "paid"], ["", "room", "q@example.com", "paid"]] };
+    const held = await readHeldDetail(["lvl", "room"]);
+    check("on paid rows alone both groups were listed", cohortsWithSeats(cohorts, snap).map((c) => c.id).join() === "lvl,room");
+    check("with the shared count, the group whose last spot an invited player holds is not", cohortsWithSeats(cohorts, snap, held).map((c) => c.id).join() === "room");
+    const db = read("src/lib/cohortsDb.ts");
+    check("the dashboard's list reads the held seats and hands them to that count", db.includes("const held = await readHeldDetail(matching.map((m) => m.cohort.id));") && db.includes("cohortsWithSeats(matching.map((m) => m.cohort), sheet.snapshot, held)"));
   }
 
   // ─── 3. One $20, once ──────────────────────────────────────────────────────
@@ -649,8 +783,8 @@ async function main() {
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("a card group shows the line on the step with \"Continue to Payment\"", wizard.includes("{isConsentStep && !etransfer && holdLine && ("));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
-    check("the page counts other people's held seats and open invitations, never the visitor's own", page.includes("holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value)") && page.includes("readHeldDetail([cohort.id], ownHoldIds, {\n    inviteIds: claimed ? [claimed.id] : [],\n    email: sessionEmail,\n  })") && page.includes("getSeatsRemaining(cohort.id, cohort.capacityMax, heldByOthers)"));
-    check("full only by held spots: the page says so, and when one comes back", page.includes("? seatHeldGateLine(cohort, heldDetail.paying > 0 ? \"payment\" : \"invite\")") && SEAT_HELD_HEADING === "No open spots right now" && seatHeldGateLine({ paymentMode: "card" }) === "Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within 35 minutes." && seatHeldGateLine({ inviteHoldHours: 48 }, "invite") === "The last spot in this group is held for an invited player. If they don't take it, the spot opens again within 48 hours.");
+    check("the page counts other people's held seats and open invitations, never the visitor's own", page.includes("holdIdsFromCookie((await cookies()).get(SEAT_HOLD_COOKIE)?.value)") && page.includes("readHeldDetail([cohort.id], ownHoldIds, {\n    inviteIds: claimed ? [claimed.id] : [],\n    email: sessionEmail,\n  })") && page.includes("getSeatsRemaining(cohort.id, cohort.capacityMax, heldSeats)"));
+    check("full only by held spots: the page says so, and when one comes back", page.includes("? seatHeldGateLine(cohort, heldSeats && heldSeats.paying > 0 ? \"payment\" : \"invite\")") && SEAT_HELD_HEADING === "No open spots right now" && seatHeldGateLine({ paymentMode: "card" }) === "Someone else is paying for the last spot in this group. If they don't finish, the spot opens again within 35 minutes." && seatHeldGateLine({ inviteHoldHours: 48 }, "invite") === "The last spot in this group is held for an invited player. If they don't take it, the spot opens again within 48 hours.");
   }
 
   console.log("The payment routes hold the seat before anything is created");
@@ -671,7 +805,7 @@ async function main() {
     check("the minimum, and a reopened block, count paid seats", actions.includes("if ((await paidSeatsIn(cohortId)) < cohort.capacityMin) return;") && actions.includes("paid >= cohort.capacityMin ? \"confirmed\""));
     const groupSeats = read("src/lib/groupSeats.ts");
     const programPage = read("src/app/programs/[slug]/page.tsx");
-    check("every card reads the held seats with the paid ones", groupSeats.includes("blockSeatsFromSnapshot(blocks, snapshot, await readHeldSeats(") && programPage.includes("heldSeats?.[c.id] ?? 0"));
+    check("every card reads the held seats with the paid ones", groupSeats.includes("blockSeatsFromSnapshot(blocks, snapshot, await readHeldDetail(") && programPage.includes("heldSeats?.[c.id] ?? 0"));
   }
 
   console.log("The migration: one file, additive, safe to run twice, never run here");

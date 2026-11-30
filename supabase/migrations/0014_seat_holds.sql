@@ -78,10 +78,16 @@ alter table public.cohort_invites add column if not exists player_name text;
 --     payment that is landing right now cannot be missed between its two
 --     records). A person's own live hold for the same player is renewed,
 --     never counted twice;
---   - every invitation still inside its hold (status 'invited', not yet
+--   - the invitations still inside their hold (status 'invited', not yet
 --     expired) that no live hold is tied to: an invited player is told the
---     spot is held, so nobody else's hold may take it. The payer's own
---     invitations do not count against them, one for each seat claimed.
+--     spot is held, so nobody else's hold may take it. One per player (a
+--     second invitation to the same email and player is the same spot),
+--     earliest first, and only as many as there are seats free of paid and
+--     paying players: invitations sent beyond the free seats hold nothing,
+--     so they can never lock the earlier invited players out. The payer's
+--     own invitation is left out: the one whose link they hold
+--     (p_invite_ids), whatever email they type, and any under their own
+--     email, one for each other seat claimed.
 --
 -- A paid seat, by contact email (the rule of src/lib/paidSeats.ts): each
 -- paid enrollment row, one per player's name; each paid invite that names a
@@ -95,7 +101,8 @@ create or replace function public.claim_seat_holds(
   p_credit_ids  uuid[],
   p_capacity    integer,
   p_paid        integer,
-  p_expires_at  timestamptz
+  p_expires_at  timestamptz,
+  p_invite_ids  uuid[] default null
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 #variable_conflict use_column
@@ -106,6 +113,8 @@ declare
   v_db_paid integer;
   v_invited integer;
   v_own     integer;
+  v_own_id  integer;
+  v_paid    integer;
   v_credit  uuid;
   v_id      uuid;
   v_seats   jsonb := '[]'::jsonb;
@@ -164,20 +173,50 @@ begin
     into v_db_paid
     from emails k;
 
-  -- The invitations still inside their hold, less the payer's own.
-  select count(*), count(*) filter (where lower(trim(i.email)) = p_email)
-    into v_invited, v_own
-    from public.cohort_invites i
-   where i.cohort_id = p_cohort_id
-     and i.status = 'invited'
-     and i.expires_at > v_now
-     and not exists (
-       select 1 from public.seat_holds h
-        where h.invite_id = i.id and h.status = 'held' and h.expires_at > v_now
-     );
-  v_invited := v_invited - least(v_own, v_want);
+  v_paid := greatest(p_paid, v_db_paid, 0);
 
-  if greatest(p_paid, v_db_paid, 0) + v_others + v_invited + v_want > p_capacity then
+  -- The invitations still inside their hold: one per player, earliest
+  -- first, only as many as there are seats free of paid and paying players,
+  -- and less the payer's own.
+  select count(*),
+         count(*) filter (where o.own_id),
+         count(*) filter (where o.own_email and not o.own_id)
+    into v_invited, v_own_id, v_own
+    from (
+      select g.own_id, g.e = p_email as own_email
+        from (
+          -- One per player: a second invitation to the same email and player
+          -- is the same spot (and the payer's own if either link is theirs).
+          select lower(trim(i.email)) as e,
+                 min(i.invited_at) as invited_at,
+                 min(i.id::text) as id,
+                 bool_or(i.id = any (coalesce(p_invite_ids, '{}'::uuid[]))) as own_id,
+                 row_number() over (partition by lower(trim(i.email)) order by min(i.invited_at), min(i.id::text)) as nth
+            from public.cohort_invites i
+           where i.cohort_id = p_cohort_id
+             and i.status = 'invited'
+             and i.expires_at > v_now
+             and not exists (
+               select 1 from public.seat_holds h
+                where h.invite_id = i.id and h.status = 'held' and h.expires_at > v_now
+             )
+           group by lower(trim(i.email)), i.participant_id
+        ) g
+       -- A live hold under the same email that is tied to no invitation (a
+       -- card checkout) is that family's invited spot being paid for: it is
+       -- counted as the hold, not again as the invitation.
+       where g.nth > (
+               select count(*) from public.seat_holds h
+                where h.cohort_id = p_cohort_id and h.status = 'held' and h.expires_at > v_now
+                  and h.invite_id is null and h.email = g.e
+                  and not (h.email = p_email and h.seat_key = any (p_seat_keys))
+             )
+       order by g.invited_at, g.id
+       limit greatest(p_capacity - v_paid - v_others, 0)
+    ) o;
+  v_invited := v_invited - v_own_id - least(v_own, greatest(v_want - v_own_id, 0));
+
+  if v_paid + v_others + v_invited + v_want > p_capacity then
     return jsonb_build_object('held', false, 'by', case when v_invited > 0 then 'invite' else 'payment' end);
   end if;
 
@@ -221,9 +260,9 @@ end;
 $$;
 
 -- Called by the server only.
-revoke execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz)
+revoke execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz, uuid[])
   from public, anon, authenticated;
-grant execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz)
+grant execute on function public.claim_seat_holds(text, text, text, text[], uuid[], integer, integer, timestamptz, uuid[])
   to service_role;
 
 -- verify:
