@@ -952,9 +952,12 @@ export function alreadyPaidNote(names: readonly string[], unnamed = 0): string |
  * The step's details once the route has answered that some players are
  * already paid (backlog #102). The amount is the route's own figure
  * (`dueCents`), never worked out again here; its working and the message
- * cover only the players who still owe. A paid player is named only when a
- * paid seat names them. Null when every player is paid: nothing is due, and
- * nothing is shown or carried to the page after.
+ * cover only the players who still owe. A paid player is named only on a
+ * signed-in account, where the paid seat is that account's own player;
+ * signed out the page counts them and names nobody ("Already paid for one
+ * player."), since a typed name is never matched to a paid seat. Null when
+ * every player is paid: nothing is due, and nothing is shown or carried to
+ * the page after.
  */
 export function etransferDetailsStillDue(input: {
   cohort: Pick<Cohort, "priceCents" | "label">;
@@ -962,8 +965,11 @@ export function etransferDetailsStillDue(input: {
   playerNames: readonly string[];
   settled: EtransferSettled;
   recipientEmail: string;
+  /** A signed-in account: only then may a paid player be named. */
+  signedIn: boolean;
 }): EtransferDetails | null {
   const { cohort, playerNames, settled } = input;
+  const namedAt = (i: number) => input.signedIn && settled.named[i] === true;
   const owing = playerNames.filter((_, i) => settled.paid[i] !== true);
   if (owing.length === 0) return null;
   return etransferStepDetails({
@@ -972,8 +978,8 @@ export function etransferDetailsStillDue(input: {
     creditCents: Math.min(settled.dueCreditCents, cohort.priceCents * owing.length),
     recipientEmail: input.recipientEmail,
     memo: etransferMemo(owing.join(" + "), cohort.label),
-    paidNames: playerNames.filter((_, i) => settled.paid[i] === true && settled.named[i] === true),
-    paidUnnamed: settled.paid.filter((p, i) => p === true && settled.named[i] !== true).length,
+    paidNames: playerNames.filter((_, i) => settled.paid[i] === true && namedAt(i)),
+    paidUnnamed: settled.paid.filter((p, i) => p === true && !namedAt(i)).length,
     dueCents: settled.dueCents,
   });
 }
@@ -1619,6 +1625,7 @@ export function EnrollWizard({
       playerNames: players.map((p) => p.name),
       settled: answer,
       recipientEmail: etransfer?.recipientEmail ?? "",
+      signedIn: household.signedIn,
     });
   }
   // The step itself follows the route's answer while it is still on screen.

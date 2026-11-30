@@ -119,6 +119,12 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
           {/* Greeting */}
           <h1 className="mt-4 text-2xl font-semibold md:text-3xl">{copy.heading}</h1>
           <p className="mt-2 text-sm leading-relaxed text-white/65">{copy.lead}</p>
+          {/* Signed out with every player already paid (backlog #102): the
+              page names no player, so a parent enrolling another child is
+              told how to reach us. */}
+          {copy.otherChildLine && (
+            <p className="mt-2 text-sm leading-relaxed text-white/65">{copy.otherChildLine}</p>
+          )}
 
           {/* After an e-transfer, signed out (backlog #101): the amount, the
               address and the message as the step showed them, read once from

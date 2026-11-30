@@ -106,7 +106,7 @@ export type EtransferPlayerOutcome = {
   alreadyPaid: boolean;
   amountCents: number;
   creditCents: number;
-  /** Already paid, and the paid seat names this player. Left out, it does not. */
+  /** Already paid, and the paid seat is the signed-in account's own player. Left out, it is not. */
   paidNamesPlayer?: boolean;
 };
 

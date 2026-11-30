@@ -47,6 +47,13 @@ export const ETRANSFER_ALL_PAID_HEADING = "This enrollment is already paid.";
 export const ETRANSFER_ALL_PAID_LINE =
   "We already have the payment for every player you enrolled here, so there is nothing to send.";
 export const ETRANSFER_ALL_PAID_NO_EMAIL = "We haven't sent a new email.";
+/**
+ * Signed out, under that lead: the page cannot tell which child the payment
+ * on file was for, so a parent enrolling another child is given the way to
+ * reach us.
+ */
+export const ETRANSFER_ALL_PAID_OTHER_CHILD =
+  "Enrolling a different child? Email info@tennisbootcamp.ca and our coaches will add them.";
 export const ETRANSFER_ALL_PAID_NEXT =
   "Once the group reaches its minimum, you'll get the full session schedule by email.";
 
@@ -77,6 +84,11 @@ export type EnrollConfirmation = {
   inboxLine: string | null;
   /** Signed out after an e-transfer: the first step while the page shows the details. */
   firstStepOnPage: string | null;
+  /**
+   * Signed out with every player already paid: the line for a parent
+   * enrolling another child. Set in that state alone; absent everywhere else.
+   */
+  otherChildLine?: string;
 };
 
 /**
@@ -128,6 +140,7 @@ export function enrollConfirmation(input: {
       links: signedIn ? [] : [WAY_BACK_SIGN_IN, WAY_BACK_NEW_LINK],
       inboxLine: null,
       firstStepOnPage: null,
+      ...(signedIn ? {} : { otherChildLine: ETRANSFER_ALL_PAID_OTHER_CHILD }),
     };
   }
   // Audit H5: an email that already had an account gets no activation link

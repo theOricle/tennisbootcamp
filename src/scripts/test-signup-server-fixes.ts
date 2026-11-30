@@ -20,7 +20,8 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cardPaymentIsLive } from "../lib/payments";
-import { ETRANSFER_ONLY_ERROR, cardRailRefusal, guestSeatForPlayer, paidSeatNamesPlayer } from "../lib/enrollGate";
+import { ETRANSFER_ONLY_ERROR, cardRailRefusal, etransferRowPlan } from "../lib/enrollGate";
+import * as enrollGate from "../lib/enrollGate";
 import { enrollHolderName } from "../lib/guestAccount";
 import { HOLDER_NAME_HINT, HOLDER_NAME_LABEL, asksHolderName, postedHolderName } from "../lib/enrollPlayers";
 import { FIELD_MESSAGES } from "../lib/formValidation";
@@ -35,6 +36,7 @@ import {
   ETRANSFER_ALL_PAID_LINE,
   ETRANSFER_ALL_PAID_NEXT,
   ETRANSFER_ALL_PAID_NO_EMAIL,
+  ETRANSFER_ALL_PAID_OTHER_CHILD,
   enrollConfirmation,
 } from "../lib/paymentConfirmation";
 import {
@@ -397,61 +399,61 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     return owing.nextSteps.some((t) => t.startsWith("Check your email")) && !none.nextSteps.some((t) => /check your email/i.test(t));
   });
 
-  // Signed out, the paid check is by player.
-  const seats = [
-    { id: "new", status: "invited", payment_note: "Leo Chen" },
-    { id: "paid-maya", status: "paid", payment_note: "Maya Chen" },
-    { id: "old", status: "invited", payment_note: null },
-  ];
-  const paidOnly = [{ id: "paid-maya", status: "paid", payment_note: "Maya Chen" }];
-  check("a paid seat names a player by the same name, ignoring case and extra spaces", () =>
-    paidSeatNamesPlayer("Maya Chen", "  maya   CHEN ") &&
-    !paidSeatNamesPlayer("Maya Chen", "Leo Chen") &&
-    !paidSeatNamesPlayer("Maya Chen", "Maya") &&
-    !paidSeatNamesPlayer(null, "Maya Chen") &&
-    !paidSeatNamesPlayer("", "") &&
-    !paidSeatNamesPlayer("received Jan 3", "Maya Chen")
+  // Signed out, a seat is matched by the email alone, never by a typed name.
+  const emailStep = actions.slice(actions.indexOf('if (!invite && plan.includes("email")) {'), actions.indexOf('if (!invite && plan.includes("reuse")) {'));
+  check("signed out, the first player lands on the email's newest unowned seat, paid or waiting, whatever name was typed", () =>
+    emailStep.length > 100 &&
+    emailStep.includes('.in("status", ["invited", "paid"]);') &&
+    emailStep.includes('if (!accountId) q = q.is("user_id", null).is("participant_id", null);') &&
+    /const \{ data \} = await q\s*\.order\("invited_at", \{ ascending: false \}\)\s*\.limit\(1\)\s*\.maybeSingle\(\);\s*invite = \(data as InviteRef \| null\) \?\? null;/.test(emailStep) &&
+    !/payment_note|participantName|guestSeatForPlayer|paidSeatNamesPlayer/.test(emailStep)
   );
-  check("signed out, a different child alone: never the paid seat, so a row of their own and an amount due", () =>
-    guestSeatForPlayer(paidOnly, "Leo Chen") === null &&
-    etransferTally([{ alreadyPaid: false, amountCents: 20000, creditCents: 0, paidNamesPlayer: false }]).dueCents === 20000 &&
-    !etransferTally([{ alreadyPaid: false, amountCents: 20000, creditCents: 0 }]).alreadyPaid
+  check("no rule anywhere reads a seat's note for a player's name", () =>
+    !("guestSeatForPlayer" in enrollGate) &&
+    !("paidSeatNamesPlayer" in enrollGate) &&
+    !/guestSeatForPlayer|paidSeatNamesPlayer/.test(actions)
   );
-  check("…or the seat of theirs still waiting on payment, never the sibling's paid one", () =>
-    guestSeatForPlayer(seats, "Leo Chen")?.id === "new" && guestSeatForPlayer(seats, "Ana Chen")?.id === "new"
-  );
-  check("signed out, the same child again: the paid seat that names them, so already paid", () =>
-    guestSeatForPlayer(paidOnly, "maya chen")?.id === "paid-maya" && guestSeatForPlayer(seats, "Maya  Chen")?.id === "paid-maya"
-  );
-  check("a paid seat with no name, or the coach's words in its place, is nobody's: the player owes", () =>
-    guestSeatForPlayer([{ id: "x", status: "paid", payment_note: null }], "Maya Chen") === null &&
-    guestSeatForPlayer([{ id: "x", status: "paid", payment_note: "received Jan 3" }], "Maya Chen") === null &&
-    guestSeatForPlayer([], "Maya Chen") === null
-  );
-  check("two players, one matched by name: only that one is paid", () => {
-    // What the recorder answers for each: Maya lands on her paid seat, Leo on none.
-    const maya = guestSeatForPlayer(paidOnly, "Maya Chen");
-    const leo = guestSeatForPlayer(paidOnly, "Leo Chen");
-    const t = etransferTally([
-      { alreadyPaid: maya?.status === "paid", amountCents: 20000, creditCents: 0, paidNamesPlayer: true },
-      { alreadyPaid: leo?.status === "paid", amountCents: 20000, creditCents: 0, paidNamesPlayer: false },
-    ]);
-    return t.paidPlayers.join() === "true,false" && t.paidNamed.join() === "true,false" && t.dueCents === 20000 && !t.alreadyPaid;
-  });
-  check("the recorder matches a signed-out player's seat through that rule, and only signed out", () => {
-    const at = actions.indexOf("invite = guestSeatForPlayer((data as InviteRef[] | null) ?? [], params.participantName);");
-    const block = actions.slice(actions.indexOf('if (!invite && plan.includes("email")) {'), actions.indexOf('if (!invite && plan.includes("reuse")) {'));
+  check("the same child again, after the coach's note replaced the name on the seat: still already paid, and no second seat", () => {
+    // The paid answer leaves before the method is written, any email is sent
+    // or a seat is added; a seat is added only when none was found.
+    const paidAt = actions.indexOf('if (invite.status === "paid") {\n    // Whether the paid seat is this player\'s own');
+    const insertAt = actions.indexOf("if (!invite) {\n    const holdHours = cohort.inviteHoldHours ?? 48;");
     return (
-      at > 0 &&
-      block.includes("if (!accountId) {") &&
-      block.includes('.is("user_id", null)') &&
-      block.includes('.is("participant_id", null)') &&
-      // Signed in: the newest seat for the email, as before.
-      /\} else \{\s*const \{ data \} = await q\s*\.order\("invited_at", \{ ascending: false \}\)\s*\.limit\(1\)\s*\.maybeSingle\(\);\s*invite = \(data as InviteRef \| null\) \?\? null;/.test(block)
+      paidAt > 0 &&
+      insertAt > 0 &&
+      actions.indexOf('if (!invite && plan.includes("email")) {') < insertAt &&
+      insertAt < paidAt &&
+      paidAt < actions.indexOf('.update({ payment_method: "etransfer" })') &&
+      paidAt < actions.indexOf("await sendEtransferInstructionsEmail({") &&
+      // One player, signed out, is the "email" step: never "reuse", never straight to a new seat.
+      etransferRowPlan({ hasToken: false, participantId: null, playerIndex: 0 }).join() === "email,create" &&
+      etransferTally([{ alreadyPaid: true, amountCents: 20000, creditCents: 0, paidNamesPlayer: false }]).alreadyPaid
     );
   });
-  check("the recorder says whether the paid seat names the player: their id on the account, or their name", () =>
-    /const paidNamesPlayer =\s*\(Boolean\(params\.participantId\) && invite\.participant_id === params\.participantId\) \|\|\s*paidSeatNamesPlayer\(invite\.payment_note, params\.participantName\);/.test(actions) &&
+  check("signed out, two players with the paid one listed second: one seat counts as paid, and the amount is the other's only", () => {
+    // The first player on the request takes the email's paid seat; the second gets a seat that owes.
+    const first = etransferRowPlan({ hasToken: false, participantId: null, playerIndex: 0 });
+    const second = etransferRowPlan({ hasToken: false, participantId: null, playerIndex: 1 });
+    const t = etransferTally([
+      { alreadyPaid: true, amountCents: 20000, creditCents: 0, paidNamesPlayer: false },
+      { alreadyPaid: false, amountCents: 20000, creditCents: 0, paidNamesPlayer: false },
+    ]);
+    const settled = settledFromAnswer(JSON.parse(JSON.stringify({ ok: true, ...t })), 2);
+    const d = settled && etransferDetailsStillDue({ cohort: { priceCents: 20000, label: "Winter A" }, playerNames: ["Leo Chen", "Maya Chen"], settled, recipientEmail: "pay@example.com", signedIn: false });
+    return (
+      // The seats are found by the email alone: no name rule sends the paid child to a second seat.
+      !actions.includes("guestSeatForPlayer") &&
+      first.join() === "email,create" &&
+      second.join() === "reuse,create" &&
+      !t.alreadyPaid &&
+      t.dueCents === 20000 &&
+      d?.amount === "$200 CAD" &&
+      d.breakdown === "Already paid for one player." &&
+      !/Leo|Maya/.test(d.breakdown)
+    );
+  });
+  check("the recorder says a paid seat is the player's own only for a signed-in account's player", () =>
+    /const paidNamesPlayer =\s*Boolean\(params\.participantId\) && invite\.participant_id === params\.participantId;/.test(actions) &&
     actions.includes("return { ok: true, ...settled, alreadyPaid: true, paidNamesPlayer };") &&
     actions.includes("return { ok: true, ...settled, alreadyPaid: false, paidNamesPlayer: false };")
   );
@@ -496,24 +498,51 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     playerNames: names,
     settled: { paid: [true, false], named: [true, false], dueCents: 20000, dueCreditCents: 0 },
     recipientEmail: "pay@example.com",
+    signedIn: true,
   });
   check("(the premise) before the answer the step shows both players' total", () => before.amount === "$400 CAD");
   check("one of two paid: the amount is the other player's alone, never the full total", () =>
     partial?.amount === "$200 CAD" && partial.amount !== before.amount
   );
-  check("…the line under it says whose seat is already paid for, never that the player was paid", () =>
+  check("…signed in, the line under it says whose seat is already paid for, never that the player was paid", () =>
     partial?.breakdown === "Already paid for Maya Chen." &&
     alreadyPaidNote(["Maya Chen", "Leo Chen"]) === "Already paid for Maya Chen and Leo Chen." &&
     alreadyPaidNote(["Maya Chen", "Leo Chen", "Ana Chen"]) === "Already paid for Maya Chen, Leo Chen and Ana Chen." &&
     alreadyPaidNote([]) === null &&
     !/\} (is|are) already paid/.test(wizard)
   );
-  check("a paid player no paid seat names is counted, never named, in the same shape", () => {
+  check("signed out, the page never names which player is already paid, whatever the answer says", () => {
+    const one = etransferDetailsStillDue({
+      cohort,
+      playerNames: names,
+      // Even an answer that claims the seat names the player.
+      settled: { paid: [true, false], named: [true, false], dueCents: 20000, dueCreditCents: 0 },
+      recipientEmail: "pay@example.com",
+      signedIn: false,
+    });
+    const two = etransferDetailsStillDue({
+      cohort,
+      playerNames: ["Maya Chen", "Leo Chen", "Ana Chen"],
+      settled: { paid: [true, true, false], named: [true, true, false], dueCents: 20000, dueCreditCents: 0 },
+      recipientEmail: "pay@example.com",
+      signedIn: false,
+    });
+    return (
+      one?.breakdown === "Already paid for one player." &&
+      two?.breakdown === "Already paid for 2 players." &&
+      !/Maya|Leo/.test(`${one.breakdown} ${two.breakdown}`) &&
+      one.amount === "$200 CAD" &&
+      wizard.includes("const namedAt = (i: number) => input.signedIn && settled.named[i] === true;") &&
+      wizard.includes("signedIn: household.signedIn,\n    });")
+    );
+  });
+  check("signed in, a paid player the seat does not name is counted, in the same shape", () => {
     const d = etransferDetailsStillDue({
       cohort,
       playerNames: names,
       settled: { paid: [true, false], named: [false, false], dueCents: 20000, dueCreditCents: 0 },
       recipientEmail: "pay@example.com",
+      signedIn: true,
     });
     return (
       d?.breakdown === "Already paid for one player." &&
@@ -531,6 +560,7 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
       playerNames: ["Maya Chen", "Leo Chen", "Ana Chen"],
       settled: { paid: [false, true, false], named: [false, true, false], dueCents: 38000, dueCreditCents: 2000 },
       recipientEmail: "pay@example.com",
+      signedIn: true,
     });
     return (
       d?.amount === "$380 CAD" &&
@@ -542,7 +572,7 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     const t = etransferTally([{ ...owesWithCredit }, paid, owes]);
     const answer = JSON.parse(JSON.stringify({ ok: true, ...t }));
     const settled = settledFromAnswer(answer, 3);
-    const d = settled && etransferDetailsStillDue({ cohort, playerNames: ["Maya Chen", "Leo Chen", "Ana Chen"], settled, recipientEmail: "pay@example.com" });
+    const d = settled && etransferDetailsStillDue({ cohort, playerNames: ["Maya Chen", "Leo Chen", "Ana Chen"], settled, recipientEmail: "pay@example.com", signedIn: false });
     return settled?.dueCents === t.dueCents && d?.amount === `$${t.dueCents / 100} CAD`;
   });
   check("…shown as it stands, even where the page's own arithmetic would differ", () => {
@@ -552,6 +582,7 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
       // A figure no price times players gives: the page shows it untouched.
       settled: { paid: [true, false], named: [true, false], dueCents: 12345, dueCreditCents: 0 },
       recipientEmail: "pay@example.com",
+      signedIn: false,
     });
     return d?.amount === "$123.45 CAD";
   });
@@ -560,7 +591,7 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     return fn.includes("dueCents: settled.dueCents,") && !fn.includes("amountDueCents(") && wizard.includes("amount: `${moneyCAD(input.dueCents ?? due)} CAD`,");
   });
   check("every player paid: no details at all, so nothing can be shown or carried", () =>
-    etransferDetailsStillDue({ cohort, playerNames: names, settled: { paid: [true, true], named: [true, true], dueCents: 0, dueCreditCents: 0 }, recipientEmail: "pay@example.com" }) === null
+    etransferDetailsStillDue({ cohort, playerNames: names, settled: { paid: [true, true], named: [true, true], dueCents: 0, dueCreditCents: 0 }, recipientEmail: "pay@example.com", signedIn: false }) === null
   );
   check("one player, not paid: the step's details are word for word what they were", () => {
     const d = etransferStepDetails({ cohort, seats: 1, creditCents: 2000, recipientEmail: "pay@example.com", memo: "Maya Chen – Winter A" });
@@ -574,7 +605,7 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
 
   const stepHtml = (details: Parameters<typeof EtransferStep>[0]["details"]) =>
     renderToStaticMarkup(createElement(EtransferStep, { details, cardOffer: false, submitting: false, onPayByCard: () => undefined }));
-  check("the step, one of two paid: the amount still due, who is paid, and no full total", () => {
+  check("the step, one of two paid, signed in: the amount still due, who is paid, and no full total", () => {
     const w = words(stepHtml(partial));
     return w.includes("Amount $200 CAD Already paid for Maya Chen.") && !w.includes("$400") && w.includes("Message Leo Chen – Winter A");
   });
@@ -620,6 +651,24 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
       ETRANSFER_ALL_PAID_NO_EMAIL === "We haven't sent a new email."
     );
   });
+  check("…signed out, with one line for a parent enrolling a different child, pointing to info@, and no player named", () => {
+    const c = conf({ allPaid: true, firstName: "Maya" });
+    return (
+      c.otherChildLine === ETRANSFER_ALL_PAID_OTHER_CHILD &&
+      ETRANSFER_ALL_PAID_OTHER_CHILD === "Enrolling a different child? Email info@tennisbootcamp.ca and our coaches will add them." &&
+      !/Maya/.test([everyWord(c), c.otherChildLine].join(" ")) &&
+      confirmedPage.includes("{copy.otherChildLine && (") &&
+      (confirmedPage.match(/copy\.otherChildLine/g) ?? []).length === 2 &&
+      confirmedPage.indexOf("{copy.lead}") < confirmedPage.indexOf("{copy.otherChildLine}")
+    );
+  });
+  check("…and that line shows nowhere else: not signed in, not while a player still owes, not after a card payment", () =>
+    conf({ allPaid: true, signedIn: true }).otherChildLine === undefined &&
+    conf({}).otherChildLine === undefined &&
+    conf({ signedIn: true }).otherChildLine === undefined &&
+    enrollConfirmation({ viaEtransfer: false, testPayment: false, signedIn: false, firstName: null, allPaid: true }).otherChildLine === undefined &&
+    enrollConfirmation({ viaEtransfer: false, testPayment: true, signedIn: false, firstName: null }).otherChildLine === undefined
+  );
   check("…with no inbox line and no step that sends anyone to an email that never went", () => {
     const c = conf({ allPaid: true });
     return (
