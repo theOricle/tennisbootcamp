@@ -287,6 +287,8 @@ export async function sendEtransferInstructionsEmail(params: {
   /** The message for the transfer: the player's name and the block's label, which the coach matches payments by. */
   memo: string;
   cardUrl: string | null; // enroll link (with invite token) for "pay by card instead"; null while card payments are not live
+  /** When the hold ends, in words, once seats are held for a stated time; else null. */
+  heldUntil?: string | null;
 }): Promise<void> {
   const { to, ...rest } = params;
   const email = buildEtransferInstructionsEmail(rest);

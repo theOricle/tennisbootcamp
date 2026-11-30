@@ -119,6 +119,9 @@ import { enrollmentRowsToFlip } from "../lib/enrollGate";
 import { FullGate } from "../app/enroll/[cohortId]/FullGate";
 import { JOIN_CTA_HREF, JOIN_CTA_LABEL, QUIZ_CTA_LABEL, QUIZ_SIDE_LEAD } from "../lib/mainAction";
 import { SEAT_HELD_HEADING, seatHeldGateLine } from "../lib/seatHolds";
+import { buildEtransferInstructionsEmail, etransferEmailHoldLine } from "../lib/emailBodies";
+import { etransferHeldUntil } from "../lib/seatHolds";
+import { fmtHoldDeadline } from "../lib/dashboardState";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1197,6 +1200,47 @@ async function main() {
 
     const page = read("src/app/enroll/[cohortId]/page.tsx");
     check("the sign-up page draws this panel for a group with no open spot", page.includes("<FullGate") && page.includes('from "./FullGate"') && !page.includes('source="enroll-full"'));
+  }
+
+  console.log("\n16. The e-transfer email says how long the spot is held, as the code holds it");
+  {
+    const TODAY = "Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.";
+    const group = { name: "Beginner Adult Bootcamp", days: "Sundays 4–5pm", dates: "Jan 10 – Feb 14" } as Parameters<typeof buildEtransferInstructionsEmail>[0]["group"];
+    const email = (heldUntil?: string | null) =>
+      buildEtransferInstructionsEmail({ firstName: "Dana", group, priceCents: 21000, creditCents: 0, amountCents: 21000, recipientEmail: "info@tennisbootcamp.ca", memo: "Dana Reyes – Winter A", cardUrl: null, heldUntil });
+
+    const before = email();
+    check("before holds run, the email reads as it does today", before.text.includes(TODAY) && before.html.includes(TODAY) && email(null).text === before.text);
+    const held = email("Fri, Dec 4, 6pm");
+    check("once holds run, it names when the hold ends", held.text.includes("Your spot is held until Fri, Dec 4, 6pm, and after that it opens to other players."), held.text.slice(0, 400));
+    check("…and no longer says it stays held until the coach confirms (it would not)", !held.text.includes("stays held until") && !held.html.includes("stays held until"));
+    check("…and still says what happens when the transfer arrives", held.text.includes("Once our coaches confirm the transfer arrived, you're in, and the confirmation email follows."));
+    check("the HTML and the text say the same", held.html.includes("Your spot is held until Fri, Dec 4, 6pm, and after that it opens to other players."));
+    check("the rest of the email is unchanged", held.subject === before.subject && held.text.replace(etransferEmailHoldLine("Fri, Dec 4, 6pm"), TODAY) === before.text);
+    check("a time is escaped like any other value", !email("<b>soon</b>").html.includes("<b>soon</b>"));
+
+    // The time is the hold's real end.
+    const now = new Date("2026-12-02T15:00:00Z");
+    const claimEnd = "2026-12-04T15:00:00.000Z";
+    check("no hold was taken (before the migration): no time, so today's words", etransferHeldUntil({ holdExpiresAt: null, inviteExpiresAt: "2026-12-03T23:00:00.000Z", now }) === null && etransferHeldUntil({ now }) === null);
+    check("a walk-in's hold ends with the invite the step made for them", etransferHeldUntil({ holdExpiresAt: claimEnd, inviteExpiresAt: "2026-12-04T15:00:02.000Z", now }) === "2026-12-04T15:00:02.000Z");
+    check("an invited player's hold ends when their invitation's does", etransferHeldUntil({ holdExpiresAt: claimEnd, inviteExpiresAt: "2026-12-03T23:00:00.000Z", now }) === "2026-12-03T23:00:00.000Z");
+    check("an invitation already past its time leaves the hold its own time", etransferHeldUntil({ holdExpiresAt: claimEnd, inviteExpiresAt: "2026-12-01T23:00:00.000Z", now }) === claimEnd);
+    check("the time reads as the sign-up page and the dashboard write it", fmtHoldDeadline("2026-12-04T23:00:00.000Z") === "Fri, Dec 4, 6pm");
+
+    // The same rule as linkSeatHold, which sets the hold's end: run both.
+    setMigrated(true);
+    setTables({ cohorts: [cohortRow("et", { payment_mode: "etransfer" })], cohort_invites: [], enrollments: [], participants: [], assessment_bookings: [], seat_holds: [], cohort_sessions: [] });
+    const claimExpires = inMinutes(48 * 60);
+    const hold = await holdSeatsForPayment(seatHoldStore, { cohortId: "et", email: "dana@example.com", kind: "etransfer", seatKeys: seatKeys([{ name: "Dana Reyes" }]), capacityMax: 6, paidSeats: 0, expiresAt: claimExpires });
+    const intent = await quiet(() => recordEtransferIntent({ cohortId: "et", contactEmail: "dana@example.com", participantName: "Dana Reyes", accountId: null, holdExpiresAt: claimExpires.toISOString() }));
+    if (hold.status === "held" && intent.ok) await linkSeatHold(hold.seats[0].id, { inviteId: intent.inviteId, expiresAt: intent.inviteExpiresAt });
+    const row = rowsOf("seat_holds")[0];
+    const told = etransferHeldUntil({ holdExpiresAt: claimExpires.toISOString(), inviteExpiresAt: intent.ok ? intent.inviteExpiresAt : null, now: new Date() });
+    check("the time the email names is the time the hold really ends", intent.ok && told !== null && new Date(String(row.expires_at)).getTime() === new Date(told).getTime(), [row.expires_at, told]);
+
+    const actions = read("src/lib/cohortActions.ts");
+    check("the step hands the email that time, in words", actions.includes("heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,") && read("src/app/api/enroll/etransfer/route.ts").includes("holdExpiresAt: holdExpiresAt.toISOString(),"));
   }
 
   console.log("\nWiring");

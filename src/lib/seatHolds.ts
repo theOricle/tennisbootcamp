@@ -591,3 +591,26 @@ export function releaseSpotLine(player: string, until: string | null): string {
 
 /** Refused: only an e-transfer spot that is still held can be released. */
 export const RELEASE_SPOT_REFUSAL = "Only a spot still held for an e-transfer can be released. Refresh the page.";
+
+// ─── What the e-transfer email says about the hold (backlog #108) ────────────
+
+/**
+ * When an e-transfer spot stops being held, as an ISO time, or null while
+ * holds are not set up (the email then reads as it did before them).
+ *
+ * It is the hold's real end: the invitation's own time when that is still
+ * ahead (the hold is set to run out with it, linkSeatHold), else the hold's
+ * own time from the claim.
+ */
+export function etransferHeldUntil(input: {
+  /** The seat hold's own end from the claim; null or left out: no hold was taken. */
+  holdExpiresAt?: string | null;
+  inviteExpiresAt?: string | null;
+  now: Date;
+}): string | null {
+  const hold = input.holdExpiresAt ? new Date(input.holdExpiresAt).getTime() : NaN;
+  if (Number.isNaN(hold)) return null;
+  const invite = input.inviteExpiresAt ? new Date(input.inviteExpiresAt).getTime() : NaN;
+  const until = !Number.isNaN(invite) && invite > input.now.getTime() ? invite : hold;
+  return until > input.now.getTime() ? new Date(until).toISOString() : null;
+}

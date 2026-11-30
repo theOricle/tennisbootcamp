@@ -233,6 +233,7 @@ export async function POST(req: NextRequest) {
     const playerSeatKeys = seatKeys(players);
     const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
+    const holdExpiresAt = new Date(Date.now() + holdSeconds * 1000);
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
     if (cohort) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
@@ -243,7 +244,7 @@ export async function POST(req: NextRequest) {
         seatKeys: playerSeatKeys,
         capacityMax: cohort.capacityMax,
         paidSeats,
-        expiresAt: new Date(Date.now() + holdSeconds * 1000),
+        expiresAt: holdExpiresAt,
         // The invitation whose link the family holds is theirs, whatever
         // email they typed: it never counts against them.
         inviteIds: claimedInviteId ? [claimedInviteId] : [],
@@ -303,7 +304,14 @@ export async function POST(req: NextRequest) {
         // The $20 the amount takes off is reserved by this player's hold
         // before the amount is told or emailed (backlog #108): a card
         // checkout opened at the same instant cannot take the same $20 too.
-        ...(holdIdByPlayer[i] ? { reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string) } : {}),
+        ...(holdIdByPlayer[i]
+          ? {
+              reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string),
+              // The hold's own end, so the email names when the spot stops
+              // being held (backlog #108).
+              holdExpiresAt: holdExpiresAt.toISOString(),
+            }
+          : {}),
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the

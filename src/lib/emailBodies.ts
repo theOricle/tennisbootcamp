@@ -913,6 +913,17 @@ ${commercialFooterText("general")}`;
 
 // ─── E-transfer instructions (backlog #12) ────────────────────────────────────
 
+/**
+ * The email's line on how long the spot is held (backlog #108). `heldUntil`
+ * is the hold's own end, in words, once seats are held for a stated time;
+ * null is today's wording, from before they are.
+ */
+export function etransferEmailHoldLine(heldUntil: string | null): string {
+  return heldUntil
+    ? `Your spot is held until ${heldUntil}, and after that it opens to other players. Once our coaches confirm the transfer arrived, you're in, and the confirmation email follows.`
+    : "Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.";
+}
+
 export function buildEtransferInstructionsEmail(params: {
   firstName: string;
   /** The group as its card names it, with its class days and dates (backlog #109). */
@@ -933,11 +944,23 @@ export function buildEtransferInstructionsEmail(params: {
    * no card line at all, in the HTML or the text.
    */
   cardUrl: string | null;
+  /**
+   * When the spot stops being held, already in words ("Fri, Nov 27, 6pm"),
+   * once seats are held for a stated time (backlog #108). Left out or null,
+   * the email reads as it did: nothing lets a held spot go by the clock yet.
+   */
+  heldUntil?: string | null;
 }): EmailBody {
   const {
     firstName, group, priceCents, creditCents,
     amountCents, recipientEmail, memo, cardUrl,
   } = params;
+  // How long the spot is held: what the code does. With a time, the hold
+  // ends then and the spot opens to other players; without one, it waits on
+  // the coach's confirmation, as before.
+  const heldUntil = (params.heldUntil ?? "").trim();
+  const holdText = etransferEmailHoldLine(heldUntil || null);
+  const holdHtml = etransferEmailHoldLine(heldUntil ? escapeHtml(heldUntil) : null);
   // The group by its card's name; in the lead, with its class days and dates.
   const subject = oneLine(`Your spot in the ${group.name} is held — send your e-transfer`);
   const enrolling = groupPhrase(group);
@@ -970,7 +993,7 @@ export function buildEtransferInstructionsEmail(params: {
   const bodyHtml = `
     <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${greetingHtml}</p>
     <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">
-      To finish enrolling in ${enrollingHtml}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
+      To finish enrolling in ${enrollingHtml}, send an Interac e-transfer with the details below. ${holdHtml}
     </p>
     <table style="width:100%;border-collapse:collapse;border-top:1px solid rgba(255,255,255,0.10);margin-top:8px;">
       ${detailRow("Amount", amountMath)}
@@ -987,7 +1010,7 @@ export function buildEtransferInstructionsEmail(params: {
 
   const text = `${greeting}
 
-To finish enrolling in ${enrolling}, send an Interac e-transfer with the details below. Your spot stays held until the coach confirms the transfer arrived. Once it does, you're in, and the confirmation email follows.
+To finish enrolling in ${enrolling}, send an Interac e-transfer with the details below. ${holdText}
 
   Amount:   ${amountMathText}
   Send to:  ${recipientEmail}

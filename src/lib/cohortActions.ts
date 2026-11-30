@@ -41,7 +41,8 @@ import {
   reholdInvite,
   releaseInviteHold,
 } from "@/lib/seatHoldsDb";
-import { RELEASE_SPOT_REFUSAL, inviteRoomRefusal } from "@/lib/seatHolds";
+import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal } from "@/lib/seatHolds";
+import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
@@ -1538,6 +1539,12 @@ export async function recordEtransferIntent(params: {
    * as before.
    */
   reserveCredit?: (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean>;
+  /**
+   * When this player's seat hold runs out by its own claim (backlog #108),
+   * as the e-transfer step took it. With it, the instructions email names
+   * the hold's real end. Left out (no holds yet), the email reads as before.
+   */
+  holdExpiresAt?: string | null;
 }): Promise<EtransferIntentResult> {
   const { cohortId, inviteToken } = params;
   const claimedInvites = params.claimedInviteIds ?? [];
@@ -1773,6 +1780,11 @@ export async function recordEtransferIntent(params: {
   }
 
   const firstName = params.participantName.trim().split(/\s+/)[0] || "";
+  const heldUntilIso = etransferHeldUntil({
+    holdExpiresAt: params.holdExpiresAt ?? null,
+    inviteExpiresAt: invite.expires_at ?? null,
+    now: new Date(),
+  });
   // "Pay by card instead" is offered only while card payments are live
   // (backlog #101), decided here on the server from the payment settings: in
   // test mode the email carries no card line.
@@ -1791,6 +1803,9 @@ export async function recordEtransferIntent(params: {
     recipientEmail,
     memo,
     cardUrl,
+    // The email says what the code does: the hold's own end once seats are
+    // held for a stated time, and today's words until then.
+    heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,
   }).catch((err) =>
     console.error(`E-transfer instructions email to ${email} failed (non-blocking):`, err)
   );
