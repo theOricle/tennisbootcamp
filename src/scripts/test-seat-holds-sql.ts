@@ -313,6 +313,29 @@ async function main() {
     check("the twin agrees", stranger.agrees && invitee.agrees);
   }
 
+  console.log("\nA hold is tied to its invitation inside the claim");
+  {
+    const invites = [
+      { id: uuid(31), email: "one@example.com", invited_at: "2026-11-01T10:00:00Z" },
+      { id: uuid(32), email: "two@example.com", invited_at: "2026-11-01T11:00:00Z" },
+    ];
+    await reset({ invites });
+    // The first invited family pays by card, with their link, under another
+    // email. Nothing is written after the claim.
+    const one = await claim({ email: "typed@example.com", seatKeys: ["n:player one", "n:sibling"], capacity: 3, inviteIds: [uuid(31)] });
+    const holds = await live();
+    check("the first player's hold names the invitation as it is taken", one.held === true && holds[0].invite_id === uuid(31), holds);
+    check("…and only the first player's: the link is one player's", holds[1].invite_id === null);
+    // The next invited player pays by their own email alone, straight after.
+    const two = await claim({ email: "two@example.com", seatKeys: ["n:player two"], capacity: 3 });
+    check("the next invited player is not refused (the first spot was counted twice until a second write landed)", two.held === true, two);
+    const full = await claim({ email: "walkin@example.com", seatKeys: ["n:walk in"], capacity: 3 });
+    check("…and the group is then full: three seats, three holds, nothing counted twice or missed", full.held === false && (await live()).length === 3, full);
+    const renewed = await claim({ email: "typed@example.com", seatKeys: ["n:player one", "n:sibling"], capacity: 3 });
+    check("a renewal that names no link keeps the tie", renewed.held === true && (await live())[0].invite_id === uuid(31));
+    check("the twin agrees", [one, two, full, renewed].every((x) => x.agrees));
+  }
+
   console.log("\nOne $20 is reserved once");
   {
     await reset();

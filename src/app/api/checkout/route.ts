@@ -29,7 +29,7 @@ import {
   seatHoldCookie,
   seatKeys,
 } from "@/lib/seatHolds";
-import { linkSeatHold, readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
+import { readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
@@ -366,7 +366,8 @@ export async function POST(req: NextRequest) {
         paidSeats,
         expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
         // The invitation whose link the payer holds is theirs, whatever
-        // email they typed: it never counts against them.
+        // email they typed: it never counts against them, and the claim
+        // ties the first player's hold to it.
         inviteIds: inviteId ? [inviteId] : [],
       });
       if (hold.status === "taken") {
@@ -375,9 +376,10 @@ export async function POST(req: NextRequest) {
       }
       if (hold.status === "held") {
         heldSeatIds = hold.seats.map((seat) => seat.id);
-        // The first player's hold stands for the invitation from here, so
-        // the spot is counted once while they pay.
-        if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });
+        // The first player's hold stands for the invitation from this
+        // moment: the claim itself ties the two (backlog #108), so the spot
+        // is counted once while they pay, with no second write to wait on
+        // or to fail.
         decided = decided.map((seat, i) =>
           seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null
         );

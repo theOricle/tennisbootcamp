@@ -1048,6 +1048,42 @@ async function main() {
     check("nothing is released on the first click: the API is asked only by the confirm button", read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx").split('action: "release_hold"').length === 2 && read("src/app/api/admin/cohorts/[id]/route.ts").includes('action === "release_hold"'));
   }
 
+  console.log("\n13. A card checkout's hold is tied to its invitation inside the claim");
+  {
+    const invitation = (id: string, email: string, at: string) => ({ id, cohort_id: "c1", email, status: "invited", token: `t-${id}`, expires_at: inMinutes(600).toISOString(), invited_at: at, payment_method: null, payment_note: null, paid_at: null, participant_id: null, user_id: null, player_name: null });
+    const pay = (email: string, name: string, inviteIds: string[] = []) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "c1", email, kind: "card", seatKeys: seatKeys([{ name }]), capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35), inviteIds });
+
+    setMigrated(true);
+    setTables({
+      cohorts: [cohortRow("c1", { capacity_max: 2 })],
+      cohort_invites: [invitation("i-one", "one@example.com", "2026-11-01T10:00:00.000Z"), invitation("i-two", "two@example.com", "2026-11-01T11:00:00.000Z")],
+      enrollments: [],
+      participants: [],
+      seat_holds: [],
+    });
+    // The first invited family pays by card with their link, under another
+    // email. The claim is all that has happened: no second write.
+    const one = await pay("typed@example.com", "Player One", ["i-one"]);
+    const hold = rowsOf("seat_holds")[0];
+    check("the claim itself ties the hold to the invitation", one.status === "held" && hold.invite_id === "i-one", hold);
+    const detail = await readHeldDetail(["c1"]);
+    const taken = seatsTaken({ capacityMax: 2, paidRows: 0, held: detail?.c1 });
+    check("the pages count that spot once: one paying, one other invited (it read two invited and one paying)", taken.paying === 1 && taken.invited === 1, taken);
+    // The next invited player pays by their own email alone, in that instant.
+    const two = await pay("two@example.com", "Player Two");
+    check("the next invited player is not refused before any link lands", two.status === "held", two);
+    const three = await pay("walkin@example.com", "Walk In");
+    check("…and nobody else gets a third seat in a group of two", three.status === "taken");
+    const again = await pay("typed@example.com", "Player One");
+    check("a renewal that names no link keeps the tie", again.status === "held" && rowsOf("seat_holds").find((h) => h.email === "typed@example.com")?.invite_id === "i-one");
+
+    const checkout = read("src/app/api/checkout/route.ts");
+    check("the checkout hands the claim the invitation and writes no link after it", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && !checkout.includes("linkSeatHold"));
+    const sql = statements(read("supabase/migrations/0014_seat_holds.sql"));
+    check("the database function writes the invitation with the hold, in the same statement", /insert into public\.seat_holds as h \(cohort_id, email, seat_key, kind, status, expires_at, credit_booking_id, invite_id\)/.test(sql) && sql.includes("invite_id = coalesce(excluded.invite_id, h.invite_id)"));
+  }
+
   console.log("\nWiring");
   {
     const pkg = read("package.json");

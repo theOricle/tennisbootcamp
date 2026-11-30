@@ -266,7 +266,8 @@ export type SeatClaim = {
   /**
    * The invitations this payment claims: the one whose link the payer holds.
    * It is left out of the count whatever email they type, so an invited
-   * player is never refused by their own invitation.
+   * player is never refused by their own invitation, and the first player's
+   * hold is tied to it inside the claim, so the spot is counted once.
    */
   inviteIds?: readonly string[];
 };
@@ -334,6 +335,9 @@ export function planSeatClaim(
 
   const seats: ClaimedSeat[] = [];
   claim.seatKeys.forEach((key, i) => {
+    // The invitation whose link the payer holds is tied to the first
+    // player's hold as it is taken (backlog #108), never in a later write.
+    const invite = i === 0 ? ((claim.inviteIds ?? [])[0] ?? null) : null;
     let credit = credits[i] ?? null;
     if (credit && rows.some((h) => h.status === "held" && h.credit_booking_id === credit && !mine(h, key))) {
       credit = null;
@@ -347,6 +351,7 @@ export function planSeatClaim(
         kind: claim.kind,
         expires_at: claim.expiresAt.toISOString(),
         credit_booking_id: credit ?? rows[at].credit_booking_id ?? null,
+        invite_id: invite ?? rows[at].invite_id ?? null,
       };
       seats.push({ key, id: rows[at].id, creditBookingId: credit });
       return;
@@ -362,7 +367,7 @@ export function planSeatClaim(
       expires_at: claim.expiresAt.toISOString(),
       paid_at: null,
       credit_booking_id: credit,
-      invite_id: null,
+      invite_id: invite,
     });
     seats.push({ key, id, creditBookingId: credit });
   });

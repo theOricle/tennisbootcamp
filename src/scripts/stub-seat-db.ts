@@ -8,7 +8,8 @@
 // memory, the query steps those modules use (select, insert, update, upsert,
 // the filters, order, limit, single, a count), and the one database function,
 // claim_seat_holds, answered by its TypeScript twin (planSeatClaim,
-// src/lib/seatHolds.ts). `setMigrated(false)` is the database before
+// src/lib/seatHolds.ts; test-seat-holds-sql.ts runs the function itself on
+// a real Postgres and holds the two to the same answers). `setMigrated(false)` is the database before
 // migration 0014: no seat_holds table, no claim function, no player_name
 // column. Nothing here leaves this process, and it sets stand-in settings
 // only (never a real key). Test-only: nothing under src/app or
