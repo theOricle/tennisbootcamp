@@ -37,6 +37,26 @@ export const ETRANSFER_INBOX_LINE =
 export const ETRANSFER_STEP_ON_PAGE =
   "Send the e-transfer if you haven't yet, with the amount, address and message above.";
 
+/**
+ * Every player on the sign-up was already paid (backlog #102): nothing is
+ * due, and the route sent no email. On the page after, and on the step
+ * while it is still on screen.
+ */
+export const ETRANSFER_ALL_PAID_BADGE = "Already Paid";
+export const ETRANSFER_ALL_PAID_HEADING = "This enrollment is already paid.";
+export const ETRANSFER_ALL_PAID_LINE =
+  "We already have the payment for every player you enrolled here, so there is nothing to send.";
+export const ETRANSFER_ALL_PAID_NO_EMAIL = "We haven't sent a new email.";
+/**
+ * Signed out, under that lead: the page cannot tell which child the payment
+ * on file was for, so a parent enrolling another child is given the way to
+ * reach us.
+ */
+export const ETRANSFER_ALL_PAID_OTHER_CHILD =
+  "Enrolling a different child? Email info@tennisbootcamp.ca and our coaches will add them.";
+export const ETRANSFER_ALL_PAID_NEXT =
+  "Once the group reaches its minimum, you'll get the full session schedule by email.";
+
 /** The status icon: a check for what stands, an "i" for a test payment. */
 export type ConfirmationIcon = "check" | "info";
 
@@ -64,6 +84,11 @@ export type EnrollConfirmation = {
   inboxLine: string | null;
   /** Signed out after an e-transfer: the first step while the page shows the details. */
   firstStepOnPage: string | null;
+  /**
+   * Signed out with every player already paid: the line for a parent
+   * enrolling another child. Set in that state alone; absent everywhere else.
+   */
+  otherChildLine?: string;
 };
 
 /**
@@ -75,6 +100,12 @@ export function enrollConfirmation(input: {
   testPayment: boolean;
   signedIn: boolean;
   firstName: string | null;
+  /**
+   * After an e-transfer step whose every player was already paid (backlog
+   * #102). Nothing is due and no email went, so the page says so and names
+   * no inbox. Read only with `viaEtransfer`.
+   */
+  allPaid?: boolean;
 }): EnrollConfirmation {
   const { viaEtransfer, signedIn, firstName } = input;
   if (input.testPayment && !viaEtransfer) {
@@ -89,6 +120,27 @@ export function enrollConfirmation(input: {
       links: [],
       inboxLine: null,
       firstStepOnPage: null,
+    };
+  }
+  if (viaEtransfer && input.allPaid) {
+    return {
+      title: "Enrollment Confirmed",
+      description: "Your Tennis Bootcamp enrollment has been confirmed.",
+      badge: ETRANSFER_ALL_PAID_BADGE,
+      icon: "check",
+      heading: ETRANSFER_ALL_PAID_HEADING,
+      lead: `${ETRANSFER_ALL_PAID_LINE} ${ETRANSFER_ALL_PAID_NO_EMAIL}`,
+      // No account email goes either, so no step sends anyone to one.
+      nextSteps: [
+        ...(signedIn
+          ? ["This enrollment is on your dashboard, with the weekly schedule and, once the group is set, every session date."]
+          : []),
+        ETRANSFER_ALL_PAID_NEXT,
+      ],
+      links: signedIn ? [] : [WAY_BACK_SIGN_IN, WAY_BACK_NEW_LINK],
+      inboxLine: null,
+      firstStepOnPage: null,
+      ...(signedIn ? {} : { otherChildLine: ETRANSFER_ALL_PAID_OTHER_CHILD }),
     };
   }
   // Audit H5: an email that already had an account gets no activation link
