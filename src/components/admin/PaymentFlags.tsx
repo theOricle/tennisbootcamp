@@ -1,12 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { PAYMENT_FLAGS_HEADING, paymentFlagLine, type PaymentFlag } from "@/lib/paymentFlags";
+import {
+  PAYMENT_FLAGS_HEADING,
+  RECORD_CREDIT_BUTTON,
+  flagInviteId,
+  paymentFlagLine,
+  type PaymentFlag,
+} from "@/lib/paymentFlags";
 
 // Payments that need the coach's look, at the top of the group's admin page
 // (backlog #108): a seat paid twice, or a $20 credit that was not recorded.
 // Each line says who, what happened and the step that is the coach's. The
-// site refunds nothing; "Mark checked" only clears the line.
+// site refunds nothing: "Mark checked" only clears a line, and "Record the
+// $20" writes the credit as used.
 
 function fmtWhen(iso: string): string {
   const d = new Date(iso);
@@ -27,17 +34,22 @@ export function PaymentFlags({
   const [error, setError] = useState<string | null>(null);
   if (flags.length === 0) return null;
 
-  async function close(flagId: string) {
+  // "Mark checked" clears a line; "Record the $20" writes the credit as used
+  // again, and its line clears itself once that lands.
+  async function act(flagId: string, body: Record<string, unknown>) {
     setBusy(flagId);
     setError(null);
     try {
       const res = await fetch(`/api/admin/cohorts/${cohortId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "close_flag", flagId }),
+        body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) setError(data?.error ?? "Couldn't clear that line.");
+      else if (body.action === "record_credit" && data?.recorded !== true) {
+        setError("Still not recorded. Try again in a minute, or email info@tennisbootcamp.ca.");
+      }
       onChanged();
     } catch {
       setError("Network error.");
@@ -55,6 +67,7 @@ export function PaymentFlags({
         {flags.map((flag) => {
           const line = paymentFlagLine(flag);
           const when = fmtWhen(flag.created_at);
+          const inviteId = flagInviteId(flag);
           return (
             <li
               key={flag.id}
@@ -72,10 +85,15 @@ export function PaymentFlags({
               <button
                 type="button"
                 disabled={busy === flag.id}
-                onClick={() => void close(flag.id)}
+                onClick={() =>
+                  void act(
+                    flag.id,
+                    inviteId ? { action: "record_credit", inviteId } : { action: "close_flag", flagId: flag.id }
+                  )
+                }
                 className="min-h-[44px] shrink-0 rounded-full border border-white/35 px-4 text-sm font-semibold text-white transition hover:border-white/60 disabled:opacity-40"
               >
-                {busy === flag.id ? "Saving…" : "Mark checked"}
+                {busy === flag.id ? "Saving…" : inviteId ? RECORD_CREDIT_BUTTON : "Mark checked"}
               </button>
             </li>
           );

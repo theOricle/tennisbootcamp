@@ -36,6 +36,7 @@ import {
 } from "@/lib/paidSeats";
 import { markInviteHoldPaid, readHeldDetail, readReservedCredits, reholdInvite } from "@/lib/seatHoldsDb";
 import { inviteRoomRefusal } from "@/lib/seatHolds";
+import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailConfigured,
@@ -1098,7 +1099,7 @@ export async function adminMarkInvitePaid(
   cohortId: string,
   inviteId: string,
   note?: string | null
-): Promise<{ ok: boolean; error?: string; receipt?: ReceiptOutcome }> {
+): Promise<{ ok: boolean; error?: string; receipt?: ReceiptOutcome; creditNotRecorded?: true }> {
   const invite = await findInviteById(cohortId, inviteId);
   if (!invite) return { ok: false, error: "Invite not found." };
 
@@ -1118,9 +1119,14 @@ export async function adminMarkInvitePaid(
     ? await inviteAmountDueCents(invite, cohortBefore).catch(() => null)
     : null;
 
-  await settleEtransferEnrollment(cohortId, invite).catch((err) =>
-    console.error("E-transfer settlement bookkeeping failed (non-blocking):", err)
-  );
+  const settled = await settleEtransferEnrollment(cohortId, invite).catch((err) => {
+    console.error("E-transfer settlement bookkeeping failed (non-blocking):", err);
+    return { creditNotRecorded: false };
+  });
+  // The seat is marked paid either way. A $20 whose "used" write failed is
+  // said on the coach's receipt line, with the step that records it (backlog
+  // #108): logged only, it stayed spendable and nobody saw it.
+  const credit = settled.creditNotRecorded ? { creditNotRecorded: true as const } : {};
 
   const cohortAfter = await getCohortById(cohortId);
   const decision = planPaymentReceipt({
@@ -1132,11 +1138,38 @@ export async function adminMarkInvitePaid(
     cohortStatusAfter: cohortAfter?.dbStatus ?? null,
   });
   if (!decision.send) {
-    return { ok: true, receipt: { status: "skipped", detail: RECEIPT_SKIP[decision.reason] } };
+    return { ok: true, receipt: { status: "skipped", detail: RECEIPT_SKIP[decision.reason] }, ...credit };
   }
 
   const receipt = await sendMarkPaidReceipt(invite, cohortAfter ?? cohortBefore ?? null, amountCents);
-  return { ok: true, receipt };
+  return { ok: true, receipt, ...credit };
+}
+
+/**
+ * Record the $20 of a paid invite as used, again (backlog #108): the step
+ * behind "Record the $20", for a mark-paid whose credit write failed. It is
+ * the same credit the mark-paid reached (inviteCredit) and the same guarded
+ * write, so a credit already recorded changes nothing. On success the
+ * group's flag for it is closed.
+ */
+export async function adminRecordInviteCredit(
+  cohortId: string,
+  inviteId: string
+): Promise<{ ok: boolean; error?: string; recorded?: boolean }> {
+  const invite = await findInviteById(cohortId, inviteId);
+  if (!invite) return { ok: false, error: "Invite not found." };
+  if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
+  const credit = await inviteCredit(invite).catch(() => null);
+  // Nothing unused is left for this seat: it was recorded in the meantime.
+  if (!credit) return { ok: true, recorded: true };
+  try {
+    await markCreditApplied(credit.bookingId);
+  } catch (err) {
+    console.error(`Assessment booking ${credit.bookingId} still not marked used:`, err instanceof Error ? err.message : "unknown");
+    return { ok: true, recorded: false };
+  }
+  await resolvePaymentFlags({ kind: "credit_not_recorded", ref: credit.bookingId });
+  return { ok: true, recorded: true };
 }
 
 const RECEIPT_SKIP: Record<"no-transition" | "confirmed-instead", string> = {
@@ -1248,23 +1281,40 @@ async function setEnrollmentRowsStatus(
   return plan;
 }
 
-async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): Promise<void> {
+async function settleEtransferEnrollment(
+  cohortId: string,
+  invite: InviteRef
+): Promise<{ creditNotRecorded: boolean }> {
   const { email, participant_id: participantId } = invite;
   // The credit the invite row reaches — the one the amount due was worked
   // out from (inviteAmountDue) — never one found by email (backlog #84).
   const credit = await inviteCredit(invite);
   // A failed credit write throws (fix round 2). Nothing delivers the coach's
-  // click again, so here it is logged plainly and the rows below are still
-  // marked paid: the family paid the amount with the $20 off. The booking
-  // still reads unused until it is marked applied by hand.
+  // click again, so the rows below are still marked paid: the family paid
+  // the amount with the $20 off. The booking still reads unused, so the
+  // coach is told on the receipt line and, once migration 0015 has run, by a
+  // line that stays on the group's page until the $20 is recorded (backlog
+  // #108). Before, it was logged and nothing else.
+  let creditNotRecorded = false;
   if (credit) {
-    await markCreditApplied(credit.bookingId).catch((err) =>
+    try {
+      await markCreditApplied(credit.bookingId);
+    } catch (err) {
+      creditNotRecorded = true;
       console.error(
         `E-transfer marked paid, but assessment booking ${credit.bookingId} was not marked used (${
           err instanceof Error ? err.message : "unknown"
-        }): its $20 still reads unused. Mark it applied by hand.`
-      )
-    );
+        }): its $20 still reads unused.`
+      );
+      await recordPaymentFlag({
+        kind: "credit_not_recorded",
+        ref: credit.bookingId,
+        cohortId,
+        email,
+        playerName: seatNameOf(invite),
+        detail: `invite:${invite.id}`,
+      });
+    }
   }
 
   const plan = await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");
@@ -1288,6 +1338,7 @@ async function settleEtransferEnrollment(cohortId: string, invite: InviteRef): P
       await setEnrollmentCredit(rowNumber, (credit.creditCents / 100).toFixed(2));
     }
   }
+  return { creditNotRecorded };
 }
 
 /**

@@ -126,6 +126,28 @@ export function doublePaymentDetail(first: FirstPayment): string {
 const whoOf = (flag: Pick<PaymentFlag, "player_name" | "email">) =>
   (flag.player_name ?? "").trim() || (flag.email ?? "").trim() || "A player";
 
+// ─── A $20 whose "used" write failed when the coach marked a seat paid ────────
+
+/** The button that records the $20 as used, on the invite's row and on the flag's line. */
+export const RECORD_CREDIT_BUTTON = "Record the $20";
+
+/** Under the invite, right after "Mark paid": the seat is marked, the $20 is not recorded. */
+export const CREDIT_NOT_RECORDED_LINE = `The spot is marked paid, but the $20 assessment credit was not recorded as used. Choose ${RECORD_CREDIT_BUTTON} so it can't come off a second price.`;
+
+/** Once the button's write landed. */
+export const CREDIT_RECORDED_LINE = "The $20 assessment credit is recorded as used.";
+
+/** When the button's write failed too. */
+export const CREDIT_STILL_NOT_RECORDED_LINE =
+  "Still not recorded. Try again in a minute, or email info@tennisbootcamp.ca.";
+
+/** The invite a credit flag belongs to (kept in its detail), or null. */
+export function flagInviteId(flag: Pick<PaymentFlag, "kind" | "detail">): string | null {
+  if (flag.kind !== "credit_not_recorded") return null;
+  const match = /^invite:([\w-]{1,64})$/.exec(flag.detail ?? "");
+  return match ? match[1] : null;
+}
+
 /** The heading over the flags on the group's admin page. */
 export const PAYMENT_FLAGS_HEADING = "Needs a look";
 
@@ -150,8 +172,8 @@ export function paymentFlagLine(flag: Pick<PaymentFlag, "kind" | "player_name" |
   }
   if (flag.kind === "credit_not_recorded") {
     return {
-      title: `${who}: the $20 assessment credit was not recorded`,
-      body: "The spot is marked paid with the $20 off, but the credit still reads unused, so it could come off a second price. Mark this player paid again in a moment, or email the booking to info@tennisbootcamp.ca to have it fixed.",
+      title: `${who}: the $20 assessment credit was not recorded as used`,
+      body: `The spot is marked paid with the $20 off, but the credit still reads unused, so it could come off a second price. Choose ${RECORD_CREDIT_BUTTON}.`,
     };
   }
   return { title: `${who}: a payment needs a look`, body: flag.detail ?? "" };

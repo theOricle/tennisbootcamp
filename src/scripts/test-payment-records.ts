@@ -70,6 +70,17 @@ import {
   type SignInLinkStore,
 } from "../lib/signInLink";
 import { PLAYER_MAIL_SCOPE, takeTicket, type LimitStore, type StoredHit } from "../lib/submissionLimits";
+import { setWriteFailure } from "./stub-seat-db";
+import { adminMarkInvitePaid, adminRecordInviteCredit } from "../lib/cohortActions";
+import { creditsForSeats } from "../lib/assessmentCredit";
+import {
+  CREDIT_NOT_RECORDED_LINE,
+  CREDIT_RECORDED_LINE,
+  CREDIT_STILL_NOT_RECORDED_LINE,
+  RECORD_CREDIT_BUTTON,
+  flagInviteId,
+} from "../lib/paymentFlags";
+import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -489,6 +500,98 @@ async function main() {
 
     check("the route still weighs the try by its players, for the email budget", /checkSubmissionLimit\(\s*req,\s*"etransfer",\s*String\(enrollmentMeta\.contactEmail\),\s*sent\.length\s*\)/.test(read("src/app/api/enroll/etransfer/route.ts")));
     check("migration 0015 lets the table take the player rows", /check \(scope in \([^)]*'etransfer_player'/.test(read("supabase/migrations/0015_payment_flags.sql")));
+  }
+
+  console.log("\n6. \"Mark paid\" that cannot record the $20 still marks the seat, and says so");
+  {
+    const BOOKING = "44444444-4444-4444-8444-444444444444";
+    const fixture = () => ({
+      cohorts: [cohortRow("et", { payment_mode: "etransfer" })],
+      cohort_invites: [
+        {
+          id: "i-ana",
+          cohort_id: "et",
+          email: "parent@example.com",
+          status: "invited",
+          token: "t-ana",
+          expires_at: inMinutes(600).toISOString(),
+          invited_at: "2026-11-20T10:00:00.000Z",
+          payment_method: "etransfer",
+          payment_note: null,
+          paid_at: null,
+          participant_id: "pA",
+          user_id: "u1",
+          player_name: null,
+        },
+      ],
+      participants: [{ id: "pA", account_id: "u1", full_name: "Ana Reyes", relationship: "child" }],
+      enrollments: [{ id: "e-ana", cohort_id: "et", contact_email: "parent@example.com", participant_name: "Ana Reyes", status: "pending" }],
+      assessment_bookings: [
+        { id: BOOKING, user_id: "u1", participant_id: "pA", email: "parent@example.com", name: "Parent", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" },
+      ],
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+    });
+    const failCreditWrite = () =>
+      setWriteFailure((table, op) => (table === "assessment_bookings" && op === "update" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+
+    setMigrated(true);
+    setFlagsMigrated(true);
+    setTables(fixture());
+    failCreditWrite();
+    const marked = await quiet(() => adminMarkInvitePaid("et", "i-ana", "e-transfer received Dec 1"));
+    setWriteFailure(null);
+    check("the seat is still marked paid", marked.ok && rowsOf("cohort_invites")[0].status === "paid" && rowsOf("enrollments")[0].status === "paid", marked);
+    check("the $20 still reads unused: its write failed", rowsOf("assessment_bookings")[0].credit_status === "unused");
+    check("the coach is told on the receipt line's answer (it was logged and nothing else)", marked.creditNotRecorded === true);
+    const flag = rowsOf("payment_flags")[0];
+    check("…and a line stays on the group's page", rowsOf("payment_flags").length === 1 && flag.kind === "credit_not_recorded" && flag.ref === BOOKING && flag.cohort_id === "et", rowsOf("payment_flags"));
+    const open = await listOpenPaymentFlags("et");
+    const line = paymentFlagLine(open[0]);
+    check("the line says the spot is paid, the $20 is not recorded, and the step", /not recorded as used/.test(line.title) && line.body.includes("could come off a second price") && line.body.includes(`Choose ${RECORD_CREDIT_BUTTON}.`), line);
+    check("its button records the $20 for that invite", flagInviteId(open[0]) === "i-ana" && renderToStaticMarkup(createElement(PaymentFlags, { cohortId: "et", flags: open, onChanged: () => {} })).includes(`>${RECORD_CREDIT_BUTTON}<`));
+
+    const row = { ...(rowsOf("cohort_invites")[0] as unknown as AdminInviteRow), amountDueCents: null };
+    const drawn = (credit: "missing" | "recorded" | "failed" | null) =>
+      renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: credit }));
+    check("the invite's row says it in red with the button", drawn("missing").includes(CREDIT_NOT_RECORDED_LINE.replace("can't", "can&#x27;t")) && drawn("missing").includes(`>${RECORD_CREDIT_BUTTON}<`) && drawn("missing").includes('role="alert"'));
+    check("…and nothing of the kind when the $20 was recorded", !drawn(null).includes(RECORD_CREDIT_BUTTON));
+
+    // The write still fails: said again, nothing changes.
+    failCreditWrite();
+    const again = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    setWriteFailure(null);
+    check("the button says so when the write fails again", again.ok && again.recorded === false && (await listOpenPaymentFlags("et")).length === 1);
+    check("…in words with the way out", drawn("failed").includes("info@tennisbootcamp.ca") && CREDIT_STILL_NOT_RECORDED_LINE.includes("Try again"));
+
+    // The write lands.
+    const fixed = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    check("the button records the $20 as used", fixed.recorded === true && rowsOf("assessment_bookings")[0].credit_status === "applied");
+    check("…its line leaves the page", (await listOpenPaymentFlags("et")).length === 0);
+    check("…and the row reads that it is recorded", drawn("recorded").includes(CREDIT_RECORDED_LINE));
+    const twice = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    check("a second click records nothing twice", twice.recorded === true && rowsOf("assessment_bookings")[0].credit_status === "applied");
+    const [nextCredit] = await creditsForSeats({ accountId: "u1", seats: ["pA"] });
+    check("the $20 cannot come off a second price", nextCredit === null);
+
+    // The ordinary case, and the case before migration 0015.
+    setTables(fixture());
+    const plain = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    check("a mark-paid whose $20 is recorded says nothing extra", plain.ok && plain.creditNotRecorded === undefined && rowsOf("assessment_bookings")[0].credit_status === "applied" && rowsOf("payment_flags").length === 0);
+    setFlagsMigrated(false);
+    setTables(Object.fromEntries(Object.entries(fixture()).filter(([table]) => table !== "payment_flags")));
+    failCreditWrite();
+    const before = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    setWriteFailure(null);
+    check("before migration 0015 the seat is marked and the coach is still told", before.ok && before.creditNotRecorded === true && rowsOf("cohort_invites")[0].status === "paid");
+    const beforeFix = await quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    check("…and the button still records the $20", beforeFix.recorded === true && rowsOf("assessment_bookings")[0].credit_status === "applied");
+    setFlagsMigrated(true);
+    check("an invite that is not paid is refused", (await quiet(() => adminRecordInviteCredit("et", "nope"))).ok === false);
+
+    const api = read("src/app/api/admin/cohorts/[id]/route.ts");
+    check("the admin API hands the page the answer and takes the button's action", api.includes("creditNotRecorded: result.creditNotRecorded === true") && api.includes('action === "record_credit"'));
   }
 
   console.log("\nWiring");

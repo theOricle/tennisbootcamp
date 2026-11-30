@@ -558,7 +558,7 @@ sections.push(function point2() {
     const actions = read("src/lib/cohortActions.ts");
     // Backlog #87: the four ask through one helper, inviteCredit, which puts
     // an account's $20 on one of its open invitations and then asks the rule.
-    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
+    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 5 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
     check("…and mark-paid by the same invite", actions.includes("settleEtransferEnrollment(cohortId, invite)") && actions.includes("const credit = await inviteCredit(invite);"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
@@ -1613,9 +1613,12 @@ sections.push(async function round2CreditWrite() {
     const actions = read("src/lib/cohortActions.ts");
     const etransfer = actions.slice(actions.indexOf("async function settleEtransferEnrollment("));
     const etransferBody = etransfer.slice(0, etransfer.indexOf("\n}\n"));
-    const caught = etransferBody.indexOf("await markCreditApplied(credit.bookingId).catch(");
-    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
-    check("the writer has these two callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 1]);
+    // Backlog #108: the failed write is caught, said to the coach (the
+    // receipt line and a line on the group's page) and the rows are still
+    // marked; "Record the $20" is the writer's one other caller there.
+    const caught = etransferBody.indexOf("try {\n      await markCreditApplied(credit.bookingId);\n    } catch (err) {\n      creditNotRecorded = true;");
+    check("the coach's 'mark paid' catches the failed credit, says so and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("return { creditNotRecorded };"));
+    check("the writer has these callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 2]);
   }
 });
 

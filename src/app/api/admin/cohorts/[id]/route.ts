@@ -16,6 +16,7 @@ import {
   cohortPayments,
   adminMarkInvitePaid,
   adminMarkInviteUnpaid,
+  adminRecordInviteCredit,
   inviteAmountDueCents,
   type CohortInput,
 } from "@/lib/cohortActions";
@@ -213,7 +214,27 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       }
       // The payment is recorded either way; the receipt outcome rides along so
       // the admin sees whether the player was emailed (backlog #15).
-      return NextResponse.json({ ok: true, receipt: result.receipt ?? null });
+      // `creditNotRecorded`: the seat is marked, but the write that marks
+      // the player's $20 as used failed (backlog #108). The page says so.
+      return NextResponse.json({
+        ok: true,
+        receipt: result.receipt ?? null,
+        creditNotRecorded: result.creditNotRecorded === true,
+      });
+    }
+
+    // "Record the $20" (backlog #108): the credit write of a mark-paid,
+    // again. Guarded on unused, so a second click records nothing twice.
+    if (action === "record_credit") {
+      const inviteId = String(body.inviteId ?? "").trim();
+      if (!inviteId) {
+        return NextResponse.json({ error: "Pick the invite." }, { status: 400 });
+      }
+      const result = await adminRecordInviteCredit(id, inviteId);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true, recorded: result.recorded === true });
     }
 
     // The coach has looked at a flagged payment (backlog #108): its line

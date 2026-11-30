@@ -30,7 +30,13 @@ import {
 } from "@/lib/cohortOpening";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { PaymentFlags } from "@/components/admin/PaymentFlags";
-import type { PaymentFlag } from "@/lib/paymentFlags";
+import {
+  CREDIT_NOT_RECORDED_LINE,
+  CREDIT_RECORDED_LINE,
+  CREDIT_STILL_NOT_RECORDED_LINE,
+  RECORD_CREDIT_BUTTON,
+  type PaymentFlag,
+} from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
 
 type PaymentMode = "card" | "etransfer";
@@ -207,10 +213,13 @@ export function InviteItem({
   cohortId,
   invite,
   onChanged,
+  initialCredit = null,
 }: {
   cohortId: string;
   invite: InviteRow;
   onChanged: () => void;
+  /** The row's $20 line as first drawn; the page leaves it out. */
+  initialCredit?: "missing" | "recorded" | "failed" | null;
 }) {
   const [mode, setMode] = useState<"idle" | "paying" | "undoing">("idle");
   const [note, setNote] = useState("");
@@ -222,6 +231,9 @@ export function InviteItem({
   // What "Send account email" did (owner, 2026-10-12): the guest's set-up
   // email, or the enrolled note, sent again by hand.
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  // The $20 of a seat just marked paid (backlog #108): "missing" when its
+  // write failed, so the row says so and offers the step that records it.
+  const [credit, setCredit] = useState<"missing" | "recorded" | "failed" | null>(initialCredit);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -239,6 +251,9 @@ export function InviteItem({
         return;
       }
       setReceipt(body.action === "mark_paid" ? (data.receipt ?? null) : null);
+      if (body.action === "mark_paid") setCredit(data.creditNotRecorded === true ? "missing" : null);
+      else if (body.action === "record_credit") setCredit(data.recorded === true ? "recorded" : "failed");
+      else setCredit(null);
       if (body.action === "account_link") {
         const outcome = data.accountEmail as { status: "sent" } | { status: "failed"; detail: string } | undefined;
         setAccountEmail(
@@ -321,6 +336,22 @@ export function InviteItem({
             >
               {receiptLine(receipt)}
             </p>
+          )}
+          {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
+          {(credit === "missing" || credit === "failed") && (
+            <div className="mt-2 rounded-lg border border-red-400/40 bg-red-400/10 px-3 py-2" role="alert">
+              <p className="text-sm text-red-200">
+                {credit === "failed" ? CREDIT_STILL_NOT_RECORDED_LINE : CREDIT_NOT_RECORDED_LINE}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void post({ action: "record_credit", inviteId: invite.id })}
+                className="mt-2 min-h-[44px] rounded-full border border-white/35 px-4 text-sm font-semibold text-white transition hover:border-white/60 disabled:opacity-40"
+              >
+                {busy ? "Saving…" : RECORD_CREDIT_BUTTON}
+              </button>
+            </div>
           )}
           {accountEmail && (
             <p
