@@ -1,5 +1,6 @@
 import { google } from "googleapis";
 import type { EnrollmentSheetSnapshot } from "@/lib/enrollGate";
+import { seatsLeft, seatsTaken, type HeldSeats } from "@/lib/seatHolds";
 
 const TAB = "enrollments";
 const PAID_STATUSES = new Set(["paid"]);
@@ -60,16 +61,23 @@ export function paidSeatRows(snapshot: EnrollmentSheetSnapshot, cohortId: string
   ).length;
 }
 
-/** Seats left from a snapshot: capacity minus this cohort's paid rows. */
+/**
+ * Seats left from a snapshot: capacity minus this cohort's paid seats, minus
+ * the seats held while someone pays or for an invited player (backlog #87;
+ * `held` is what readHeldDetail read, src/lib/seatHoldsDb.ts, and nothing
+ * while holds are not set up). The group cards, the sign-up page, the
+ * dashboard and the payment routes all count with it (seatsTaken).
+ */
 export function seatsFromSnapshot(
   snapshot: EnrollmentSheetSnapshot,
   cohortId: string,
-  capacityMax: number
+  capacityMax: number,
+  held: HeldSeats | number | null = 0
 ): number | null {
-  if (snapshot.rows.length === 0) return capacityMax;
-  const paid = paidSeatRows(snapshot, cohortId);
-  if (paid === null) return null;
-  return Math.max(0, capacityMax - paid);
+  const paidRows = paidSeatRows(snapshot, cohortId);
+  if (paidRows === null) return null;
+  const taken = seatsTaken({ capacityMax, paidRows, held });
+  return seatsLeft({ capacityMax, paidSeats: taken.paid, heldSeats: taken.paying + taken.invited });
 }
 
 /**
@@ -79,19 +87,27 @@ export function seatsFromSnapshot(
  */
 export function cohortsWithSeats<T extends { id: string; capacityMax: number }>(
   cohorts: T[],
-  snapshot: EnrollmentSheetSnapshot
+  snapshot: EnrollmentSheetSnapshot,
+  /** Held seats by cohort (null: holds are not set up, the paid rows alone count). */
+  held: Record<string, HeldSeats> | null = null
 ): T[] {
   return cohorts.filter((c) => {
-    const left = seatsFromSnapshot(snapshot, c.id, c.capacityMax);
+    const left = seatsFromSnapshot(snapshot, c.id, c.capacityMax, held?.[c.id] ?? 0);
     return left === null || left > 0;
   });
 }
 
+/**
+ * Seats left in one cohort, for its sign-up page. `held` is the seats other
+ * people hold while they pay (the page reads them, leaving out the visitor's
+ * own); left out, the count is the paid rows alone.
+ */
 export async function getSeatsRemaining(
   cohortId: string,
-  capacityMax: number
+  capacityMax: number,
+  held: HeldSeats | number | null = 0
 ): Promise<number | null> {
   const read = await readEnrollmentSheet();
   if (read.status !== "ok") return null;
-  return seatsFromSnapshot(read.snapshot, cohortId, capacityMax);
+  return seatsFromSnapshot(read.snapshot, cohortId, capacityMax, held);
 }

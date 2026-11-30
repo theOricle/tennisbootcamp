@@ -28,6 +28,7 @@ import {
   type GroupCard,
 } from "@/lib/groupBlocks";
 import { seatsFromSnapshot } from "@/lib/seatCount";
+import { readHeldDetail } from "@/lib/seatHoldsDb";
 import { GROUPS_ANCHOR, JOIN_CTA_LABEL } from "@/lib/mainAction";
 import { locationsForProgram } from "@/lib/locationCatalog";
 import { LocationLine } from "@/components/locations/LocationLine";
@@ -100,9 +101,14 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // while the program has no public cohort; null = credentials not set or
   // the read failed). The cohort cards and the group cards share it, by the
   // block's id.
+  // Seats held while someone pays count too (backlog #87), as on every card.
   const seatSnapshot = openCohorts.length > 0 ? await readSeatSnapshot() : null;
+  const heldSeats = seatSnapshot ? await readHeldDetail(openCohorts.map((c) => c.id)) : null;
   const seatCounts: Record<string, number | null> = Object.fromEntries(
-    openCohorts.map((c) => [c.id, seatSnapshot ? seatsFromSnapshot(seatSnapshot, c.id, c.capacityMax) : null] as const)
+    openCohorts.map(
+      (c) =>
+        [c.id, seatSnapshot ? seatsFromSnapshot(seatSnapshot, c.id, c.capacityMax, heldSeats?.[c.id] ?? 0) : null] as const
+    )
   );
 
   const hasOpenCohorts = openCohorts.length > 0;

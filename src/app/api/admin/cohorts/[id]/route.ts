@@ -84,7 +84,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     memberCount: new Set(members.map((m) => m.email)).size,
     // Who has paid, by name, for the Cancel cohort confirmation (audit M30).
     paidPlayers: members.map((m) => m.participantName || m.email),
-    paidCount: invites.filter((i) => i.status === "paid").length,
+    // Every paid seat, invited or not (backlog #87): the members above are
+    // one entry per paid seat, the list the minimum-to-run counts.
+    paidCount: members.length,
     // Card payments by their state (backlog #84): a test payment is labelled
     // a test and holds no seat.
     payments,

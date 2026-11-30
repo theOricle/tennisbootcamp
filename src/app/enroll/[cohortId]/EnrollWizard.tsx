@@ -992,7 +992,13 @@ export function EtransferStep({
   submitting,
   onPayByCard,
   otherLine = null,
+  holdLine = null,
 }: {
+  /**
+   * How long the spot is held (signupHoldLine, backlog #87). Null while
+   * seat holds are not set up: the step then reads as it did.
+   */
+  holdLine?: string | null;
   /**
    * The amount, the address and the message (etransferStepDetails). Null once
    * the route has answered that every player is already paid (backlog #102):
@@ -1019,11 +1025,19 @@ export function EtransferStep({
   }
   return (
     <div className="space-y-5">
-      <p className="text-sm leading-relaxed text-white/70">
-        Send an Interac e-transfer with the details below. Your spot stays held
-        until the coach confirms the transfer arrived. Once it does, you&apos;re
-        in, and the confirmation email follows.
-      </p>
+      {holdLine ? (
+        <p className="text-sm leading-relaxed text-white/70">
+          Send an Interac e-transfer with the details below. {holdLine} Once the
+          coach confirms the transfer arrived, you&apos;re in, and the
+          confirmation email follows.
+        </p>
+      ) : (
+        <p className="text-sm leading-relaxed text-white/70">
+          Send an Interac e-transfer with the details below. Your spot stays held
+          until the coach confirms the transfer arrived. Once it does, you&apos;re
+          in, and the confirmation email follows.
+        </p>
+      )}
 
       <EtransferDetailsBox details={details} />
 
@@ -1082,7 +1096,15 @@ export function EnrollWizard({
   signInHref,
   creditWaiting = false,
   signInLinkNext = "/dashboard",
+  holdLine = null,
 }: {
+  /**
+   * How long a spot is held once the visitor starts paying, as the server
+   * worded it (signupHoldLine, backlog #87): under "Continue to Payment" on a
+   * card group, on the e-transfer step of an e-transfer group. Null while
+   * seat holds are not set up.
+   */
+  holdLine?: string | null;
   cohort: Cohort;
   program: Program | undefined;
   /** The group this cohort trains in (its ages), or null when none matches. */
@@ -1792,6 +1814,7 @@ export function EnrollWizard({
               submitting={submitting}
               onPayByCard={() => void submit()}
               otherLine={household.signedIn ? null : otherPlayerLine(youthGroup)}
+              holdLine={holdLine}
             />
           )}
 
@@ -1844,6 +1867,11 @@ export function EnrollWizard({
                 {ctaLabel}
               </button>
             </div>
+            {/* A card group: how long the spot is held once payment starts
+                (backlog #87). An e-transfer group says it on its last step. */}
+            {isConsentStep && !etransfer && holdLine && (
+              <p className="text-right text-xs font-medium text-white/80">{holdLine}</p>
+            )}
             {isConsentStep && (
               <p className="text-right text-xs text-white/60">
                 {COOLING_OFF_COPY}{" "}

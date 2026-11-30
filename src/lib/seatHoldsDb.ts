@@ -1,0 +1,273 @@
+import "server-only";
+import { createServiceClient } from "@/lib/supabase/service";
+import {
+  heldSeats,
+  notSetUp,
+  invitedSpots,
+  type HeldSeats,
+  type OpenInvitation,
+  type OwnInvitations,
+  reservedCredits,
+  type ClaimedSeat,
+  type SeatClaim,
+  type SeatHold,
+  type SeatHoldStore,
+} from "@/lib/seatHolds";
+import { paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
+
+// The reads and writes behind src/lib/seatHolds.ts (backlog #87), on the
+// service-role client. Every one of them answers "not set up" (null, or
+// nothing done) while migration 0014 has not run, and none of them throws:
+// a hold that cannot be read or written never stops a payment or a page.
+
+function configured(): boolean {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+function logFailure(what: string, error: { code?: string | null; message?: string | null } | null): void {
+  if (!error || notSetUp(error)) return;
+  console.error(`${what} failed (non-blocking):`, error.code ?? "unknown");
+}
+
+/**
+ * The holds that may still count for these groups: held, or paid a moment
+ * ago. Null when holds are not set up or the read failed; the caller then
+ * counts paid seats alone, as before.
+ */
+export async function readSeatHolds(cohortIds: readonly string[]): Promise<SeatHold[] | null> {
+  const ids = [...new Set(cohortIds.filter(Boolean))];
+  if (!configured()) return null;
+  if (ids.length === 0) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, cohort_id, email, seat_key, kind, status, expires_at, paid_at, credit_booking_id, invite_id")
+      .in("cohort_id", ids)
+      .in("status", ["held", "paid"]);
+    if (error) {
+      logFailure("Seat holds read", error);
+      return null;
+    }
+    return (data as SeatHold[] | null) ?? [];
+  } catch (err) {
+    console.error("Seat holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/**
+ * What holds each group's seats, read once for a page: other people's seats
+ * being paid for, the invited players' held spots, and the paid seats on the
+ * database's own records. Null when holds are not set up (then nothing here
+ * is counted: the count is the Sheet's paid rows, as it was).
+ *
+ * `exceptIds` are the visitor's own holds (the cookie); `own` their own
+ * invitations (the link they hold, their signed-in email).
+ */
+export async function readHeldDetail(
+  cohortIds: readonly string[],
+  exceptIds: readonly string[] = [],
+  own: OwnInvitations = {}
+): Promise<Record<string, HeldSeats> | null> {
+  const holds = await readSeatHolds(cohortIds);
+  if (!holds) return null;
+  const ids = [...new Set(cohortIds.filter(Boolean))];
+  type InviteRecord = OpenInvitation & { player_name?: string | null };
+  let invites: InviteRecord[] = [];
+  let enrollments: (PaidEnrollment & { cohort_id: string | null })[] = [];
+  const names = new Map<string, string>();
+  if (ids.length > 0) {
+    try {
+      const supabase = createServiceClient();
+      const [inviteRead, rowRead] = await Promise.all([
+        supabase.from("cohort_invites").select("*").in("cohort_id", ids).in("status", ["invited", "paid"]),
+        supabase
+          .from("enrollments")
+          .select("cohort_id, contact_email, participant_name, status")
+          .in("cohort_id", ids)
+          .eq("status", "paid"),
+      ]);
+      if (inviteRead.error) logFailure("Invitations read", inviteRead.error);
+      if (rowRead.error) logFailure("Paid rows read", rowRead.error);
+      invites = (inviteRead.data as InviteRecord[] | null) ?? [];
+      enrollments = (rowRead.data as typeof enrollments | null) ?? [];
+      const players = [
+        ...new Set(invites.filter((i) => i.status === "paid" && i.participant_id).map((i) => i.participant_id as string)),
+      ];
+      if (players.length > 0) {
+        const { data } = await supabase.from("participants").select("id, full_name").in("id", players);
+        for (const p of (data as { id: string; full_name: string | null }[] | null) ?? []) {
+          if (p.full_name) names.set(p.id, p.full_name);
+        }
+      }
+    } catch (err) {
+      console.error("Seat records read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    }
+  }
+  const now = new Date();
+  return Object.fromEntries(
+    cohortIds.map((id) => [
+      id,
+      {
+        paying: heldSeats(holds, id, now, exceptIds),
+        // The visitor's own holds stand for nobody's invitation here.
+        invited: invitedSpots(invites, holds, id, now, (h) => exceptIds.includes(h.id)),
+        own,
+        paidOnRecord: paidSeatCount(
+          invites
+            .filter((i) => i.cohort_id === id)
+            .map((i) => ({
+              email: i.email,
+              status: i.status,
+              playerName: names.get(i.participant_id ?? "") ?? i.player_name ?? null,
+            })),
+          enrollments.filter((e) => e.cohort_id === id)
+        ),
+      } satisfies HeldSeats,
+    ])
+  );
+}
+
+/**
+ * The $20s open payments have reserved (a live hold names the booking), other
+ * than through the holds named. Empty when holds are not set up.
+ */
+export async function readReservedCredits(input: {
+  bookingIds?: readonly string[];
+  exceptHoldIds?: readonly string[];
+  /** The caller's own seats: a hold it already has for one of them is left out. */
+  exceptSeats?: { cohortId: string; email: string; seatKeys: readonly string[] };
+  /** Holds tied to these invites are left out: their $20 is theirs to be quoted. */
+  exceptInviteIds?: readonly string[];
+} = {}): Promise<string[]> {
+  if (!configured()) return [];
+  try {
+    let q = createServiceClient()
+      .from("seat_holds")
+      .select("id, cohort_id, email, seat_key, kind, status, expires_at, paid_at, credit_booking_id, invite_id")
+      .eq("status", "held")
+      .not("credit_booking_id", "is", null);
+    if (input.bookingIds && input.bookingIds.length > 0) q = q.in("credit_booking_id", [...input.bookingIds]);
+    const { data, error } = await q;
+    if (error) {
+      logFailure("Reserved credits read", error);
+      return [];
+    }
+    const skip = input.exceptInviteIds ?? [];
+    const own = input.exceptSeats;
+    const ownEmail = own?.email.trim().toLowerCase();
+    const rows = ((data as SeatHold[] | null) ?? [])
+      .filter((h) => !h.invite_id || !skip.includes(h.invite_id))
+      .filter((h) => !(own && h.cohort_id === own.cohortId && h.email === ownEmail && own.seatKeys.includes(h.seat_key)));
+    return reservedCredits(rows, new Date(), input.exceptHoldIds ?? []);
+  } catch (err) {
+    console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/** The database's claim (claim_seat_holds), as the payment routes' store. */
+export const seatHoldStore: SeatHoldStore = {
+  async claim(claim: SeatClaim) {
+    if (!configured()) return null;
+    const supabase = createServiceClient();
+    const { data, error } = await supabase.rpc("claim_seat_holds", {
+      p_cohort_id: claim.cohortId,
+      p_email: claim.email.trim().toLowerCase(),
+      p_kind: claim.kind,
+      p_seat_keys: [...claim.seatKeys],
+      p_credit_ids: claim.seatKeys.map((_, i) => claim.creditBookingIds?.[i] ?? null),
+      p_capacity: claim.capacityMax,
+      p_paid: claim.paidSeats,
+      p_expires_at: claim.expiresAt.toISOString(),
+      p_invite_ids: claim.inviteIds && claim.inviteIds.length > 0 ? [...claim.inviteIds] : null,
+    });
+    if (error) {
+      logFailure("Seat hold claim", error);
+      return null;
+    }
+    const answer = data as {
+      held?: boolean;
+      by?: string;
+      seats?: { key: string; id: string; credit: string | null }[];
+    } | null;
+    if (!answer || typeof answer.held !== "boolean") return null;
+    if (!answer.held) return { held: false, by: answer.by === "invite" ? "invite" : "payment" };
+    const seats: ClaimedSeat[] = (answer.seats ?? []).map((s) => ({
+      key: s.key,
+      id: s.id,
+      creditBookingId: s.credit ?? null,
+    }));
+    return { held: true, seats };
+  },
+};
+
+async function updateHolds(
+  what: string,
+  patch: Record<string, unknown>,
+  match: { ids?: readonly string[]; inviteId?: string; from: readonly string[] }
+): Promise<void> {
+  if (!configured()) return;
+  const ids = [...new Set((match.ids ?? []).filter(Boolean))];
+  if (!match.inviteId && ids.length === 0) return;
+  try {
+    let q = createServiceClient().from("seat_holds").update(patch).in("status", [...match.from]);
+    q = match.inviteId ? q.eq("invite_id", match.inviteId) : q.in("id", ids);
+    const { error } = await q;
+    logFailure(what, error);
+  } catch (err) {
+    console.error(`${what} failed (non-blocking):`, err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/** The payment failed, was a test, or was never started: the seats are free again. */
+export function releaseSeatHolds(ids: readonly string[]): Promise<void> {
+  return updateHolds("Seat hold release", { status: "released" }, { ids, from: ["held"] });
+}
+
+/** A card payment landed: its holds are paid seats now (the paid rows carry the count). */
+export function markSeatHoldsPaid(ids: readonly string[]): Promise<void> {
+  return updateHolds(
+    "Seat hold paid mark",
+    { status: "paid", paid_at: new Date().toISOString() },
+    { ids, from: ["held", "released"] }
+  );
+}
+
+/** The coach marked an e-transfer invite paid: its hold is a paid seat now. */
+export function markInviteHoldPaid(inviteId: string): Promise<void> {
+  return updateHolds(
+    "Invite hold paid mark",
+    { status: "paid", paid_at: new Date().toISOString() },
+    { inviteId, from: ["held", "released"] }
+  );
+}
+
+/** The coach took a paid mark back: the hold stands again until its own time runs out. */
+export function reholdInvite(inviteId: string): Promise<void> {
+  return updateHolds("Invite hold restore", { status: "held", paid_at: null }, { inviteId, from: ["paid"] });
+}
+
+/**
+ * Tie an e-transfer hold to the invite its player's transfer lands on: the
+ * hold then runs out when the invite's own hold does (the time the dashboard
+ * and the invitation email name), and carries the $20 the amount used.
+ */
+export async function linkSeatHold(
+  holdId: string,
+  link: { inviteId: string; expiresAt?: string | null; creditBookingId?: string | null }
+): Promise<void> {
+  const patch: Record<string, unknown> = { invite_id: link.inviteId };
+  if (link.expiresAt && new Date(link.expiresAt).getTime() > Date.now()) patch.expires_at = link.expiresAt;
+  await updateHolds("Seat hold link", patch, { ids: [holdId], from: ["held"] });
+  // On its own: one live hold per $20, so this write is refused when another
+  // open payment reserved the booking at the same moment, and the link above
+  // still stands.
+  if (link.creditBookingId) {
+    await updateHolds(
+      "Seat hold credit",
+      { credit_booking_id: link.creditBookingId },
+      { ids: [holdId], from: ["held"] }
+    );
+  }
+}

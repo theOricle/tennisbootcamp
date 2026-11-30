@@ -14,6 +14,8 @@ import { emailGroup } from "@/lib/groupForEmail";
 import { flipPaymentRows, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { settleEnrollmentPayment } from "@/lib/paymentSettlement";
 import { reverseCheckoutSession } from "@/lib/paymentReversal";
+import { markSeatHoldsPaid, releaseSeatHolds } from "@/lib/seatHoldsDb";
+import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import {
   bookingPaid,
   paymentOutcome,
@@ -107,6 +109,8 @@ export async function POST(req: NextRequest) {
       .filter((n) => Number.isFinite(n) && n > 0);
     const bookingIds = csv(session.metadata?.assessmentBookingIds);
     const participantIds = csv(session.metadata?.participantIds);
+    // The seats this checkout held while the person paid (backlog #87).
+    const seatHoldIds = csv(session.metadata?.seatHoldIds);
     // Every player's Supabase row (audit M25); a session created before this
     // deploy carries only the first one, in the singular field.
     const supabaseEnrollmentIds = csv(session.metadata?.supabaseEnrollmentIds);
@@ -148,6 +152,9 @@ export async function POST(req: NextRequest) {
       {
         readEnrollmentStatuses: enrollmentStatuses,
         flipSheetRows: flipPaymentRows,
+        // A live payment's holds become paid seats; a test payment's are
+        // released, since it holds no seat.
+        settleHolds: (ids, paid) => (paid ? markSeatHoldsPaid(ids) : releaseSeatHolds(ids)),
         applyCredit: markCreditApplied,
         recordSheetCredit: setEnrollmentCredit,
         requiresInvite: async () => cohortRequiresInvite(await readCohort()),
@@ -238,7 +245,13 @@ export async function POST(req: NextRequest) {
             console.error("Activation link failed (non-blocking):", err);
           }
         },
-        confirmCohort: () => maybeConfirmCohort(cohortId),
+        // Every paid seat counts toward the minimum, invited or not (#87).
+        // The cohort pages show the seat count as it is now, whether or not
+        // this payment confirmed the block.
+        confirmCohort: async () => {
+          await maybeConfirmCohort(cohortId);
+          revalidateCohortPages();
+        },
         log: (line) => console.log(line),
         warn: (line) => console.warn(line),
       },
@@ -256,6 +269,7 @@ export async function POST(req: NextRequest) {
         inviteId,
         legacyInviteToken,
         participantIds,
+        holdIds: seatHoldIds,
       }
     );
   }

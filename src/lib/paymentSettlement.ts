@@ -11,6 +11,7 @@
 // Now every delivery walks the same steps, and each is safe to walk again:
 //
 //   1. The Sheet rows                guarded on cohort, email and status
+//      then the seat holds           paid on live money, released on a test
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
 //   4. The enrollment rows (claim)   one guarded statement
@@ -57,6 +58,8 @@ export type SettlementInput = {
   inviteId?: string;
   legacyInviteToken?: string;
   participantIds: readonly string[];
+  /** The seat holds the checkout took for this payment (backlog #87), if any. */
+  holdIds?: readonly string[];
 };
 
 /** How one player's invite is looked up (inviteSettlement's answer). */
@@ -78,6 +81,13 @@ export type SettlementDeps = {
     from: readonly string[];
     to: string;
   }): Promise<{ moved: number[]; own: number[]; unresolved: number[] } | null>;
+  /**
+   * What becomes of the payment's seat holds (backlog #87): paid seats on
+   * live money (the paid rows carry the count from here), free again on a
+   * test payment, which holds no seat. Guarded and never throws. Left out,
+   * nothing is done: a checkout from before holds has none.
+   */
+  settleHolds?(ids: readonly string[], paid: boolean): Promise<void>;
   /** Mark one booking's $20 used; guarded on unused. A write that fails throws, so the delivery is sent again. */
   applyCredit(bookingId: string): Promise<void>;
   /** Write the credit beside a Sheet row. */
@@ -160,6 +170,12 @@ export async function settleEnrollmentPayment(
     deps.warn(
       `[stripe webhook] session ${sessionId}: ${sheet.unresolved.length} Sheet row(s) do not carry this payment's cohort and email, so they were not moved`
     );
+  }
+  // The seat holds, after the rows: a seat is counted by its paid row or by
+  // its hold at every moment in between, never by neither. A redelivery
+  // repeats this and changes nothing.
+  if (deps.settleHolds && input.holdIds && input.holdIds.length > 0) {
+    await deps.settleHolds(input.holdIds, plan.settleInvites);
   }
   const sheetMoved = sheet === null ? null : sheet.moved.length;
   // A checkout that saved no enrollment rows has only the Sheet to go by: a

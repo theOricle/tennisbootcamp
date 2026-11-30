@@ -287,7 +287,18 @@ export type EnrollmentSheetSnapshot = { header: string[]; rows: string[][] };
  */
 export function enrollmentRowsToFlip(
   snapshot: EnrollmentSheetSnapshot,
-  params: { cohortId: string; email: string; from: string[]; participantId?: string | null }
+  params: {
+    cohortId: string;
+    email: string;
+    from: string[];
+    participantId?: string | null;
+    /**
+     * The one player whose rows may move (backlog #87): when no row carries
+     * the participant id, only rows in this name move, and never the whole
+     * household's. Left out, the pass falls back to every row, as before.
+     */
+    playerName?: string | null;
+  }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
   const emailCol = snapshot.header.indexOf("contact_email");
@@ -317,6 +328,12 @@ export function enrollmentRowsToFlip(
   if (scopeTo) {
     const scoped = pass(scopeTo);
     if (scoped.length > 0) return scoped;
+  }
+  const wanted = seatName(params.playerName);
+  if (wanted) {
+    const nameCol = snapshot.header.indexOf("participant_name");
+    if (nameCol === -1) return [];
+    return pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
   }
   return pass(null);
 }
@@ -665,6 +682,69 @@ export function etransferRowPlan(params: {
   else steps.push("reuse");
   steps.push("create");
   return steps;
+}
+
+/** The slice of an invite row the e-transfer match reads. */
+export type EtransferSeatRow = {
+  id: string;
+  status: string;
+  participant_id?: string | null;
+  /** The player the seat is for (migration 0014). */
+  player_name?: string | null;
+  /** The coach's note, or, on a row from before 0014, the player's name. */
+  payment_note?: string | null;
+  invited_at?: string;
+};
+
+/**
+ * Whether these rows carry the player's name apart from the note (migration
+ * 0014 has run). Until then the e-transfer step matches as it did before.
+ */
+export function seatNamesStored(rows: readonly object[]): boolean {
+  return rows.some((row) => Object.prototype.hasOwnProperty.call(row, "player_name"));
+}
+
+/**
+ * Which seat a typed player's e-transfer lands on (backlog #87), among the
+ * rows for the payer's email that name no account's player: each player is
+ * matched to their own seat, every player on the request and not the first
+ * only.
+ *
+ *   1. The seat that names this player (the name, spaces and case aside):
+ *      a paid one first, so the same child sent again is "already paid" and
+ *      never billed twice, even after the coach's "Mark paid" note; else
+ *      their own unpaid one, so a second tap adds no row.
+ *   2. Else an unpaid seat that names nobody, such as an invitation the
+ *      coach sent to the email alone.
+ *   3. Else none: the caller makes the player a seat of their own.
+ *
+ * A seat that names another player is never taken: a different child is never
+ * told "already paid", and an unmatched child never lands on a sibling's
+ * unpaid seat. `claimed` are rows earlier players on this request landed on.
+ */
+export function pickEtransferSeat<T extends EtransferSeatRow>(input: {
+  rows: readonly T[];
+  playerName: string | null | undefined;
+  claimed?: readonly string[];
+}): T | null {
+  const wanted = seatName(input.playerName);
+  const claimed = input.claimed ?? [];
+  const open = [...input.rows]
+    .filter((r) => !claimed.includes(r.id) && !(r.participant_id ?? "").trim())
+    .filter((r) => r.status === "invited" || r.status === "paid")
+    .sort((a, b) => (b.invited_at ?? "").localeCompare(a.invited_at ?? ""));
+  // A row from before 0014 kept the name in its note until the coach wrote one.
+  const nameOf = (r: T) => seatName(r.player_name) || (r.player_name == null ? seatName(r.payment_note) : "");
+  if (wanted) {
+    const own = open.filter((r) => nameOf(r) === wanted);
+    const mine = own.find((r) => r.status === "paid") ?? own[0];
+    if (mine) return mine;
+  }
+  return open.find((r) => r.status === "invited" && !seatName(r.player_name) && !seatName(r.payment_note)) ?? null;
+}
+
+function seatName(name: string | null | undefined): string {
+  return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 /** A player the level path can read: an id and a coach level. */

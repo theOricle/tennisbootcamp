@@ -20,7 +20,17 @@ import {
   scrubParticipantIds,
   seatsRefuse,
 } from "@/lib/enrollGate";
-import { readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
+import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
+import {
+  CARD_HOLD_ROW_MINUTES,
+  CARD_SESSION_MINUTES,
+  seatHeldError,
+  holdSeatsForPayment,
+  seatHoldCookie,
+  seatKeys,
+} from "@/lib/seatHolds";
+import { linkSeatHold, readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
+import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
 import {
@@ -70,6 +80,9 @@ type EnrollmentMeta = {
 };
 
 export async function POST(req: NextRequest) {
+  // The seats this request holds while the person pays (backlog #87): given
+  // back if anything below fails before the person is sent to pay.
+  let heldSeatIds: string[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -265,20 +278,19 @@ export async function POST(req: NextRequest) {
     // it applies once they sign in. Which booking each seat takes is the one
     // rule every price reads (creditsForSeats, src/lib/creditRules.ts): a
     // player's own, then one linked to this account but to no player, once.
+    // A $20 another open payment has reserved is not offered to this one
+    // (backlog #87): two checkouts opened before either is paid used to take
+    // the same $20 off. This payment's own earlier hold does not count.
     const creditFor = checkoutCreditParticipants(Boolean(signedIn), players);
-    const decided = signedIn
-      ? await creditsForSeats({ accountId: signedIn.id, seats: creditFor })
+    const playerSeatKeys = seatKeys(players);
+    const reserved = signedIn
+      ? await readReservedCredits({
+          exceptSeats: { cohortId, email: typedEmail, seatKeys: playerSeatKeys },
+        })
+      : [];
+    let decided = signedIn
+      ? await creditsForSeats({ accountId: signedIn.id, seats: creditFor, claimed: reserved })
       : creditFor.map(() => null);
-    const credits = decided.flatMap((seat, i) =>
-      seat
-        ? [{ rowNumber: players[i].rowNumber ?? null, bookingId: seat.bookingId, cents: seat.creditCents }]
-        : []
-    );
-    const discountCents = Math.min(
-      credits.reduce((sum, c) => sum + c.cents, 0),
-      chargeCents
-    );
-    const credit = credits[0] ?? null;
 
     const origin =
       req.headers.get("origin") ??
@@ -309,6 +321,57 @@ export async function POST(req: NextRequest) {
       }
       ({ inviteId, setResumeCookie } = decision);
     }
+
+    // The seat hold (backlog #87), the last check before anything is created:
+    // each player's seat is held for this payment, under one lock for the
+    // group, so of two people at the last seat one gets the hold and the
+    // other is told here, before any money moves. The hold also reserves the
+    // $20 each seat takes off; one that another payment reserved at the same
+    // moment is dropped from this one. Until migration 0014 runs there is
+    // nothing to claim (`off`), and the route goes on as it did.
+    let sessionExpiresAt: number | undefined;
+    if (cohort && typedEmail) {
+      const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
+      const hold = await holdSeatsForPayment(seatHoldStore, {
+        cohortId: cohort.id,
+        email: typedEmail,
+        kind: "card",
+        seatKeys: playerSeatKeys,
+        creditBookingIds: decided.map((seat) => seat?.bookingId ?? null),
+        capacityMax: cohort.capacityMax,
+        paidSeats,
+        expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
+        // The invitation whose link the payer holds is theirs, whatever
+        // email they typed: it never counts against them.
+        inviteIds: inviteId ? [inviteId] : [],
+      });
+      if (hold.status === "taken") {
+        await ticket.release();
+        return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });
+      }
+      if (hold.status === "held") {
+        heldSeatIds = hold.seats.map((seat) => seat.id);
+        // The first player's hold stands for the invitation from here, so
+        // the spot is counted once while they pay.
+        if (inviteId && hold.seats[0]) await linkSeatHold(hold.seats[0].id, { inviteId });
+        decided = decided.map((seat, i) =>
+          seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null
+        );
+        // Stripe closes the checkout a minute after the stated time, before
+        // the hold itself runs out.
+        if (rail === "stripe") sessionExpiresAt = Math.floor(Date.now() / 1000) + CARD_SESSION_MINUTES * 60;
+      }
+    }
+    const credits = decided.flatMap((seat, i) =>
+      seat
+        ? [{ rowNumber: players[i].rowNumber ?? null, bookingId: seat.bookingId, cents: seat.creditCents }]
+        : []
+    );
+    const discountCents = Math.min(
+      credits.reduce((sum, c) => sum + c.cents, 0),
+      chargeCents
+    );
+    const credit = credits[0] ?? null;
 
     const { successUrl, cancelUrl } = enrollReturnUrls({
       origin,
@@ -371,6 +434,8 @@ export async function POST(req: NextRequest) {
         .map((p) => p.participantId ?? "")
         .filter((id): id is string => Boolean(id)),
       inviteId,
+      seatHoldIds: heldSeatIds,
+      expiresAt: sessionExpiresAt,
     });
 
     if (rail === "mock") {
@@ -389,9 +454,24 @@ export async function POST(req: NextRequest) {
         from: settleFrom("test"),
         to: "test_paid",
       });
+      // A test payment holds no seat (backlog #87): the hold is given back.
+      await releaseSeatHolds(heldSeatIds);
+      heldSeatIds = [];
     }
 
     const res = NextResponse.json({ sessionUrl });
+    if (heldSeatIds.length > 0) {
+      // The group cards show the seat as taken now; and this browser's own
+      // sign-up page, should the person come back, does not count their own
+      // held spot against them.
+      revalidateCohortPages();
+      res.cookies.set(
+        seatHoldCookie(cohortId, heldSeatIds, {
+          secure: process.env.NODE_ENV === "production",
+          maxAgeSeconds: CARD_HOLD_ROW_MINUTES * 60,
+        })
+      );
+    }
     // A cancelled Stripe checkout returns to /enroll/<cohort> with no token in
     // the URL; this httpOnly cookie lets that page re-admit the invited player.
     if (inviteToken && setResumeCookie) {
@@ -403,6 +483,8 @@ export async function POST(req: NextRequest) {
     }
     return res;
   } catch (err) {
+    // Nobody was sent to pay: the seats go back.
+    await releaseSeatHolds(heldSeatIds);
     console.error("Checkout API error:", err);
     return NextResponse.json({ error: "Checkout failed." }, { status: 500 });
   }

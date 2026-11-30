@@ -553,12 +553,14 @@ sections.push(function point2() {
     check("the old per-email and per-player lookups are gone", /findUnusedCredit|listUnusedCreditsForAccount/.test(credit), false);
 
     const checkout = read("src/app/api/checkout/route.ts");
-    check("checkout: the rule, for the signed-in account and its scrubbed players", checkout.includes("await creditsForSeats({ accountId: signedIn.id, seats: creditFor })") && checkout.includes("checkoutCreditParticipants(Boolean(signedIn), players)"));
+    check("checkout: the rule, for the signed-in account and its scrubbed players", checkout.includes("await creditsForSeats({ accountId: signedIn.id, seats: creditFor, claimed: reserved })") && checkout.includes("checkoutCreditParticipants(Boolean(signedIn), players)"));
     check("checkout: signed out, nothing is looked up", checkout.includes(": creditFor.map(() => null);"));
     const actions = read("src/lib/cohortActions.ts");
-    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await creditsForSeats\(\{/g) ?? []).length, 4);
-    check("…by the invite row's own account and player", actions.includes("accountId: invite.user_id ?? null,\n    seats: [invite.participant_id ?? null],") && actions.includes("accountId: invite.user_id ?? null,\n    seats: [params.participantId ?? invite.participant_id ?? null],"));
-    check("…and mark-paid by the same two", actions.includes("settleEtransferEnrollment(cohortId, invite.email, invite.participant_id, invite.user_id)"));
+    // Backlog #87: the four ask through one helper, inviteCredit, which puts
+    // an account's $20 on one of its open invitations and then asks the rule.
+    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
+    check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
+    check("…and mark-paid by the same invite", actions.includes("settleEtransferEnrollment(cohortId, invite)") && actions.includes("const credit = await inviteCredit(invite);"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
     check("the sign-up page reads the same rule", page.includes("accountCreditView({") && page.includes("await creditsForSeats({") && !/findUnusedCredit|listUnusedCreditsForAccount/.test(page));
     const dash = read("src/app/dashboard/page.tsx");
@@ -817,7 +819,7 @@ sections.push(async function point3() {
     check("a completed enrollment payment goes to settleEnrollmentPayment", hook.includes("await settleEnrollmentPayment("));
     check("the early return that left a payment half settled is gone", /if \(!firstDelivery\)|already settled: redelivery, nothing changed/.test(hook), false);
     check("the writes it hands over are the guarded ones", hook.includes("flipSheetRows: flipPaymentRows,") && hook.includes("applyCredit: markCreditApplied,") && hook.includes("moveEnrollments: setEnrollmentStatusByIds,") && hook.includes("readEnrollmentStatuses: enrollmentStatuses,"));
-    check("the invite is flipped without its confirmation, which is the last step", /markInvitePaidAndMaybeConfirm\(\{\s*cohortId,\s*\.\.\.by,\s*confirm: false,/.test(hook) && hook.includes("confirmCohort: () => maybeConfirmCohort(cohortId),"));
+    check("the invite is flipped without its confirmation, which is the last step", /markInvitePaidAndMaybeConfirm\(\{\s*cohortId,\s*\.\.\.by,\s*confirm: false,/.test(hook) && hook.includes("confirmCohort: async () => {\n          await maybeConfirmCohort(cohortId);"));
     const actions = read("src/lib/cohortActions.ts");
     check("everyone else still confirms where they always did", actions.includes("if (params.confirm !== false) await maybeConfirmCohort(cohortId);"));
     const settle = read("src/lib/paymentSettlement.ts");
@@ -1612,7 +1614,7 @@ sections.push(async function round2CreditWrite() {
     const etransfer = actions.slice(actions.indexOf("async function settleEtransferEnrollment("));
     const etransferBody = etransfer.slice(0, etransfer.indexOf("\n}\n"));
     const caught = etransferBody.indexOf("await markCreditApplied(credit.bookingId).catch(");
-    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, email, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
+    check("the coach's 'mark paid' logs the failed credit and goes on to mark the rows paid", caught !== -1 && caught < etransferBody.indexOf('await setEnrollmentRowsStatus(cohortId, invite, "pending", "paid");') && etransferBody.includes("Mark it applied by hand."));
     check("the writer has these two callers and no other", [(hook.match(/markCreditApplied/g) ?? []).length, (actions.match(/markCreditApplied\(/g) ?? []).length], [2, 1]);
   }
 });

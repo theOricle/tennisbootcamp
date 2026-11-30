@@ -5,6 +5,7 @@ import {
   COHORT_FULL_ERROR,
   RECORDS_UNAVAILABLE_ERROR,
   approvalRefusal,
+  claimedInvite,
   contactEmailRefusal,
   gateRefusal,
   priceRefusal,
@@ -13,7 +14,16 @@ import {
   scrubParticipantIds,
   seatsRefuse,
 } from "@/lib/enrollGate";
-import { readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
+import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seatCount";
+import { seatHeldError, holdSeatsForPayment, seatHoldCookie, seatKeys } from "@/lib/seatHolds";
+import {
+  linkSeatHold,
+  readReservedCredits,
+  releaseSeatHolds,
+  seatHoldStore,
+} from "@/lib/seatHoldsDb";
+import { revalidateCohortPages } from "@/lib/cohortRevalidate";
+import { etransferMemo } from "@/lib/paymentTransitions";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
 import {
@@ -71,6 +81,9 @@ type EnrollmentMeta = {
 };
 
 export async function POST(req: NextRequest) {
+  // The seats this request holds and has not yet tied to a recorded transfer
+  // (backlog #87): given back if the request fails before they are.
+  let unrecordedHoldIds: string[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -208,6 +221,42 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // The seat hold (backlog #87): "I've sent the e-transfer" holds each
+    // player's seat from this moment, for as long as an invitation is held
+    // (the cohort's hold hours), so the count on the cards, the sign-up page
+    // and the next person's payment all see it. Taken for every player under
+    // one lock: of two families at the last seat, the second is told here,
+    // before any invite row, email or Sheet write. Until migration 0014 runs
+    // there is nothing to claim (`off`) and the route goes on as it did.
+    const playerSeatKeys = seatKeys(players);
+    const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
+    const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
+    const holdIdByPlayer: (string | null)[] = players.map(() => null);
+    if (cohort) {
+      const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
+      const hold = await holdSeatsForPayment(seatHoldStore, {
+        cohortId: cohort.id,
+        email: String(enrollmentMeta.contactEmail),
+        kind: "etransfer",
+        seatKeys: playerSeatKeys,
+        capacityMax: cohort.capacityMax,
+        paidSeats,
+        expiresAt: new Date(Date.now() + holdSeconds * 1000),
+        // The invitation whose link the family holds is theirs, whatever
+        // email they typed: it never counts against them.
+        inviteIds: claimedInviteId ? [claimedInviteId] : [],
+      });
+      if (hold.status === "taken") {
+        await ticket.release();
+        return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });
+      }
+      if (hold.status === "held") {
+        hold.seats.forEach((seat, i) => (holdIdByPlayer[i] = seat.id));
+        unrecordedHoldIds = hold.seats.map((seat) => seat.id);
+      }
+    }
+    const keptHoldIds: string[] = [];
+
     let first: Awaited<ReturnType<typeof recordEtransferIntent>> | null = null;
     let amountCents = 0;
     let creditCents = 0;
@@ -220,7 +269,17 @@ export async function POST(req: NextRequest) {
     // player on the request is already paid.
     let accountNoticeSent = false;
     const claimedInviteIds: string[] = [];
-    const claimedCreditBookingIds: string[] = [];
+    // A $20 another open payment has reserved is not this transfer's to use;
+    // this transfer's own earlier holds do not count against it.
+    const claimedCreditBookingIds: string[] = await readReservedCredits({
+      exceptSeats: {
+        cohortId,
+        email: String(enrollmentMeta.contactEmail),
+        seatKeys: playerSeatKeys,
+      },
+    });
+    // The players who still owe, by name: the transfer's message names them.
+    const dueNames: string[] = [];
 
     for (const [i, player] of players.entries()) {
       const result = await recordEtransferIntent({
@@ -245,7 +304,29 @@ export async function POST(req: NextRequest) {
       // first player's invite and emails already went.
       if (!result.ok) {
         if (i === 0) await ticket.release();
+        // The seats of the players nothing was recorded for go back.
+        await releaseSeatHolds(unrecordedHoldIds);
         return NextResponse.json({ error: result.error }, { status: result.status });
+      }
+      // This player's hold: given back when their seat is already paid, else
+      // tied to the invite their transfer lands on, with that invite's own
+      // hold time and the $20 the amount used.
+      const holdId = holdIdByPlayer[i];
+      if (holdId) {
+        unrecordedHoldIds = unrecordedHoldIds.filter((id) => id !== holdId);
+        if (result.alreadyPaid) {
+          await releaseSeatHolds([holdId]);
+        } else {
+          keptHoldIds.push(holdId);
+          await linkSeatHold(holdId, {
+            inviteId: result.inviteId,
+            expiresAt: result.inviteExpiresAt,
+            creditBookingId: result.creditBookingId,
+          });
+        }
+      }
+      if (!result.alreadyPaid) {
+        dueNames.push((player.name ?? enrollmentMeta.participantName ?? "").trim());
       }
       claimedInviteIds.push(result.inviteId);
       if (result.creditBookingId) claimedCreditBookingIds.push(result.creditBookingId);
@@ -328,7 +409,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({
+    // The message names the players still due (backlog #87): it used to be
+    // the first player's, who may be the one already paid.
+    const dueMemo =
+      dueNames.filter(Boolean).length > 0 && cohort
+        ? etransferMemo(dueNames.filter(Boolean).join(" + "), cohort.label)
+        : null;
+
+    const res = NextResponse.json({
       ok: true,
       alreadyPaid,
       amountCents,
@@ -340,9 +428,22 @@ export async function POST(req: NextRequest) {
       dueCents: tally.dueCents,
       dueCreditCents: tally.dueCreditCents,
       recipientEmail: first?.ok ? first.recipientEmail : "",
-      memo: first?.ok ? first.memo : "",
+      memo: dueMemo ?? (first?.ok ? first.memo : ""),
     });
+    if (keptHoldIds.length > 0) {
+      // The group cards show the seats as taken now; and this browser's own
+      // sign-up page does not count the family's held spots against them.
+      revalidateCohortPages();
+      res.cookies.set(
+        seatHoldCookie(cohortId, keptHoldIds, {
+          secure: process.env.NODE_ENV === "production",
+          maxAgeSeconds: holdSeconds,
+        })
+      );
+    }
+    return res;
   } catch (err) {
+    await releaseSeatHolds(unrecordedHoldIds);
     console.error("E-transfer enroll API error:", err);
     return NextResponse.json({ error: "Couldn't record your e-transfer." }, { status: 500 });
   }

@@ -399,9 +399,12 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     return owing.nextSteps.some((t) => t.startsWith("Check your email")) && !none.nextSteps.some((t) => /check your email/i.test(t));
   });
 
-  // Signed out, a seat is matched by the email alone, never by a typed name.
-  const emailStep = actions.slice(actions.indexOf('if (!invite && plan.includes("email")) {'), actions.indexOf('if (!invite && plan.includes("reuse")) {'));
-  check("signed out, the first player lands on the email's newest unowned seat, paid or waiting, whatever name was typed", () =>
+  // Backlog #87: once migration 0014 keeps the player's name on the seat,
+  // each typed player is matched to their own seat by it (pickEtransferSeat;
+  // test-seats-and-counting.ts runs it). Until then this step still matches
+  // by the email alone, as below, and is skipped once the names are stored.
+  const emailStep = actions.slice(actions.indexOf('if (!invite && !matchedByName && plan.includes("email")) {'), actions.indexOf('if (!invite && !matchedByName && plan.includes("reuse")) {'));
+  check("before the name is stored, signed out, the first player lands on the email's newest unowned seat, paid or waiting, whatever name was typed", () =>
     emailStep.length > 100 &&
     emailStep.includes('.in("status", ["invited", "paid"]);') &&
     emailStep.includes('if (!accountId) q = q.is("user_id", null).is("participant_id", null);') &&
@@ -421,9 +424,9 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
     return (
       paidAt > 0 &&
       insertAt > 0 &&
-      actions.indexOf('if (!invite && plan.includes("email")) {') < insertAt &&
+      actions.indexOf('if (!invite && !matchedByName && plan.includes("email")) {') < insertAt &&
       insertAt < paidAt &&
-      paidAt < actions.indexOf('.update({ payment_method: "etransfer" })') &&
+      paidAt < actions.indexOf('.update({ payment_method: "etransfer", ...(namesSeat ? { player_name: playerName } : {}) })') &&
       paidAt < actions.indexOf("await sendEtransferInstructionsEmail({") &&
       // One player, signed out, is the "email" step: never "reuse", never straight to a new seat.
       etransferRowPlan({ hasToken: false, participantId: null, playerIndex: 0 }).join() === "email,create" &&

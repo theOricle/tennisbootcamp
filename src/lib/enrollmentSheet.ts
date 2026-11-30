@@ -147,6 +147,8 @@ export async function setEnrollmentStatusByEmail(params: {
    * (enrollmentRowsToFlip, src/lib/enrollGate.ts).
    */
   participantId?: string | null;
+  /** Only this player's rows (backlog #87), when no row carries the participant id. */
+  playerName?: string | null;
 }): Promise<number[]> {
   try {
     const sheets = getSheets();
@@ -166,6 +168,7 @@ export async function setEnrollmentStatusByEmail(params: {
         email: params.email,
         from: params.from,
         participantId: params.participantId,
+        playerName: params.playerName,
       }
     );
     if (changed.length === 0) return [];

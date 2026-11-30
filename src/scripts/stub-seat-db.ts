@@ -1,0 +1,290 @@
+// Import this file, after ./stub-server-only, before a module that reads or
+// writes seats through the service-role client: src/lib/cohortActions.ts,
+// src/lib/seatHoldsDb.ts, src/lib/assessmentCredit.ts. test-seats-and-counting.ts
+// runs the real functions (the minimum-to-run check, the e-transfer match, the
+// seat claim) against it.
+//
+// `npm test` has no database, so this stands in for one: tables held in
+// memory, the query steps those modules use (select, insert, update, upsert,
+// the filters, order, limit, single, a count), and the one database function,
+// claim_seat_holds, answered by its TypeScript twin (planSeatClaim,
+// src/lib/seatHolds.ts). `setMigrated(false)` is the database before
+// migration 0014: no seat_holds table, no claim function, no player_name
+// column. Nothing here leaves this process, and it sets stand-in settings
+// only (never a real key). Test-only: nothing under src/app or
+// src/components imports it.
+
+import Module from "node:module";
+import { planSeatClaim, type OpenInvitation, type SeatHold } from "../lib/seatHolds";
+import { paidSeatCount } from "../lib/paidSeats";
+
+type Resolve = (this: unknown, request: string, ...rest: unknown[]) => string;
+type Row = Record<string, unknown>;
+type DbError = { code: string; message: string };
+type Answer = { data: unknown; error: DbError | null; count?: number | null };
+
+let tables: Record<string, Row[]> = {};
+let migrated = true;
+// New rows are stamped an hour back, a second apart, so "invited earlier" and
+// "newest" are well defined and every stamp is in the past.
+let clock = Date.now() - 60 * 60 * 1000;
+let serial = 0;
+
+/** Replace every table with these rows. */
+export function setTables(next: Record<string, Row[]>): void {
+  tables = Object.fromEntries(Object.entries(next).map(([name, rows]) => [name, rows.map((r) => ({ ...r }))]));
+}
+
+/** The rows of one table, as they stand. */
+export function rowsOf(table: string): Row[] {
+  return tables[table] ?? [];
+}
+
+/** false: the database as it is before migration 0014 runs. */
+export function setMigrated(on: boolean): void {
+  migrated = on;
+}
+
+export function newId(): string {
+  serial += 1;
+  return `00000000-0000-4000-8000-${String(serial).padStart(12, "0")}`;
+}
+
+const MISSING_TABLE = (table: string): DbError => ({
+  code: "42P01",
+  message: `relation "public.${table}" does not exist`,
+});
+const MISSING_COLUMN = (table: string, column: string): DbError => ({
+  code: "PGRST204",
+  message: `Could not find the '${column}' column of '${table}' in the schema cache`,
+});
+
+/** What 0014 adds: absent while `migrated` is false. */
+function refusal(table: string, payload?: Row | Row[]): DbError | null {
+  if (migrated) return null;
+  if (table === "seat_holds") return MISSING_TABLE(table);
+  const rows = payload ? (Array.isArray(payload) ? payload : [payload]) : [];
+  if (table === "cohort_invites" && rows.some((r) => "player_name" in r)) return MISSING_COLUMN(table, "player_name");
+  return null;
+}
+
+function defaults(table: string, row: Row): Row {
+  clock += 1000; // each new row a second after the last, so "newest" is well defined
+  const stamp = new Date(clock).toISOString();
+  const out: Row = { id: newId(), created_at: stamp, ...row };
+  if (table === "cohort_invites") {
+    out.invited_at ??= stamp;
+    out.user_id ??= null;
+    out.participant_id ??= null;
+    out.payment_method ??= null;
+    out.payment_note ??= null;
+    out.paid_at ??= null;
+    if (migrated) out.player_name ??= null;
+  }
+  return out;
+}
+
+function query(table: string) {
+  const filters: ((r: Row) => boolean)[] = [];
+  const orders: { column: string; ascending: boolean }[] = [];
+  let op: "select" | "insert" | "update" | "upsert" = "select";
+  let payload: Row | Row[] | null = null;
+  let conflict: string[] = [];
+  let limit: number | null = null;
+  let countOnly = false;
+
+  const matching = () => (tables[table] ?? []).filter((r) => filters.every((f) => f(r)));
+
+  function run(): Answer {
+    const refused = refusal(table, payload ?? undefined);
+    if (refused) return { data: null, error: refused, count: null };
+    tables[table] ??= [];
+    if (op === "insert" || op === "upsert") {
+      const incoming = (Array.isArray(payload) ? payload : [payload as Row]).map((r) => ({ ...r }));
+      const written: Row[] = [];
+      for (const row of incoming) {
+        const twin =
+          op === "upsert" && conflict.length > 0
+            ? tables[table].find((r) => conflict.every((c) => r[c] === row[c]))
+            : undefined;
+        if (twin) continue; // ignoreDuplicates
+        const full = defaults(table, row);
+        tables[table].push(full);
+        written.push(full);
+      }
+      return { data: written, error: null };
+    }
+    if (op === "update") {
+      const hit = matching();
+      for (const row of hit) Object.assign(row, payload as Row);
+      return { data: hit, error: null };
+    }
+    let rows = matching();
+    for (const { column, ascending } of [...orders].reverse()) {
+      rows = [...rows].sort((a, b) => {
+        const x = String(a[column] ?? "");
+        const y = String(b[column] ?? "");
+        return ascending ? x.localeCompare(y) : y.localeCompare(x);
+      });
+    }
+    const count = rows.length;
+    if (limit !== null) rows = rows.slice(0, limit);
+    return { data: countOnly ? null : rows.map((r) => ({ ...r })), error: null, count };
+  }
+
+  const one = (strict: boolean): Promise<Answer> => {
+    const answer = run();
+    if (answer.error) return Promise.resolve(answer);
+    const rows = (answer.data as Row[]) ?? [];
+    if (strict && rows.length !== 1) {
+      return Promise.resolve({ data: null, error: { code: "PGRST116", message: "stand-in: not one row" } });
+    }
+    return Promise.resolve({ data: rows[0] ?? null, error: null });
+  };
+
+  const q = {
+    select: (_columns?: string, opts?: { count?: string; head?: boolean }) => {
+      if (opts?.head) countOnly = true;
+      return q;
+    },
+    insert: (rows: Row | Row[]) => {
+      op = "insert";
+      payload = rows;
+      return q;
+    },
+    update: (patch: Row) => {
+      op = "update";
+      payload = patch;
+      return q;
+    },
+    upsert: (rows: Row | Row[], opts?: { onConflict?: string }) => {
+      op = "upsert";
+      payload = rows;
+      conflict = (opts?.onConflict ?? "").split(",").map((c) => c.trim()).filter(Boolean);
+      return q;
+    },
+    eq: (column: string, value: unknown) => {
+      filters.push((r) => r[column] === value);
+      return q;
+    },
+    neq: (column: string, value: unknown) => {
+      filters.push((r) => r[column] !== value);
+      return q;
+    },
+    in: (column: string, values: readonly unknown[]) => {
+      filters.push((r) => values.includes(r[column]));
+      return q;
+    },
+    is: (column: string, value: null) => {
+      filters.push((r) => (r[column] ?? null) === value);
+      return q;
+    },
+    not: (column: string, _op: string, value: null) => {
+      filters.push((r) => (r[column] ?? null) !== value);
+      return q;
+    },
+    lt: (column: string, value: string) => {
+      filters.push((r) => String(r[column] ?? "") < value);
+      return q;
+    },
+    ilike: (column: string, pattern: string) => {
+      const wanted = pattern.replace(/\\/g, "").toLowerCase();
+      filters.push((r) => String(r[column] ?? "").toLowerCase() === wanted);
+      return q;
+    },
+    order: (column: string, opts?: { ascending?: boolean }) => {
+      orders.push({ column, ascending: opts?.ascending !== false });
+      return q;
+    },
+    limit: (n: number) => {
+      limit = n;
+      return q;
+    },
+    single: () => one(true),
+    maybeSingle: () => one(false),
+    then: (resolve: (answer: Answer) => unknown, reject?: (err: unknown) => unknown) =>
+      Promise.resolve(run()).then(resolve, reject),
+  };
+  return q;
+}
+
+/** claim_seat_holds, by its TypeScript twin, on the rows in memory. */
+function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+  if (name !== "claim_seat_holds" || !migrated) {
+    return Promise.resolve({
+      data: null,
+      error: { code: "PGRST202", message: `Could not find the function public.${name} in the schema cache` },
+    });
+  }
+  // As the function does inside its lock: the paid seats from the database's
+  // own records (the larger of that and the caller's count), and the
+  // group's invitations.
+  const cohortId = String(args.p_cohort_id);
+  const invites = (tables.cohort_invites ?? []).filter((r) => r.cohort_id === cohortId);
+  const dbPaid = paidSeatCount(
+    invites.map((r) => ({
+      email: String(r.email ?? ""),
+      status: String(r.status ?? ""),
+      playerName:
+        ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ??
+        (r.player_name as string | null | undefined) ??
+        null,
+    })),
+    (tables.enrollments ?? [])
+      .filter((r) => r.cohort_id === cohortId)
+      .map((r) => ({
+        contact_email: (r.contact_email as string | null) ?? null,
+        participant_name: (r.participant_name as string | null) ?? null,
+        status: String(r.status ?? ""),
+      }))
+  );
+  const plan = planSeatClaim(
+    (tables.seat_holds ?? []) as SeatHold[],
+    {
+      cohortId,
+      email: String(args.p_email),
+      kind: args.p_kind as "card" | "etransfer",
+      seatKeys: args.p_seat_keys as string[],
+      creditBookingIds: args.p_credit_ids as (string | null)[],
+      capacityMax: Number(args.p_capacity),
+      paidSeats: Math.max(Number(args.p_paid), dbPaid),
+      expiresAt: new Date(String(args.p_expires_at)),
+      inviteIds: (args.p_invite_ids as string[] | null) ?? [],
+    },
+    new Date(),
+    newId,
+    invites as unknown as OpenInvitation[]
+  );
+  tables.seat_holds = plan.holds;
+  return Promise.resolve({
+    data: plan.held
+      ? { held: true, seats: plan.seats.map((s) => ({ key: s.key, id: s.id, credit: s.creditBookingId })) }
+      : { held: false, by: plan.by },
+    error: null,
+  });
+}
+
+/** The stand-in for src/lib/supabase/service.ts. */
+export function createServiceClient() {
+  // No accounts: an email looked up among the auth users finds nobody.
+  const auth = { admin: { listUsers: () => Promise.resolve({ data: { users: [], total: 0 }, error: null }) } };
+  return { from: query, rpc, auth };
+}
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "stand-in";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "stand-in";
+delete process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
+delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+delete process.env.RESEND_API_KEY;
+delete process.env.STRIPE_SECRET_KEY;
+
+const loader = Module as unknown as { _resolveFilename: Resolve };
+const original = loader._resolveFilename;
+const SERVICE = /[\\/]src[\\/]lib[\\/]supabase[\\/]service\.ts$/;
+
+loader._resolveFilename = function (this: unknown, request: string, ...rest: unknown[]) {
+  const resolved = original.call(this, request, ...rest);
+  return SERVICE.test(resolved) ? __filename : resolved;
+};
