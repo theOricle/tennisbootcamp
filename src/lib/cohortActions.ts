@@ -1223,6 +1223,8 @@ export type EtransferIntentResult =
       recipientEmail: string;
       memo: string;
       alreadyPaid: boolean;
+      /** Already paid, and the paid seat is this signed-in account's own player. */
+      paidNamesPlayer: boolean;
       /** The invite row this player's transfer lands on. */
       inviteId: string;
       /** The assessment booking whose $20 this player's amount used, if any. */
@@ -1422,7 +1424,12 @@ export async function recordEtransferIntent(params: {
   };
 
   if (invite.status === "paid") {
-    return { ok: true, ...settled, alreadyPaid: true };
+    // Whether the paid seat is this player's own (backlog #102): the
+    // signed-in account's player the seat names. Only then may the page
+    // name them as paid; a typed name, signed out, is never matched.
+    const paidNamesPlayer =
+      Boolean(params.participantId) && invite.participant_id === params.participantId;
+    return { ok: true, ...settled, alreadyPaid: true, paidNamesPlayer };
   }
 
   const { error } = await supabase
@@ -1472,7 +1479,7 @@ export async function recordEtransferIntent(params: {
     console.error("E-transfer admin notification failed (non-blocking):", err)
   );
 
-  return { ok: true, ...settled, alreadyPaid: false };
+  return { ok: true, ...settled, alreadyPaid: false, paidNamesPlayer: false };
 }
 
 /** Confirm when paid invites reach the minimum; idempotent. */
