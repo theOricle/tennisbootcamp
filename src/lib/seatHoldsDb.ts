@@ -272,6 +272,19 @@ export async function linkSeatHold(
   if (!link.creditBookingId || !configured()) return { creditReserved: true };
   // On its own statement, so a refusal leaves the link above standing.
   try {
+    // A hold on this $20 whose time has run out reserves nothing, but it
+    // still reads "held" until some claim sweeps it, and the claim that
+    // sweeps is another group's (108b). Left there it refused this
+    // reservation, and the family was quoted the full price with their $20
+    // unused. It is released first, as the claim releases it.
+    const { error: sweepError } = await createServiceClient()
+      .from("seat_holds")
+      .update({ status: "released" })
+      .eq("credit_booking_id", link.creditBookingId)
+      .eq("status", "held")
+      .lt("expires_at", new Date().toISOString())
+      .neq("id", holdId);
+    if (sweepError) logFailure("Lapsed credit hold release", sweepError);
     const { data, error } = await createServiceClient()
       .from("seat_holds")
       .update({ credit_booking_id: link.creditBookingId })
@@ -303,4 +316,76 @@ export function etransferCreditReserver(
 ): (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean> {
   return async (creditBookingId, invite) =>
     (await linkSeatHold(holdId, { inviteId: invite.id, expiresAt: invite.expiresAt, creditBookingId })).creditReserved;
+}
+
+// ─── A request that fails part-way gives back only what it took (108b) ───────
+
+/** One of the payer's holds as it stood before a request renewed it. */
+export type PriorHold = {
+  id: string;
+  kind: string;
+  expires_at: string;
+  credit_booking_id: string | null;
+  invite_id: string | null;
+};
+
+/**
+ * The payer's own live holds for these seats, read before a claim renews
+ * them: a second "I've sent the e-transfer" renews the hold the first one
+ * took. Empty when holds are not set up or the read fails.
+ */
+export async function readOwnLiveHolds(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[];
+}): Promise<PriorHold[]> {
+  if (!configured() || input.seatKeys.length === 0) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, kind, expires_at, credit_booking_id, invite_id, seat_key, status")
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("status", "held")
+      .in("seat_key", [...input.seatKeys]);
+    if (error) {
+      logFailure("Own holds read", error);
+      return [];
+    }
+    const now = Date.now();
+    return ((data as PriorHold[] | null) ?? [])
+      .filter((h) => new Date(h.expires_at).getTime() > now)
+      .map((h) => ({
+        id: h.id,
+        kind: h.kind,
+        expires_at: h.expires_at,
+        credit_booking_id: h.credit_booking_id ?? null,
+        invite_id: h.invite_id ?? null,
+      }));
+  } catch (err) {
+    console.error("Own holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/**
+ * Give back the holds of a request that failed before they were recorded.
+ * A hold the request took new is released. A hold it only renewed was the
+ * family's already, from an earlier "I've sent the e-transfer": it is put
+ * back exactly as it stood, with its time, its invitation and its $20.
+ * Before, the renewed hold was released with the rest, and a retry that
+ * failed half-way cost the family their held spot and their reserved $20.
+ */
+export async function giveBackSeatHolds(ids: readonly string[], prior: readonly PriorHold[]): Promise<void> {
+  const before = new Map(prior.map((h) => [h.id, h]));
+  await releaseSeatHolds(ids.filter((id) => !before.has(id)));
+  for (const id of ids) {
+    const was = before.get(id);
+    if (!was) continue;
+    await updateHolds(
+      "Seat hold restore",
+      { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+      { ids: [id], from: ["held"] }
+    );
+  }
 }

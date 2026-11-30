@@ -18,7 +18,10 @@ import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seat
 import { seatHeldError, holdSeatsForPayment, seatHoldCookie, seatKeys } from "@/lib/seatHolds";
 import {
   etransferCreditReserver,
+  giveBackSeatHolds,
   linkSeatHold,
+  readOwnLiveHolds,
+  type PriorHold,
   readReservedCredits,
   releaseSeatHolds,
   seatHoldStore,
@@ -85,6 +88,10 @@ export async function POST(req: NextRequest) {
   // The seats this request holds and has not yet tied to a recorded transfer
   // (backlog #87): given back if the request fails before they are.
   let unrecordedHoldIds: string[] = [];
+  // The family's own holds as they stood before this request renewed them
+  // (108b): a request that fails part-way puts those back, and releases
+  // only the holds it took new.
+  let priorHolds: PriorHold[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -237,6 +244,11 @@ export async function POST(req: NextRequest) {
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
     if (cohort) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
+      priorHolds = await readOwnLiveHolds({
+        cohortId: cohort.id,
+        email: String(enrollmentMeta.contactEmail),
+        seatKeys: playerSeatKeys,
+      });
       const hold = await holdSeatsForPayment(seatHoldStore, {
         cohortId: cohort.id,
         email: String(enrollmentMeta.contactEmail),
@@ -318,8 +330,10 @@ export async function POST(req: NextRequest) {
       // first player's invite and emails already went.
       if (!result.ok) {
         if (i === 0) await ticket.release();
-        // The seats of the players nothing was recorded for go back.
-        await releaseSeatHolds(unrecordedHoldIds);
+        // The seats of the players nothing was recorded for go back: a hold
+        // this request took is released, and one it only renewed (a second
+        // "I've sent it") is left as it stood, with its $20.
+        await giveBackSeatHolds(unrecordedHoldIds, priorHolds);
         return NextResponse.json({ error: result.error }, { status: result.status });
       }
       // This player's hold: given back when their seat is already paid, else
@@ -458,7 +472,7 @@ export async function POST(req: NextRequest) {
     }
     return res;
   } catch (err) {
-    await releaseSeatHolds(unrecordedHoldIds);
+    await giveBackSeatHolds(unrecordedHoldIds, priorHolds);
     console.error("E-transfer enroll API error:", err);
     return NextResponse.json({ error: "Couldn't record your e-transfer." }, { status: 500 });
   }

@@ -129,6 +129,7 @@ import { paymentRowsToMove } from "../lib/enrollGate";
 import { sheetScopeWithoutRow } from "../lib/cohortActions";
 import { accountSeatName } from "../lib/paidSeats";
 import { inviteSeatName, matchSignupLine } from "../lib/paidSeats";
+import { giveBackSeatHolds, readOwnLiveHolds } from "../lib/seatHoldsDb";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1554,6 +1555,76 @@ async function main() {
     check("the paid child's own row, typed another way, still reads paid beside the sibling's pending one", typedOtherWay.find((r) => r.id === "e-leo")?.status === "paid" && typedOtherWay.find((r) => r.id === "e-mia")?.status === "pending" && typedOtherWay.length === 2, typedOtherWay);
     check("names match with case and spaces aside", accountRowsWithPaidSeats([{ id: "e-mia", cohort_id: "g", participant_name: " mia  reyes ", status: "pending" }], seats, make, household).find((r) => r.id === "e-mia")?.status === "pending");
     check("the dashboard hands the rule its players' names", /players\.map\(\(p\) => p\.full_name\)\s*\);/.test(read("src/app/dashboard/page.tsx")));
+  }
+
+  console.log("\n108b-6. A lapsed hold elsewhere does not block the $20, and a failed second \"I've sent it\" leaves the hold and its $20 as they were");
+  {
+    const X = "77777777-7777-4777-8777-777777777777";
+    const EMAIL = "parent@example.com";
+    const fixture = (holds: Record<string, unknown>[]) => ({
+      cohorts: [cohortRow("et", { payment_mode: "etransfer" }), cohortRow("card2")],
+      cohort_invites: [],
+      participants: [{ id: "pA", account_id: "u1", full_name: "Ana Reyes", relationship: "child" }],
+      enrollments: [],
+      assessment_bookings: [{ id: X, user_id: "u1", participant_id: "pA", email: EMAIL, name: "Parent", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" }],
+      cohort_sessions: [],
+      seat_holds: holds,
+      payment_flags: [],
+    });
+    const keys = seatKeys([{ participantId: "pA" }]);
+    const claim = () => holdSeatsForPayment(seatHoldStore, { cohortId: "et", email: EMAIL, kind: "etransfer", seatKeys: keys, capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(48 * 60) });
+    const send = (holdId: string) =>
+      quiet(() => recordEtransferIntent({ cohortId: "et", contactEmail: EMAIL, participantName: "Ana Reyes", participantId: "pA", accountId: "u1", reserveCredit: etransferCreditReserver(holdId) }));
+    const holdsOf = (cohortId: string, status = "held") => rowsOf("seat_holds").filter((h) => h.cohort_id === cohortId && h.status === status);
+
+    // A card checkout in another group was abandoned 40 minutes ago: its
+    // hold ran out, and nothing has swept it yet.
+    setMigrated(true);
+    setTables(fixture([{ id: "00000000-0000-4000-8000-0000000000aa", cohort_id: "card2", email: EMAIL, seat_key: "p:pA", kind: "card", status: "held", expires_at: inMinutes(-5).toISOString(), paid_at: null, credit_booking_id: X, invite_id: null }]));
+    const hold = await claim();
+    const holdId = hold.status === "held" ? hold.seats[0].id : "";
+    const quoted = await send(holdId);
+    check("the family is quoted the price less their $20 (the lapsed hold refused it: full price, $20 unused)", quoted.ok && quoted.amountCents === PRICE - 2000 && quoted.creditBookingId === X, quoted);
+    check("…the lapsed hold is released, and this hold reserves the $20", holdsOf("card2").length === 0 && holdsOf("card2", "released").length === 1 && holdsOf("et")[0]?.credit_booking_id === X);
+
+    // A hold on the $20 that is still live does block it, as it should.
+    setTables(fixture([{ id: "00000000-0000-4000-8000-0000000000ab", cohort_id: "card2", email: EMAIL, seat_key: "p:pA", kind: "card", status: "held", expires_at: inMinutes(20).toISOString(), paid_at: null, credit_booking_id: X, invite_id: null }]));
+    const blocked = await claim();
+    const blockedHold = blocked.status === "held" ? blocked.seats[0].id : "";
+    check("a live hold on the $20 still keeps it, and is not released", (await linkSeatHold(blockedHold, { inviteId: "inv", creditBookingId: X })).creditReserved === false && holdsOf("card2").length === 1);
+
+    // A second "I've sent it" that fails part-way.
+    setTables(fixture([]));
+    const first = await claim();
+    const firstId = first.status === "held" ? first.seats[0].id : "";
+    await send(firstId);
+    const stood = { ...holdsOf("et")[0] };
+    check("after the first \"I've sent it\" the hold is tied to the invite and reserves the $20", Boolean(stood.invite_id) && stood.credit_booking_id === X);
+
+    const prior = await readOwnLiveHolds({ cohortId: "et", email: EMAIL, seatKeys: keys });
+    const second = await claim();
+    check("the second tap renews that same hold", second.status === "held" && second.seats[0].id === firstId && prior.length === 1 && prior[0].id === firstId);
+    // …and then the request fails before anything is recorded for the player.
+    await giveBackSeatHolds([firstId], prior);
+    const after = holdsOf("et")[0];
+    check("the hold is still the family's (it was released, with its $20)", holdsOf("et").length === 1 && after.id === firstId, rowsOf("seat_holds"));
+    check("…with its $20, its invitation and its own time, exactly as it stood", after.credit_booking_id === X && after.invite_id === stood.invite_id && after.expires_at === stood.expires_at && after.kind === stood.kind, [after, stood]);
+    const rival = await holdSeatsForPayment(seatHoldStore, { cohortId: "card2", email: EMAIL, kind: "card", seatKeys: keys, creditBookingIds: [X], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("…so a card checkout opened next still cannot take that $20", rival.status === "held" && rival.seats[0].creditBookingId === null);
+
+    // A hold the failed request took new is released, as before.
+    setTables(fixture([]));
+    const fresh = await claim();
+    const freshId = fresh.status === "held" ? fresh.seats[0].id : "";
+    await giveBackSeatHolds([freshId], []);
+    check("a hold the failed request took new is still given back", holdsOf("et").length === 0 && holdsOf("et", "released").length === 1);
+
+    setMigrated(false);
+    check("before migration 0014 there is nothing to read or give back, and nothing errors", (await readOwnLiveHolds({ cohortId: "et", email: EMAIL, seatKeys: keys })).length === 0 && (await giveBackSeatHolds(["x"], []).then(() => true)));
+    setMigrated(true);
+
+    const route = read("src/app/api/enroll/etransfer/route.ts");
+    check("the route reads the family's holds before the claim and gives back through the rule, in both failure paths", route.indexOf("readOwnLiveHolds(") < route.indexOf("holdSeatsForPayment(seatHoldStore") && route.split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3 && !route.includes("releaseSeatHolds(unrecordedHoldIds)"));
   }
 
   console.log("\nWiring");
