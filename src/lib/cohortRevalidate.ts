@@ -4,12 +4,17 @@ import { revalidatePath } from "next/cache";
 /**
  * The public pages that list cohorts (audit M39): home and /programs show each
  * program's next cohort, every /programs/[slug] page lists its open cohorts
- * with seats, and /locations lists each group's open blocks as /programs does
- * (backlog #99, #100). All of them are rebuilt at most once a minute on their
- * own (`revalidate = 60`); a cohort change from the admin or the payment
- * flow rebuilds them at once.
+ * with seats, /locations lists each group's open blocks as /programs does
+ * (backlog #99, #100), and the quiz's layout reads the open blocks and their
+ * seats for its already-taken screen (backlog #106). All of them are rebuilt
+ * at most once a minute on their own (`revalidate = 60`); a cohort change
+ * from the admin or the payment flow rebuilds them at once.
+ *
+ * The quiz goes by its path, as the others do: /intake is the one page under
+ * its layout, and a page is rebuilt with its layouts. The layout form would
+ * also rebuild the quiz's share image, which reads no block.
  */
-export const COHORT_PAGES = ["/", "/programs", "/locations"] as const;
+export const COHORT_PAGES = ["/", "/programs", "/locations", "/intake"] as const;
 export const COHORT_DETAIL_ROUTE = "/programs/[slug]";
 
 /**
