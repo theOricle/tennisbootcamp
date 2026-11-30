@@ -389,3 +389,36 @@ export async function giveBackSeatHolds(ids: readonly string[], prior: readonly 
     );
   }
 }
+
+/**
+ * Release an e-transfer hold that was never tied to its invite (108b): the
+ * write that ties the two can fail, and the hold then went on counting
+ * after the coach released the spot. It is found the way the claim made
+ * it: this group, this email, an e-transfer hold with no invite on it, for
+ * this player's seat. `seatKeys` null: every such hold under the email (the
+ * caller has checked the email has no other e-transfer on its way here).
+ * Never throws.
+ */
+export async function releaseUntiedEtransferHolds(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[] | null;
+}): Promise<void> {
+  if (!configured()) return;
+  if (input.seatKeys && input.seatKeys.length === 0) return;
+  try {
+    let q = createServiceClient()
+      .from("seat_holds")
+      .update({ status: "released" })
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("kind", "etransfer")
+      .eq("status", "held")
+      .is("invite_id", null);
+    if (input.seatKeys) q = q.in("seat_key", [...input.seatKeys]);
+    const { error } = await q;
+    logFailure("Untied hold release", error);
+  } catch (err) {
+    console.error("Untied hold release failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}

@@ -41,8 +41,9 @@ import {
   readReservedCredits,
   reholdInvite,
   releaseInviteHold,
+  releaseUntiedEtransferHolds,
 } from "@/lib/seatHoldsDb";
-import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal } from "@/lib/seatHolds";
+import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
@@ -1690,6 +1691,29 @@ export async function adminReleaseHold(
   if (error) return { ok: false, error: "Couldn't release that spot. Try again, or email info@tennisbootcamp.ca." };
   if (!released) return { ok: false, error: RELEASE_SPOT_REFUSAL };
   await releaseInviteHold(inviteId);
+  // And the hold that was never tied to this invite, should the write that
+  // ties them have failed (108b): found by the player's own seat. For a
+  // seat that names nobody, only when no other e-transfer is on its way
+  // under this email here, so nobody else's hold is released.
+  const seatKeysOf = invite.participant_id
+    ? [seatKey({ participantId: invite.participant_id })]
+    : seatNameOf(invite)
+      ? [seatKey({ name: seatNameOf(invite) })]
+      : null;
+  let alone = true;
+  if (!seatKeysOf) {
+    const { data: others } = await supabase
+      .from("cohort_invites")
+      .select("id")
+      .eq("cohort_id", cohortId)
+      .eq("email", normalizeEmail(invite.email))
+      .eq("status", "invited")
+      .eq("payment_method", "etransfer");
+    alone = ((others as { id: string }[] | null) ?? []).length === 0;
+  }
+  if (seatKeysOf || alone) {
+    await releaseUntiedEtransferHolds({ cohortId, email: invite.email, seatKeys: seatKeysOf });
+  }
   revalidateCohortPages();
   return { ok: true };
 }

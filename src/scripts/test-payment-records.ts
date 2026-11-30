@@ -131,6 +131,7 @@ import { accountSeatName } from "../lib/paidSeats";
 import { inviteSeatName, matchSignupLine } from "../lib/paidSeats";
 import { giveBackSeatHolds, readOwnLiveHolds } from "../lib/seatHoldsDb";
 import { CREDIT_NOTHING_LEFT_LINE } from "../lib/paymentFlags";
+import { releaseUntiedEtransferHolds } from "../lib/seatHoldsDb";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -1668,6 +1669,48 @@ async function main() {
     const yellow = "border-yellow-400/30 bg-yellow-400/10";
     check("the unrecorded $20 is one colour in its row and under \"Needs a look\" (it was red in one, yellow in the other)", drawn("missing").includes(yellow) && drawn("failed").includes(yellow) && flagHtml.includes(yellow) && !/border-red-400\/40 bg-red-400\/10/.test(drawn("missing")));
     check("the API hands the page the answer", read("src/app/api/admin/cohorts/[id]/route.ts").includes("nothingLeft: result.nothingLeft === true"));
+  }
+
+  console.log("\n108b-8. Releasing a spot also releases a hold whose tie to the invite was never written");
+  {
+    const fixture = () => ({
+      cohorts: [cohortRow("last", { payment_mode: "etransfer", capacity_max: 1, capacity_min: 1 })],
+      cohort_invites: [], participants: [], enrollments: [], assessment_bookings: [], cohort_sessions: [], seat_holds: [], payment_flags: [],
+    });
+    const hold = (email: string, name: string) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "last", email, kind: "etransfer", seatKeys: seatKeys([{ name }]), capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(48 * 60) });
+
+    // "I've sent the e-transfer", and the write that ties the hold to the invite fails.
+    setMigrated(true);
+    setTables(fixture());
+    const first = await hold("first@example.com", "Maya Chen");
+    const intent = await quiet(() => recordEtransferIntent({ cohortId: "last", contactEmail: "first@example.com", participantName: "Maya Chen", accountId: null }));
+    setWriteFailure((table, op) => (table === "seat_holds" && op === "update" ? { code: "57014", message: "timeout" } : null));
+    if (first.status === "held" && intent.ok) await quiet(() => linkSeatHold(first.seats[0].id, { inviteId: intent.inviteId, expiresAt: intent.inviteExpiresAt }));
+    setWriteFailure(null);
+    check("the hold stands with no invite on it", rowsOf("seat_holds").length === 1 && rowsOf("seat_holds")[0].status === "held" && rowsOf("seat_holds")[0].invite_id == null);
+
+    const released = await quiet(() => adminReleaseHold("last", intent.ok ? intent.inviteId : ""));
+    check("releasing the spot releases that hold too (it went on holding the last seat)", released.ok && rowsOf("seat_holds")[0].status === "released", rowsOf("seat_holds"));
+    const next = await hold("second@example.com", "Leo Park");
+    check("…so the next family gets the spot", next.status === "held");
+
+    // Another family's hold, and a sibling's under the same email, are left alone.
+    setTables(fixture());
+    setTables({ ...fixture(), cohorts: [cohortRow("last", { payment_mode: "etransfer", capacity_max: 4, capacity_min: 1 })] });
+    const take = (email: string, name: string) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "last", email, kind: "etransfer", seatKeys: seatKeys([{ name }]), capacityMax: 4, paidSeats: 0, expiresAt: inMinutes(48 * 60) });
+    await take("first@example.com", "Maya Chen");
+    await take("first@example.com", "Sam Chen");
+    await take("other@example.com", "Maya Chen");
+    const maya = await quiet(() => recordEtransferIntent({ cohortId: "last", contactEmail: "first@example.com", participantName: "Maya Chen", accountId: null }));
+    await quiet(() => adminReleaseHold("last", maya.ok ? maya.inviteId : ""));
+    const held = rowsOf("seat_holds").filter((h) => h.status === "held").map((h) => `${h.email}:${h.seat_key}`).sort();
+    check("only that player's untied hold is released: a sibling's and another family's stay", JSON.stringify(held) === JSON.stringify(["first@example.com:n:sam chen", "other@example.com:n:maya chen"]), held);
+
+    setMigrated(false);
+    check("before migration 0014 there is no hold to release and nothing errors", (await releaseUntiedEtransferHolds({ cohortId: "last", email: "first@example.com", seatKeys: null }).then(() => true)));
+    setMigrated(true);
   }
 
   console.log("\nWiring");
