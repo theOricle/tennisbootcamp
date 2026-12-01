@@ -1350,7 +1350,10 @@ sections.push(function point11() {
       startDate: "2027-01-09",
       endDate: "2027-02-13",
       weeks: 6,
-      sessions: [{ day: hp.day!.slice(0, 3) as Cohort["sessions"][number]["day"], start: hp.start!, end: hp.end! }],
+      // Re-pinned for backlog #111: it took the group's planned class, and the
+      // planned groups carry no day or time now (owner, 2026-11-30), so the
+      // sample block brings its own; matching is by program and level.
+      sessions: [{ day: "Sat", start: "14:00", end: "15:00" }],
       capacityMin: 4,
       capacityMax: 8,
       priceCents: 21000,

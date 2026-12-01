@@ -1,4 +1,3 @@
-import { membershipNote } from "@/lib/membership";
 import { ASSESSMENT_CREDIT_MONTHS } from "@/content/policies";
 import { TierLine } from "@/components/tiers";
 import { TIER_COUNT_WORD, TIER_LADDER_SPAN, TIER_RERATE_LINE } from "@/lib/tiers";
@@ -173,9 +172,9 @@ export default function AssessmentLandingPage() {
               </div>
             ))}
           </dl>
-          <p className="mt-6 text-sm leading-relaxed text-white/60">
-            {membershipNote()}
-          </p>
+          {/* No club-membership line here: it names one club's season, and
+              an assessment's place is its slot's own (owner, 2026-11-30).
+              The booking email shows it for a slot at that club. */}
         </section>
 
         {/* Closing CTA */}

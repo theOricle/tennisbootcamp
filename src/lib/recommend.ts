@@ -6,7 +6,7 @@ import {
   programs as allPrograms,
 } from "@/content/programs";
 import { AGE_BAND_QUERIES, groupTakesAge, groupTakesTierNear } from "@/lib/programFilters";
-import { formatGroupWhen, twelveHourStart } from "@/lib/programCatalog";
+import { formatGroupWhen, isArrangedGroup, twelveHourStart } from "@/lib/programCatalog";
 import { provisionalTierFor } from "@/lib/level";
 import type { AgeBand } from "@/lib/ageBand";
 
@@ -15,6 +15,12 @@ import type { AgeBand } from "@/lib/ageBand";
 // and provisional tier — cohorts live in Supabase and are rendered by the
 // program pages, so the tentative-match screen links to the program (and the
 // one group when exactly one fits), never to a cohort it cannot verify.
+//
+// It matches by age and level only, never by the week the player gave: the
+// planned groups have no days or times yet (owner, 2026-11-30), so no line
+// here names a day, and a group is never ruled in or out by a time that is
+// not set. Where a block's real days and times count, they come from the
+// block's own classes (its sessions), never from here.
 
 export type IntakeFormSnapshot = {
   who?: "adult" | "youth";
@@ -94,7 +100,11 @@ export function groupsFor(program: Program, form: IntakeFormSnapshot): ProgramGr
   return list;
 }
 
-/** "Beginner Junior Bootcamp group, Saturday at 12:00". Times and names come from src/content/programs.ts. */
+/**
+ * "Beginner Junior Bootcamp": the group's name, with its day and start only
+ * if the lineup ever sets them ("…group, Saturday at 12:00"). Names come from
+ * src/content/programs.ts, which sets no day or time today (owner, 2026-11-30).
+ */
 function groupLine(g: ProgramGroup): string {
   return g.day && g.start ? `${g.name} group, ${g.day} at ${twelveHourStart(g.start)}` : g.name;
 }
@@ -118,18 +128,18 @@ function buildReason(program: Program, groups: ProgramGroup[], form: IntakeFormS
     if (groups.length === 1 && first) {
       return `${groupLine(first)} — ${CLASS_IDEA}, finishing with point play.`;
     }
-    return `Saturday bootcamps grouped by age and level — ${CLASS_IDEA}, finishing with point play.`;
+    // No day named (owner, 2026-11-30): the groups' days are not set.
+    return `Bootcamps grouped by age and level — ${CLASS_IDEA}, finishing with point play.`;
   }
 
   if (program.id === "bootcamps") {
-    const day = first?.day ?? "Weekend";
     if (level === "new" && first)
       return `${groupLine(first)} — ${CLASS_IDEA}, with corrections every session.`;
     if (level === "rally")
-      return `${day} bootcamps grouped by level — ${CLASS_IDEA}, finishing with point play.`;
+      return `Bootcamps grouped by level — ${CLASS_IDEA}, finishing with point play.`;
     if (goals.includes("technique"))
       return `Corrections from the coach every session, with ${CLASS_IDEA}.`;
-    return `${day} bootcamps for adults, grouped by level — ${CLASS_IDEA} for ${COHORT_LENGTH}.`;
+    return `Bootcamps for adults, grouped by level — ${CLASS_IDEA} for ${COHORT_LENGTH}.`;
   }
 
   if (program.id === "private-lessons") {
@@ -193,21 +203,27 @@ export function recommendPrograms(form: IntakeFormSnapshot): Recommendation[] {
 export function recommendationHref(rec: Pick<Recommendation, "program" | "groups">): string {
   const page = `/programs/${rec.program.slug}`;
   const [only] = rec.groups;
-  return rec.groups.length === 1 && only.day ? `${page}#${only.id}` : page;
+  return rec.groups.length === 1 && !isArrangedGroup(only) ? `${page}#${only.id}` : page;
 }
 
-/** "Saturdays 2:00–3:00 pm · Ages 12–17": one line per fitting group, for the quiz result. */
+/**
+ * "Days and times to be announced · Ages 12–17": one line per fitting group,
+ * for the quiz result: its class days and times once the lineup sets them
+ * ("Saturdays 2:00–3:00 pm"), and to be announced until then (owner,
+ * 2026-11-30), then its ages.
+ */
 export function groupSummaryLine(g: ProgramGroup): string {
   const ages = g.ageMin === null && g.ageMax === null ? "Any age" : g.ageMax === null ? `Ages ${g.ageMin} and up` : `Ages ${g.ageMin}–${g.ageMax}`;
   return `${formatGroupWhen(g)} · ${ages}`;
 }
 
 /**
- * The match card's label for its group rows: "Group" for one scheduled
- * group, "Lesson" for the one arranged with the player (private lessons are
- * one-to-one, never a group), "Groups" for several.
+ * The match card's label for its group rows: "Group" for one bootcamp
+ * group, with its days set or not; "Lesson" for the one arranged with the
+ * player (private lessons are one-to-one, never a group); "Groups" for
+ * several.
  */
-export function matchGroupsLabel(groups: Pick<ProgramGroup, "day">[]): string {
+export function matchGroupsLabel(groups: Pick<ProgramGroup, "status">[]): string {
   if (groups.length !== 1) return "Groups";
-  return groups[0].day ? "Group" : "Lesson";
+  return isArrangedGroup(groups[0]) ? "Lesson" : "Group";
 }

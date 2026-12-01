@@ -102,8 +102,12 @@ for (const p of programs) {
 for (const p of listedPrograms) {
   // Re-pinned for backlog #88: Adult Bootcamps carries no note; its tags name its groups' levels.
   check(`${p.id}: levelNote set (none on Adult Bootcamps)`, p.id === "bootcamps" ? p.levelNote === undefined : !!p.levelNote);
-  check(`${p.id}: priceSummary from the constants`, p.priceSummary === (p.timetable?.length ? PRICE_SUMMARY : PRIVATE_LESSONS_PRICE), p.priceSummary);
-  if (p.timetable?.length) check(`${p.id}: enrollmentStatus set (owner D11)`, p.enrollmentStatus === "forming");
+  // Re-pinned for backlog #111: a program with fixed classes is one whose
+  // groups run classes, set or not; the timetable is empty while the groups
+  // carry no times (owner, 2026-11-30).
+  const runsClasses = groupsForProgram(p.slug).some((g) => g.status !== "arranged");
+  check(`${p.id}: priceSummary from the constants`, p.priceSummary === (runsClasses ? PRICE_SUMMARY : PRIVATE_LESSONS_PRICE), p.priceSummary);
+  if (runsClasses) check(`${p.id}: enrollmentStatus set (owner D11)`, p.enrollmentStatus === "forming");
 }
 const listedPlates = listedPrograms.map((p) => p.plate).filter((id) => id !== "court");
 check("listed programs never share a plate", new Set(listedPlates).size === listedPlates.length);
@@ -118,12 +122,19 @@ check("Youth Bootcamps spans 1.0–7.0 (Beginner, Novice and High Performance ta
 check("High Performance group is tagged High Performance (5.0–7.0)", groupById("high-performance")?.level === 5 && tierById(5).levelMin === 5 && tierById(5).levelMax === 7);
 check("the quiz map still sends competitive → Intermediate, and the recommender puts High Performance first by approval (D4, 2026-10-13)", tierForLevel(3)?.name === "Intermediate" && groupById("high-performance")?.joining === "approval");
 check("Adult Bootcamps spans 1.0–4.5 (Beginner, Intermediate and Advanced tags)", byId["bootcamps"].levelMin === 1.0 && byId["bootcamps"].levelMax === 4.5);
-check("Adult 4:00 Beginner, 5:00 Intermediate, 6:00 Advanced", byId["bootcamps"].timetable?.map((s) => s.level).join("|") === "1|3|4");
-check("Youth 12:00 Beginner, 1:00 Novice, 2:00 High Performance", byId["youth-programs"].timetable?.map((s) => s.level).join("|") === "1|2|5");
+// Re-pinned for backlog #111 (owner, 2026-11-30): the groups carry no class
+// time, so the levels read in lineup order and the timetables are empty;
+// they read "Adult 4:00 Beginner, 5:00 Intermediate, 6:00 Advanced" and
+// "Youth 12:00 Beginner, 1:00 Novice, 2:00 High Performance".
+check("Adult groups: Beginner, Intermediate, Advanced, in lineup order", groupsForProgram("bootcamps").map((g) => g.level).join("|") === "1|3|4");
+check("Youth groups: Beginner, Novice, High Performance, in lineup order", groupsForProgram("youth-programs").map((g) => g.level).join("|") === "1|2|5");
+check("no group carries a class time, so no timetable has a slot", byId["bootcamps"].timetable?.length === 0 && byId["youth-programs"].timetable?.length === 0);
 check("Private Lessons all levels 1.0–7.0", byId["private-lessons"].levelMin === 1.0 && byId["private-lessons"].levelMax === 7.0 && groupById("private-lessons")?.level === null);
 check("Private Lessons is any age", ageBandsLabel(byId["private-lessons"].ageBands) === "Any age");
 // The recommender and the structured data match these strings; keep them.
-check("slot group strings are the level-led group names", byId["bootcamps"].timetable?.map((s) => s.group).join("|") === "Beginner Adult Bootcamp|Intermediate Adult Bootcamp|Advanced Adult Bootcamp" && byId["youth-programs"].timetable?.map((s) => s.group).join("|") === "Beginner Junior Bootcamp|Novice Youth Bootcamp|High Performance Youth Bootcamp");
+// Re-pinned for backlog #111: it read the timetable's group strings, which
+// are gone with the times; the names are the groups' own.
+check("the group names are level-led", groupsForProgram("bootcamps").map((g) => g.name).join("|") === "Beginner Adult Bootcamp|Intermediate Adult Bootcamp|Advanced Adult Bootcamp" && groupsForProgram("youth-programs").map((g) => g.name).join("|") === "Beginner Junior Bootcamp|Novice Youth Bootcamp|High Performance Youth Bootcamp");
 check("the retired High Performance entry is unlisted and keeps its plate", byId["high-performance"].unlisted === true && byId["high-performance"].plate === "high-performance");
 
 // ── Age band helpers ────────────────────────────────────────────────────────
@@ -281,13 +292,30 @@ check("emphasis is bootcamps only", plateVariant({ plate: "youth-programs", focu
 const adult = byId["bootcamps"];
 const youth = byId["youth-programs"];
 const cohort = (day: "Sat" | "Sun", start: string) => ({ sessions: [{ day, start, end: "19:00" }] });
-check("artFocusForCohort: Sun 16:00 → 0", artFocusForCohort(adult, cohort("Sun", "16:00")) === 0);
-check("artFocusForCohort: Sun 17:00 → 1", artFocusForCohort(adult, cohort("Sun", "17:00")) === 1);
-check("artFocusForCohort: Sun 18:00 → 2", artFocusForCohort(adult, cohort("Sun", "18:00")) === 2);
-check("artFocusForCohort: Sat → null", artFocusForCohort(adult, cohort("Sat", "16:00")) === null);
-check("artFocusForCohort: no match → null", artFocusForCohort(adult, cohort("Sun", "19:00")) === null);
+// Re-pinned for backlog #111 (owner, 2026-11-30): the planned classes carry
+// no time, so a block's time lights no planned class, and its plate lights
+// its class by its level instead (emphasis by tier). The matching itself is
+// pinned on a program with the old Sunday classes.
+const timed = {
+  ...adult,
+  timetable: [
+    { day: "Sunday" as const, time: "4:00–5:00 pm", group: "Beginner Adult Bootcamp", level: 1 as const },
+    { day: "Sunday" as const, time: "5:00–6:00 pm", group: "Intermediate Adult Bootcamp", level: 3 as const },
+    { day: "Sunday" as const, time: "6:00–7:00 pm", group: "Advanced Adult Bootcamp", level: 4 as const },
+  ],
+};
+check("artFocusForCohort: Sun 16:00 → 0 on a timetable with Sunday classes", artFocusForCohort(timed, cohort("Sun", "16:00")) === 0);
+check("artFocusForCohort: Sun 17:00 → 1 on it", artFocusForCohort(timed, cohort("Sun", "17:00")) === 1);
+check("artFocusForCohort: Sun 18:00 → 2 on it", artFocusForCohort(timed, cohort("Sun", "18:00")) === 2);
+check("artFocusForCohort: Sat → null", artFocusForCohort(timed, cohort("Sat", "16:00")) === null);
+check("artFocusForCohort: no match → null", artFocusForCohort(timed, cohort("Sun", "19:00")) === null);
 check("artFocusForCohort: not bootcamps → null", artFocusForCohort(youth, cohort("Sat", "12:00")) === null);
 check("artFocusForCohort: no sessions → null", artFocusForCohort(adult, { sessions: [] }) === null);
+check("the planned Adult Bootcamps has no class times, so a block's time lights none", artFocusForCohort(adult, cohort("Sun", "17:00")) === null);
+check(
+  "…and an Intermediate block's plate lights its class by its level",
+  plateVariant({ plate: "bootcamps", levelMin: 3, levelMax: 3.5, focusSlot: artFocusForCohort(adult, cohort("Sun", "17:00")) }).emphasis === 1
+);
 
 // ── Surfaces and the retired files ──────────────────────────────────────────
 console.log("Surfaces");

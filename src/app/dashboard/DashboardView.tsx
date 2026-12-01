@@ -11,7 +11,7 @@ import {
   type PlayerRecord,
 } from "@/lib/players";
 import { AGE_BAND_LABELS } from "@/lib/ageBand";
-import { locationForCohort } from "@/content/locations";
+import { placeForCohort, placeName } from "@/content/locations";
 import { programGroups } from "@/content/programs";
 import {
   formatTierLevel,
@@ -332,7 +332,9 @@ function PlayerChips({ group, notes }: { group: EnrolledGroup; notes: string[] }
 }
 
 function GroupFacts({ group }: { group: EnrolledGroup }) {
-  const club = group.cohort ? locationForCohort(group.cohort)?.name : null;
+  // The block's own place (owner, 2026-11-30): the club its note names, the
+  // note as typed, or "Location to be announced"; never a default club.
+  const place = group.cohort ? placeForCohort(group.cohort) : null;
   return (
     <ul role="list" className="mt-2 space-y-1 text-sm text-white/75">
       {group.dates && (
@@ -347,10 +349,10 @@ function GroupFacts({ group }: { group: EnrolledGroup }) {
           {keepWhole(group.days)}
         </li>
       )}
-      {club && (
-        <li className="flex items-start gap-2">
+      {place && (
+        <li className={`flex items-start gap-2 ${place.kind === "unset" ? "text-white/60" : ""}`.trim()}>
           <PinIcon className={FACT_GLYPH} />
-          {club}
+          <span className="min-w-0 break-words">{placeName(place)}</span>
         </li>
       )}
     </ul>

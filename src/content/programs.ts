@@ -1,16 +1,16 @@
 import type { Program, ProgramGroup, TimetableSlot } from "@/types/program";
 import { ageBandsLabel, type AgeBand } from "@/lib/ageBand";
-import { formatClassTime, twelveHourStart } from "@/lib/programCatalog";
+import { TIMES_TO_BE_ANNOUNCED, formatClassTime } from "@/lib/programCatalog";
 import { LEVEL_MAX, LEVEL_MIN, tierById, type TierId } from "@/lib/tiers";
 
 // The catalog (owner, 2026-10-12): three programs — Youth Bootcamps, Adult
 // Bootcamps and Private Lessons — and the groups inside them, each group its
-// own card with an age range, one level tag (owner, 2026-10-13), a class
-// time, a price and a status. High Performance is a youth group; Kids' Summer
-// Camp left the catalog (src/lib/programRedirects.ts keeps both old URLs
-// landing). The group lineup is the one editable list below; every program's
-// timetable, level span and schedule line is derived from it. Homepage cards
-// are the listed programs in this order.
+// own card with an age range, one level tag (owner, 2026-10-13), a price and
+// a status. High Performance is a youth group; Kids' Summer Camp left the
+// catalog (src/lib/programRedirects.ts keeps both old URLs landing). The
+// group lineup is the one editable list below; every program's timetable,
+// level span and schedule line is derived from it. Homepage cards are the
+// listed programs in this order.
 
 // Cohort length and price, one setting (backlog #27, owner 2026-10-03). Every
 // page, email, metadata line and the admin new-cohort default reads these.
@@ -214,13 +214,17 @@ const CLASS_INCLUDES = [
 // One level per group and a level-led title, "{Level} {Audience} Bootcamp"
 // (owner: "Just one tag for each program, e.g. Intermediate Adult bootcamp.
 // The date is embedded in the card, it is not the main focus"). Youth
-// Bootcamps, Saturdays: Beginner Junior Bootcamp 7–10 at 12:00; Novice Youth
-// Bootcamp 11–15 at 1:00; High Performance Youth Bootcamp 12–17 at 2:00 (by
-// approval). Adult Bootcamps, Sundays, 16 and up: Beginner at 4:00,
-// Intermediate at 5:00, Advanced at 6:00. Private Lessons: any age and level,
-// by arrangement. Every group trains at Newtonbrook Tennis Club, our one
-// location today (owner, 2026-10-12; src/content/locations.ts). The ids stay
-// as they were, so anchors, redirects and the quiz's links keep landing.
+// Bootcamps: Beginner Junior Bootcamp 7–10; Novice Youth Bootcamp 11–15;
+// High Performance Youth Bootcamp 12–17 (by approval). Adult Bootcamps, 16
+// and up: Beginner, Intermediate, Advanced. Private Lessons: any age and
+// level, by arrangement.
+//
+// No group carries a place, a day or a time (owner, 2026-11-30: the season
+// is winter, the club and the times are not decided, and only a group he
+// opens shows a place and times). Each card reads them as to be announced until a
+// block the coach opens shows its own (src/lib/groupBlocks.ts); the fall
+// lineup's club, Saturdays and Sundays are gone. The ids stay as they were,
+// so anchors, redirects and the quiz's links keep landing.
 
 /** "Intermediate Adult Bootcamp": the level-led title of a bootcamp group. */
 export function bootcampTitle(level: TierId, audience: "Junior" | "Youth" | "Adult"): string {
@@ -249,14 +253,14 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "youth-7-10",
     programSlug: "youth-programs",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(1, "Junior"),
     ageMin: 7,
     ageMax: 10,
     level: 1,
-    day: "Saturday",
-    start: "12:00",
-    end: "13:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     joining: "open",
@@ -264,14 +268,14 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "youth-11-15",
     programSlug: "youth-programs",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(2, "Youth"),
     ageMin: 11,
     ageMax: 15,
     level: 2,
-    day: "Saturday",
-    start: "13:00",
-    end: "14:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     joining: "open",
@@ -282,14 +286,14 @@ export const programGroups: ProgramGroup[] = [
     // note say what the group is, so the tier and the group never blur.
     id: "high-performance",
     programSlug: "youth-programs",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(5, "Youth"),
     ageMin: 12,
     ageMax: 17,
     level: 5,
-    day: "Saturday",
-    start: "14:00",
-    end: "15:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     // By approval (owner, 2026-10-12): the quiz, then our coaches' yes.
@@ -299,14 +303,14 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "adult-newer",
     programSlug: "bootcamps",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(1, "Adult"),
     ageMin: 16,
     ageMax: null,
     level: 1,
-    day: "Sunday",
-    start: "16:00",
-    end: "17:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     joining: "open",
@@ -314,14 +318,14 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "adult-intermediate",
     programSlug: "bootcamps",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(3, "Adult"),
     ageMin: 16,
     ageMax: null,
     level: 3,
-    day: "Sunday",
-    start: "17:00",
-    end: "18:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     joining: "open",
@@ -329,14 +333,14 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "adult-advanced",
     programSlug: "bootcamps",
-    locationId: "newtonbrook",
+    locationId: null,
     name: bootcampTitle(4, "Adult"),
     ageMin: 16,
     ageMax: null,
     level: 4,
-    day: "Sunday",
-    start: "18:00",
-    end: "19:00",
+    day: null,
+    start: null,
+    end: null,
     price: GROUP_PRICE,
     status: "forming",
     joining: "open",
@@ -344,7 +348,7 @@ export const programGroups: ProgramGroup[] = [
   {
     id: "private-lessons",
     programSlug: "private-lessons",
-    locationId: "newtonbrook",
+    locationId: null,
     name: "One-to-one coaching",
     ageMin: null,
     ageMax: null,
@@ -370,7 +374,10 @@ export function groupById(id: string): ProgramGroup | undefined {
 
 // ─── Derived from the groups ─────────────────────────────────────────────────
 
-/** One timetable slot per scheduled group, in lineup order. */
+/**
+ * One timetable slot per group with a set day and time, in lineup order:
+ * none while the lineup sets no times (owner, 2026-11-30).
+ */
 function timetableFor(slug: string): TimetableSlot[] {
   return groupsForProgram(slug).flatMap((g) =>
     g.day && g.start && g.end
@@ -395,20 +402,16 @@ function spanFor(slug: string): { levelMin: number; levelMax: number } {
   };
 }
 
-/** "12:00, 1:00 and 2:00": the class starts of a program's groups. */
-function startsFor(slug: string): string {
-  const starts = groupsForProgram(slug).flatMap((g) => (g.start ? [twelveHourStart(g.start)] : []));
-  if (starts.length <= 1) return starts[0] ?? "";
-  return `${starts.slice(0, -1).join(", ")} and ${starts[starts.length - 1]}`;
-}
-
 /**
- * "Six-week cohorts · Saturdays 12:00, 1:00 and 2:00": the cohort length,
- * then the groups' own day and starts. No class length and no classes a week.
+ * "Six-week cohorts · Days and times to be announced": the cohort length,
+ * then the class days and times, which the lineup does not set (owner,
+ * 2026-11-30). A block the coach opens shows its own on its card, and a
+ * program page's line reads the cards (cardsScheduleLine,
+ * src/lib/groupBlocks.ts). No class length and no classes a week.
  */
-function scheduleFor(slug: string, day: string): string {
+function scheduleFor(): string {
   const cohorts = `${COHORT_LENGTH_ADJ} cohorts`;
-  return `${cohorts.charAt(0).toUpperCase()}${cohorts.slice(1)} · ${day}s ${startsFor(slug)}`;
+  return `${cohorts.charAt(0).toUpperCase()}${cohorts.slice(1)} · ${TIMES_TO_BE_ANNOUNCED}`;
 }
 
 export const programs: Program[] = [
@@ -450,7 +453,7 @@ export const programs: Program[] = [
     levelNote: "Groups by age and level, from a first season to the competitive track",
     priceSummary: PRICE_SUMMARY,
     enrollmentStatus: "forming",
-    schedule: scheduleFor("youth-programs", "Saturday"),
+    schedule: scheduleFor(),
     priceCents: COHORT_TOTAL_CENTS,
     currency: "CAD",
     ageGroup: ageBandsLabel(YOUTH_BANDS),
@@ -495,7 +498,7 @@ export const programs: Program[] = [
     // levels the groups carry, and a note can only repeat them or overreach.
     priceSummary: PRICE_SUMMARY,
     enrollmentStatus: "forming",
-    schedule: scheduleFor("bootcamps", "Sunday"),
+    schedule: scheduleFor(),
     priceCents: COHORT_TOTAL_CENTS,
     currency: "CAD",
     ageGroup: ageBandsLabel(ADULT_BANDS),
@@ -542,8 +545,8 @@ export const programs: Program[] = [
     id: "high-performance",
     slug: "high-performance",
     title: "High Performance",
-    description: "The competitive track, now a Saturday group inside Youth Bootcamps.",
-    longDescription: "The competitive track, now a Saturday group inside Youth Bootcamps.",
+    description: "The competitive track, now a group inside Youth Bootcamps.",
+    longDescription: "The competitive track, now a group inside Youth Bootcamps.",
     type: "Group bootcamp",
     unlisted: true,
     ctaText: "View Program",

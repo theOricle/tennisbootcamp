@@ -1,17 +1,21 @@
 import Link from "next/link";
 import { coaches } from "@/content/coaches";
-import { locations } from "@/content/locations";
-import { MapLink, PinIcon } from "@/components/locations/LocationLine";
+import { WHERE_WE_TRAIN_CITY, WHERE_WE_TRAIN_LINE } from "@/content/locations";
+import { PinIcon } from "@/components/locations/LocationLine";
 import { PersonIcon } from "@/components/ui/icons";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
 
 // Where and who (owner-approved design, 2026-11-17): the home page's two
-// plain columns on hairlines, no boxes. "Where we train": the club's name
-// and area from src/content/locations.ts and the map link (a Google Maps
-// search; no street address is published). "Coaching": the lead coach's
-// name and title from src/content/coaches.ts, the one place the home page
-// names a coach (voice.md, staff wording), and the way to About, where the
-// rest is said. Sets no gutter or page width: the page's Container does.
+// plain columns on hairlines, no boxes. "Where we train": the city, and how
+// a group's place is set: since the owner's word of 2026-11-30 no group
+// trains at a club by default, and each group's card names its location
+// once our coaches choose it (a block the coach opens; src/lib/groupBlocks.ts),
+// so the column names no club and draws no map link. It reads no cohort, so
+// it says only what is true whether or not a group has a place yet.
+// "Coaching": the lead coach's name and title from src/content/coaches.ts,
+// the one place the home page names a coach (voice.md, staff wording), and
+// the way to About, where the rest is said. Sets no gutter or page width:
+// the page's Container does.
 
 const LABEL = "flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-white/60";
 const LABEL_GLYPH = "h-4 w-4 shrink-0 text-[#B4E655]";
@@ -22,20 +26,15 @@ export function WhereAndWho() {
   const lead = coaches[0];
   return (
     <div className="grid border-y border-white/10 md:grid-cols-2">
-      <section aria-labelledby="where-we-train" className="pb-3 pt-[22px] md:pb-5 md:pt-[30px]">
+      {/* No map link under the line now, so the column keeps the room the
+          link's 44px row gave it above the hairline on a phone. */}
+      <section aria-labelledby="where-we-train" className="pb-6 pt-[22px] md:pb-5 md:pt-[30px]">
         <h2 id="where-we-train" className={LABEL}>
           <PinIcon className={LABEL_GLYPH} />
           Where we train
         </h2>
-        {locations.map((location) => (
-          <div key={location.id}>
-            <p className={NAME}>{location.name}</p>
-            <p className={DETAIL}>{location.area}</p>
-            <p>
-              <MapLink location={location} className={TEXT_LINK_LIME} />
-            </p>
-          </div>
-        ))}
+        <p className={NAME}>{WHERE_WE_TRAIN_CITY}</p>
+        <p className={DETAIL}>{WHERE_WE_TRAIN_LINE}</p>
       </section>
 
       {lead && (

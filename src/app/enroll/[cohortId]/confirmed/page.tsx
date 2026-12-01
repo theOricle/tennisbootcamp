@@ -5,7 +5,7 @@ import { programs } from "@/content/programs";
 import { getCohortById } from "@/lib/cohortsDb";
 import { blockFacts, groupForBlock } from "@/lib/groupBlocks";
 import { isYouthGroup } from "@/lib/enrollPlayers";
-import { locationForCohort } from "@/content/locations";
+import { UNSET_PLACE_VALUE, placeForCohort } from "@/content/locations";
 import { createClient } from "@/lib/supabase/server";
 import { cardPaymentIsTest } from "@/lib/payments";
 import { enrollConfirmation, otherPlayerLine } from "@/lib/paymentConfirmation";
@@ -50,7 +50,8 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
   if (!cohort) notFound();
 
   const program = programs.find((p) => p.id === cohort.programId);
-  const location = locationForCohort(cohort);
+  // The block's own place (owner, 2026-11-30): never a default club.
+  const place = placeForCohort(cohort);
   // The rows read as the block's group card reads (backlog #88): the group
   // by its card's name, never the coach's block label, its dates from the
   // first class to the last and its class days in the card's own style.
@@ -147,17 +148,24 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
 
           {/* Enrollment detail box */}
           <div className="mt-6 divide-y divide-white/10 rounded-xl border border-white/10 bg-white/5 text-sm">
-            {/* Where the cohort trains (owner, 2026-10-12): the club and its area,
-                first, as on the enroll summary. */}
-            {location && (
-              <div className="flex justify-between gap-4 px-4 py-3">
-                <span className="text-white/60">Location</span>
-                <span className="max-w-[60%] text-right">
-                  <span className="block font-medium text-white">{location.name}</span>
-                  <span className="block text-white/70">{location.area}</span>
-                </span>
-              </div>
-            )}
+            {/* Where the cohort trains (owner, 2026-10-12), first, as on the
+                enroll summary: the club its note names and its area, the
+                note as typed, or to be announced (owner, 2026-11-30). */}
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-white/60">Location</span>
+              <span className="max-w-[60%] break-words text-right">
+                {place.kind === "club" ? (
+                  <>
+                    <span className="block font-medium text-white">{place.location.name}</span>
+                    <span className="block text-white/70">{place.location.area}</span>
+                  </>
+                ) : (
+                  <span className="block font-medium text-white">
+                    {place.kind === "note" ? place.text : UNSET_PLACE_VALUE}
+                  </span>
+                )}
+              </span>
+            </div>
             <div className="flex justify-between gap-4 px-4 py-3">
               <span className="text-white/60">Group</span>
               <span className="text-right font-medium text-white">{group?.name ?? program?.title ?? cohort.programId}</span>

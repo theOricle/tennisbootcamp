@@ -206,8 +206,11 @@ console.log("gateRefusal — what a refused route answers");
 
 console.log("approvalRefusal — the page's by-approval gate, run again by both payment routes");
 {
-  // A public cohort that trains in a group: the group's program, level band
-  // (the rule since backlog #85: program and level) and class.
+  // A public cohort that trains in a group: the group's program and level
+  // band (the rule since backlog #85: program and level), with a class of its
+  // own. Re-pinned for backlog #111: it took the group's planned class, and
+  // the planned groups carry no day or time now (owner, 2026-11-30), so the
+  // sample block brings its own, as a block the coach opens does.
   const inGroup = (g: ProgramGroup, overrides: Partial<Cohort> = {}) =>
     cohort({
       id: `coh_${g.id}`,
@@ -215,7 +218,7 @@ console.log("approvalRefusal — the page's by-approval gate, run again by both 
       levelMin: tierById(g.level!).levelMin,
       levelMax: tierById(g.level!).levelMax,
       visibility: "public",
-      sessions: [{ day: g.day!.slice(0, 3) as Cohort["sessions"][number]["day"], start: g.start!, end: g.end! }],
+      sessions: [{ day: "Sat", start: "12:00", end: "13:00" }],
       ...overrides,
     });
   const hp = groupById("high-performance")!;

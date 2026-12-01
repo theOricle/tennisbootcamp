@@ -28,7 +28,6 @@ import { isAgeBand, type AgeBand } from "@/lib/ageBand";
 import { hasAnyAvailability } from "@/lib/availability";
 import { hasLevel, TIERS } from "@/lib/tiers";
 import { catalogTierFor } from "@/lib/level";
-import { defaultLocation } from "@/content/locations";
 
 /** The device flag's cookie, also its localStorage key. First-party, functional. */
 export const QUIZ_FLAG_COOKIE = "tb_quiz";
@@ -211,15 +210,14 @@ export function accountQuizStatus(players: readonly QuizEvidencePlayer[]): QuizS
 // ─── Where a quiz-taker goes next ────────────────────────────────────────────
 
 /**
- * The catalog filtered to the player's age band and likely tier, with the
- * location named (item N: "quiz-taken 'matched groups' links should include
- * ?location=newtonbrook"). /programs itself stays canonical for everyone
- * else; this link is a personal one.
+ * The catalog filtered to the player's age band and likely tier. It named
+ * the one club too (item N, "?location=newtonbrook") until the owner's word
+ * of 2026-11-30: no group trains at a club by default now, so a location in
+ * the link would hide the planned groups. /programs itself stays canonical
+ * for everyone else; this link is a personal one.
  */
 export function matchedGroupsHref(ageBand: AgeBand | null, tierSlug: string | null): string {
   const params = new URLSearchParams();
-  const location = defaultLocation();
-  if (location) params.set("location", location.id);
   if (ageBand) params.set("age", AGE_BAND_QUERIES[ageBand].value);
   if (tierSlug && TIERS.some((t) => t.slug === tierSlug)) params.set("level", tierSlug);
   const qs = params.toString();

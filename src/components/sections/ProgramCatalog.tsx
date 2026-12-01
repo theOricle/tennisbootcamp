@@ -4,15 +4,19 @@ import Link from "next/link";
 import { Suspense, useId, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import type { Program, ProgramGroup } from "@/types/program";
+import type { TrainingLocation } from "@/types/location";
 import { cardsProgramLine, type BlockFacts, type GroupCard } from "@/lib/groupBlocks";
+import { isArrangedGroup } from "@/lib/programCatalog";
 import { TIERS } from "@/lib/tiers";
 import {
   AGE_BAND_QUERIES,
   EXACT_AGES,
   ageQueryFor,
+  catalogLocations,
   catalogQueryString,
   clearFilters,
   closestGroups,
+  effectiveCatalogQuery,
   exactAgeQuery,
   filterGroups,
   initialCatalogQuery,
@@ -24,7 +28,6 @@ import {
 } from "@/lib/programFilters";
 import { GROUPS_ANCHOR, QUIZ_CTA_LABEL } from "@/lib/mainAction";
 import { RIGHT_GROUP_PROMISE } from "@/content/programs";
-import { locations } from "@/content/locations";
 import { Container } from "@/components/layout/Container";
 import { TrackedLink } from "@/components/ui/TrackedButton";
 import { INLINE_LIME_LINK, PADDED_INLINE_LINK, QuizSideLine } from "@/components/ui/MainAction";
@@ -34,13 +37,16 @@ import { ArrangedGroupRow, ProgramGroupCard } from "./ProgramGroupCard";
 
 // The /programs catalog (owner, 2026-10-12; the simpler page, owner-approved
 // design 2026-11-17). The header band carries the page's title and lead (the
-// page passes them in), then three labelled dropdowns in one row — Location
+// page passes them in), then the labelled dropdowns in one row — Location
 // first ("People need to choose location first"), Player's age, Level — the
-// five levels as one strip, and the quiz as a side line. Under the band,
-// every group at the chosen location under its program's heading row: a
-// card per open block, or per planned group with none ("Dates coming soon";
-// src/lib/groupBlocks.ts, owner 2026-11-19), and one row for a group booked
-// by arrangement (private lessons).
+// five levels as one strip, and the quiz as a side line. The Location
+// dropdown offers the clubs the open blocks name, and is not drawn while
+// they name none (owner, 2026-11-30: a group's place comes only from a block
+// the coach opens), so no dropdown offers a choice with nothing behind it.
+// Under the band, every group at the chosen location under its program's
+// heading row: a card per open block, or per planned group with none ("Dates
+// coming soon"; src/lib/groupBlocks.ts, owner 2026-11-19), and one row for a
+// group booked by arrangement (private lessons).
 //
 // The filters are carried in the URL (?location=…&age=14&level=intermediate)
 // so a filtered list can be shared and the quiz result can link to one. The
@@ -93,47 +99,59 @@ function Chevron() {
   );
 }
 
+// The row with the Location dropdown: the location on a row of its own on
+// phones, all three in one row from md. Without it (no open block names a
+// club), Age and Level keep their own widths, side by side at every size.
+const FILTERS_WITH_LOCATION =
+  "mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:grid-cols-[1.75fr_0.9fr_1fr] md:gap-4 lg:grid-cols-[1.5fr_1fr_1fr]";
+const FILTERS_WITHOUT_LOCATION =
+  "mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:max-w-[480px] md:grid-cols-2 md:gap-4";
+
 /**
- * Three labelled dropdowns: the location on a row of its own on phones, all
- * three in one row from md. On phones the Level column is the wider of the
- * two under it (11 to 14), so the longest level and the longest age band
- * both show whole. While there is one location it is the only option,
- * already chosen; a second one adds "All locations".
+ * The labelled dropdowns. On phones the Level column is the wider of the two
+ * under the location (11 to 14), so the longest level and the longest age
+ * band both show whole. The Location dropdown offers every location, then
+ * each club an open block names (`offered`, catalogLocations), and is not
+ * drawn while there is none.
  */
 function Filters({
   query,
+  offered,
   onChange,
 }: {
   query: CatalogQuery;
+  offered: readonly TrainingLocation[];
   onChange: (next: CatalogQuery) => void;
 }) {
   const locationId = useId();
   const ageId = useId();
   const levelId = useId();
   return (
-    <fieldset className="mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:grid-cols-[1.75fr_0.9fr_1fr] md:gap-4 lg:grid-cols-[1.5fr_1fr_1fr]">
+    <fieldset className={offered.length > 0 ? FILTERS_WITH_LOCATION : FILTERS_WITHOUT_LOCATION}>
       <legend className="sr-only">Filter the groups</legend>
-      <div className="col-span-2 min-w-0 md:col-span-1">
-        <label htmlFor={locationId} className={FIELD_LABEL}>
-          Location
-        </label>
-        <div className="relative">
-          <select
-            id={locationId}
-            value={query.location?.id ?? ""}
-            onChange={(e) => onChange({ ...query, location: locationQueryFor(e.target.value) })}
-            className={SELECT_CLASS}
-          >
-            {locations.length > 1 && <option value="">All locations</option>}
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name} · {l.locality}
-              </option>
-            ))}
-          </select>
-          <Chevron />
+      {offered.length > 0 && (
+        <div className="col-span-2 min-w-0 md:col-span-1">
+          <label htmlFor={locationId} className={FIELD_LABEL}>
+            Location
+          </label>
+          <div className="relative">
+            <select
+              id={locationId}
+              value={query.location?.id ?? ""}
+              onChange={(e) => onChange({ ...query, location: locationQueryFor(e.target.value) })}
+              className={SELECT_CLASS}
+            >
+              <option value="">All locations</option>
+              {offered.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name} · {l.locality}
+                </option>
+              ))}
+            </select>
+            <Chevron />
+          </div>
         </div>
-      </div>
+      )}
       <div className="min-w-0">
         <label htmlFor={ageId} className={FIELD_LABEL}>
           Player&apos;s age
@@ -265,7 +283,11 @@ export function ProgramCatalogView({
   const groups = cards.map((c) => c.group);
   const blocks = new Map(cards.map((c) => [c.group.id, c.block] as const));
   const blockOf = (id: string) => blocks.get(id) ?? null;
-  const matching = filterGroups(groups, query);
+  // The clubs the open blocks name; a chosen one no group trains at yet (an
+  // old link) lists every group instead of none.
+  const offered = catalogLocations(groups);
+  const applied = effectiveCatalogQuery(query, offered);
+  const matching = filterGroups(groups, applied);
   const sections = programs
     .map((program) => ({
       program,
@@ -274,11 +296,11 @@ export function ProgramCatalogView({
       shown: matching.filter((g) => g.programSlug === program.slug),
     }))
     .filter((s) => s.shown.length > 0);
-  const closest = closestGroups(groups, query);
+  const closest = closestGroups(groups, applied);
   // A group booked by arrangement (private lessons) takes every age and
-  // level, so it is always listed. "Nothing matches" means no group with a
-  // fixed class does, and none is near.
-  const noClassMatches = !matching.some((g) => g.day !== null) && closest.length === 0;
+  // level, so it is always listed. "Nothing matches" means no group that
+  // runs classes does, and none is near.
+  const noClassMatches = !matching.some((g) => !isArrangedGroup(g)) && closest.length === 0;
 
   return (
     <>
@@ -288,12 +310,12 @@ export function ProgramCatalogView({
       <div className="tb-gradient">
         <Container className="pb-1 pt-9 md:pb-2 md:pt-[60px]">
           {header}
-          <Filters query={query} onChange={onChange} />
+          <Filters query={applied} offered={offered} onChange={onChange} />
           {levels}
           <QuizSideLine source="programs-filters" className="mt-3.5" />
           {/* The results line, for screen readers: each change is announced. */}
           <p role="status" aria-live="polite" className="sr-only">
-            {resultsLine(matching.length, query)}
+            {resultsLine(matching.length, applied)}
           </p>
         </Container>
       </div>
@@ -302,10 +324,10 @@ export function ProgramCatalogView({
         {sections.map(({ program, all, shown }) => (
           <section key={program.slug} aria-labelledby={`catalog-${program.slug}`} className="pt-8 md:pt-11">
             <ProgramHeading program={program} cards={all} />
-            {shown.some((g) => g.day !== null) && (
+            {shown.some((g) => !isArrangedGroup(g)) && (
               <ul role="list" className={GROUP_GRID}>
                 {shown
-                  .filter((g) => g.day !== null)
+                  .filter((g) => !isArrangedGroup(g))
                   .map((g) => (
                     <li key={g.id} className="flex [&>*]:w-full">
                       {/* The program's title above is an h2, so each group is an h3 under it. */}
@@ -315,7 +337,7 @@ export function ProgramCatalogView({
               </ul>
             )}
             {shown
-              .filter((g) => g.day === null)
+              .filter((g) => isArrangedGroup(g))
               .map((g) => (
                 <div key={g.id} className="mt-3.5">
                   <ArrangedGroupRow group={g} source="programs-group" />
@@ -324,7 +346,7 @@ export function ProgramCatalogView({
           </section>
         ))}
 
-        <ClosestFit groups={closest} programs={programs} blockOf={blockOf} query={query} />
+        <ClosestFit groups={closest} programs={programs} blockOf={blockOf} query={applied} />
 
         {noClassMatches && (
           // The empty state says what is true and what happens next (voice.md):
@@ -347,7 +369,7 @@ export function ProgramCatalogView({
             </p>
             <button
               type="button"
-              onClick={() => onChange(clearFilters(query))}
+              onClick={() => onChange(clearFilters(applied))}
               className={`mt-1 inline-flex min-h-[44px] items-center rounded text-sm font-semibold text-white/70 underline-offset-2 transition-colors hover:text-white hover:underline ${FOCUS_RING}`}
             >
               Clear filters

@@ -7,9 +7,10 @@ import type { TierId } from "@/lib/tiers";
 export type ProgramType = "Group bootcamp" | "One-to-one coaching" | "Group Lessons";
 
 /**
- * A class day. The planned lineup trains on Saturdays and Sundays; a block
- * the coach builds may run on any day (src/types/cohort.ts SessionSlot), and
- * its card carries that day (src/lib/groupBlocks.ts).
+ * A class day. The planned lineup sets none (owner, 2026-11-30: the days and
+ * times are not decided); a block the coach builds may run on any day
+ * (src/types/cohort.ts SessionSlot), and its card carries that day
+ * (src/lib/groupBlocks.ts).
  */
 export type ClassDay = "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday";
 
@@ -33,10 +34,12 @@ export type GroupJoining = "open" | "approval";
 /**
  * One group a player can be placed in (owner, 2026-10-12; one level per
  * group and level-led titles, 2026-10-13): an age range, one level tag, a
- * class day and time, a price and a status. Groups are the unit the catalog
- * filters, the program pages list and the quiz points at; a program's
- * timetable and level span are derived from its groups, so the lineup lives
- * in one editable list in src/content/programs.ts.
+ * price and a status. Groups are the unit the catalog filters, the program
+ * pages list and the quiz points at; a program's timetable and level span
+ * are derived from its groups, so the lineup lives in one editable list in
+ * src/content/programs.ts. A planned group carries no place, day or time
+ * (owner, 2026-11-30: only a group the coach opens shows a place and times):
+ * the card of a block the coach opens carries its own.
  */
 export type ProgramGroup = {
   /** Stable id; also the card's anchor on the program page (#high-performance). */
@@ -44,11 +47,13 @@ export type ProgramGroup = {
   /** The program the group belongs to (Program.slug). */
   programSlug: string;
   /**
-   * Where the group trains (TrainingLocation.id in src/content/locations.ts;
-   * owner, 2026-10-12). Every group has one; a program's locations are its
-   * groups' locations.
+   * The club the group trains at (TrainingLocation.id in
+   * src/content/locations.ts), or null while none is set. A planned group
+   * has none (owner, 2026-11-30); a block's card carries the club its
+   * location note names (locationForCohort), and the /programs location
+   * filter reads it.
    */
-  locationId: string;
+  locationId: string | null;
   /**
    * The card title, level first (owner, 2026-10-13): "Beginner Junior
    * Bootcamp", "High Performance Youth Bootcamp", "Intermediate Adult
@@ -68,9 +73,13 @@ export type ProgramGroup = {
    * fit checks, never stored twice.
    */
   level: TierId | null;
-  /** The class day, or null when the time is arranged with the player. */
+  /**
+   * The class day: null while none is set (every planned group, owner
+   * 2026-11-30) and for a group whose time is arranged with the player
+   * (status "arranged"). A block's card carries its first class day.
+   */
   day: ClassDay | null;
-  /** 24-hour start and end ("12:00", "13:00"); null when arranged. */
+  /** 24-hour start and end ("12:00", "13:00"); null while unset, and when arranged. */
   start: string | null;
   end: string | null;
   /** The price in one line, from the constants in programs.ts only. */
@@ -168,7 +177,11 @@ export type Program = {
   ageGroup?: string;
   includes?: string[];
 
-  /** Weekend classes, one per group, derived from the groups (backlog #20). */
+  /**
+   * The weekly classes, one per group with a set day and time, derived from
+   * the groups (backlog #20). Empty while the lineup sets none (owner,
+   * 2026-11-30); unset for a program with no fixed class.
+   */
   timetable?: TimetableSlot[];
   /** The price with its mechanic, spelled out (ops/briefs/voice.md rule 2). */
   priceLine?: string;

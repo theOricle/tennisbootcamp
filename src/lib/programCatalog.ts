@@ -37,8 +37,10 @@ export type ProgramStatus = { kind: ProgramStatusKind; label: string };
 /**
  * This season's status chip. Precedence: coming soon, then the next public
  * cohort's start, then "Invite only", else "Groups forming" (owner D11). A
- * program with no fixed class (private lessons) shows no chip, as its group
- * shows none: the card's eyebrow and When row already read "By arrangement".
+ * program with no fixed class (private lessons) carries no season status and
+ * shows no chip, as its group shows none: the card's eyebrow and When row
+ * already read "By arrangement". It reads the status, never the timetable,
+ * which is empty while the lineup sets no times (owner, 2026-11-30).
  */
 export function programStatus(p: Program, nextCohort?: Cohort | null): ProgramStatus | null {
   if (p.comingSoon) return { kind: "coming-soon", label: "Coming Soon" };
@@ -46,9 +48,26 @@ export function programStatus(p: Program, nextCohort?: Cohort | null): ProgramSt
     return { kind: "next-cohort", label: `Next cohort ${formatStartDate(nextCohort.startDate)}` };
   }
   if (p.enrollmentStatus === "invite-only") return { kind: "invite-only", label: "Invite only" };
-  if (!p.timetable?.length) return null;
+  if (!p.enrollmentStatus) return null;
   return { kind: "forming", label: "Groups forming" };
 }
+
+/**
+ * Is the group booked by arrangement with the player (private lessons), as
+ * against a bootcamp group that runs classes? A planned bootcamp group has no
+ * day or time yet (owner, 2026-11-30), so this reads the group's status,
+ * never whether a day is set.
+ */
+export function isArrangedGroup(g: Pick<ProgramGroup, "status">): boolean {
+  return g.status === "arranged";
+}
+
+/**
+ * What a group shows where its class days and times go while none are set
+ * (owner, 2026-11-30): every planned group, until a block the coach opens
+ * shows its own.
+ */
+export const TIMES_TO_BE_ANNOUNCED = "Days and times to be announced";
 
 /**
  * A group card names how many spots are left at this many or fewer: the
@@ -173,7 +192,7 @@ export function groupAction(
 }
 
 /** What the eyebrow reads: the bands, the timetable's days, else the schedule line or the type. */
-export type EyebrowSource = Pick<Program, "ageBands" | "timetable" | "schedule" | "type">;
+export type EyebrowSource = Pick<Program, "ageBands" | "timetable" | "schedule" | "type" | "enrollmentStatus">;
 
 /** The class days a timetable runs on, in timetable order: ["Saturday"] or ["Sunday"]. */
 function timetableDays(p: EyebrowSource): string[] {
@@ -182,13 +201,20 @@ function timetableDays(p: EyebrowSource): string[] {
 
 /**
  * The line above a card's title, so it never repeats the title: "Juniors and
- * teens · Saturdays", "Adults · Sundays", "Any age · By arrangement". A program
- * with no timetable shows its schedule line (or its type) instead of days.
+ * teens · Saturdays", "Adults · Sundays", "Any age · By arrangement". A
+ * program that runs classes with no day set yet reads "Days and times to be
+ * announced" (owner, 2026-11-30); one with no fixed class shows its schedule
+ * line (or its type) instead of days.
  */
 export function programEyebrow(p: EyebrowSource): string {
   const audience = audienceLabel(p.ageBands);
   const days = timetableDays(p);
-  const when = days.length > 0 ? days.map((day) => `${day}s`).join(" and ") : p.schedule ?? p.type;
+  const when =
+    days.length > 0
+      ? days.map((day) => `${day}s`).join(" and ")
+      : p.enrollmentStatus
+        ? TIMES_TO_BE_ANNOUNCED
+        : p.schedule ?? p.type;
   return [audience, when].filter(Boolean).join(" · ");
 }
 
@@ -227,15 +253,20 @@ export function priceParts(text: string): [string] | [string, string] {
   return match ? [match[1], match[2]] : [text];
 }
 
-/** "Saturdays 12:00–1:00 pm", or "By arrangement" for a group with no fixed class. */
+/**
+ * "Saturdays 12:00–1:00 pm"; "By arrangement" for a group with no fixed
+ * class; "Days and times to be announced" while a group's are not set.
+ */
 export function formatGroupWhen(g: ProgramGroup): string {
-  if (!g.day || !g.start || !g.end) return "By arrangement";
+  if (isArrangedGroup(g)) return "By arrangement";
+  if (!g.day || !g.start || !g.end) return TIMES_TO_BE_ANNOUNCED;
   return `${g.day}s ${formatClassTime(g.start, g.end)}`;
 }
 
-/** "Sat 12:00": the group's day and start, for a one-line timetable. */
+/** "Sat 12:00": the group's day and start, for a one-line timetable; as formatGroupWhen when there is none. */
 export function formatGroupStart(g: ProgramGroup): string {
-  if (!g.day || !g.start) return "By arrangement";
+  if (isArrangedGroup(g)) return "By arrangement";
+  if (!g.day || !g.start) return TIMES_TO_BE_ANNOUNCED;
   return `${g.day.slice(0, 3)} ${twelveHourStart(g.start)}`;
 }
 
@@ -287,30 +318,44 @@ export function programWhoLabel(groups: readonly Pick<ProgramGroup, "ageMin" | "
   return agesLine(programAgeLabel(groups));
 }
 
-/** "Saturdays" · "Saturdays and Sundays" · "By arrangement": the days a program's groups train. */
-export function programDaysLabel(groups: readonly Pick<ProgramGroup, "day">[]): string {
-  const days = [...new Set(groups.flatMap((g) => (g.day ? [`${g.day}s`] : [])))];
-  return days.length > 0 ? days.join(" and ") : "By arrangement";
+/**
+ * "Saturdays" · "Saturdays and Sundays": the days a program's groups train,
+ * once every group that runs classes has its day; "Days and times to be
+ * announced" until then (owner, 2026-11-30: the planned lineup sets none);
+ * "By arrangement" for a program with no fixed class.
+ */
+export function programDaysLabel(groups: readonly Pick<ProgramGroup, "day" | "status">[]): string {
+  const classes = groups.filter((g) => !isArrangedGroup(g));
+  if (classes.length === 0) return "By arrangement";
+  if (!classes.every((g) => g.day !== null)) return TIMES_TO_BE_ANNOUNCED;
+  return [...new Set(classes.map((g) => `${g.day}s`))].join(" and ");
 }
 
 /**
  * Who and when in one line, for the home page's program card: "Ages 7–17 ·
- * Saturdays", "16 and up · Sundays", "Any age · By arrangement".
+ * Days and times to be announced" while the groups set none, "Ages 7–17 ·
+ * Saturdays" once they do, "Any age · By arrangement".
  */
-export function programWhoWhenLine(groups: readonly Pick<ProgramGroup, "ageMin" | "ageMax" | "day">[]): string {
+export function programWhoWhenLine(
+  groups: readonly Pick<ProgramGroup, "ageMin" | "ageMax" | "day" | "status">[]
+): string {
   return `${programWhoLabel(groups)} · ${programDaysLabel(groups)}`;
 }
 
 /**
  * The line beside a program's title on /programs: when, then who, for a
- * program with fixed classes ("Saturdays · ages 7–17", "Sundays · 16 and
- * up"); who and the level for one with none ("Any age · any level").
+ * program whose groups all have their day ("Saturdays · ages 7–17",
+ * "Sundays · 16 and up"); the ages alone while they do not ("Ages 7–17",
+ * "Ages 16 and up"), since each card under it says what is not set yet; who
+ * and the level for a program with no fixed class ("Any age · any level").
  */
 export function programHeadingLine(
-  groups: readonly Pick<ProgramGroup, "ageMin" | "ageMax" | "day" | "level">[]
+  groups: readonly Pick<ProgramGroup, "ageMin" | "ageMax" | "day" | "level" | "status">[]
 ): string {
   const who = programWhoLabel(groups);
-  if (groups.some((g) => g.day !== null)) {
+  const classes = groups.filter((g) => !isArrangedGroup(g));
+  if (classes.length > 0) {
+    if (!classes.every((g) => g.day !== null)) return agesChipLabel(groups);
     return `${programDaysLabel(groups)} · ${who.charAt(0).toLowerCase()}${who.slice(1)}`;
   }
   const tags = programLevelTags(groups);
@@ -386,9 +431,14 @@ export function formatClassDays(sessions: readonly Pick<SessionSlot, "day" | "st
   return [...byHours].map(([hours, days]) => `${joinDays(days)} ${hours}`).join(", ");
 }
 
-/** A planned group's own class day and time, short: "Saturdays 12–1pm"; "By arrangement" with no fixed class. */
-export function groupClassDays(g: Pick<ProgramGroup, "day" | "start" | "end">): string {
-  if (!g.day || !g.start || !g.end) return "By arrangement";
+/**
+ * A group's own class day and time, short: "Saturdays 12–1pm"; "Days and
+ * times to be announced" while none are set (every planned group, owner
+ * 2026-11-30); "By arrangement" with no fixed class.
+ */
+export function groupClassDays(g: Pick<ProgramGroup, "day" | "start" | "end" | "status">): string {
+  if (isArrangedGroup(g)) return "By arrangement";
+  if (!g.day || !g.start || !g.end) return TIMES_TO_BE_ANNOUNCED;
   return formatClassDays([{ day: g.day.slice(0, 3) as SessionSlot["day"], start: g.start, end: g.end }]);
 }
 
@@ -471,10 +521,11 @@ export function blockLevel(cohort: Pick<Cohort, "levelMin" | "levelMax">): TierI
  * payment routes (approvalRefusal, src/lib/enrollGate.ts) all read it, so a
  * card and its sign-up page always name the same group. A cohort's group is
  * the first in lineup order that matches; a group with no fixed class
- * (private lessons) never matches.
+ * (private lessons) never matches. It reads the group's status, never its
+ * day: a planned group has no day yet (owner, 2026-11-30).
  */
 export function cohortMatchesGroup(cohort: Pick<Cohort, "programId" | "levelMin" | "levelMax">, g: ProgramGroup): boolean {
-  return cohort.programId === g.programSlug && g.day !== null && g.level === blockLevel(cohort);
+  return cohort.programId === g.programSlug && !isArrangedGroup(g) && g.level === blockLevel(cohort);
 }
 
 /** What a card needs to know about one player on an account. */

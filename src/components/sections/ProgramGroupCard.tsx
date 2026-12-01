@@ -3,15 +3,15 @@ import type { ProgramGroup } from "@/types/program";
 import type { BlockFacts } from "@/lib/groupBlocks";
 import {
   DATES_COMING_SOON,
+  TIMES_TO_BE_ANNOUNCED,
   formatGroupWhen,
   groupAction,
-  groupClassDays,
   groupStatus,
   groupWhoLabel,
   priceParts,
   type GroupAction,
 } from "@/lib/programCatalog";
-import { locationById } from "@/content/locations";
+import { PLACE_TO_BE_ANNOUNCED, placeName } from "@/content/locations";
 import { ASK_ABOUT_LESSONS_HREF, CONTACT_EMAIL } from "@/content/programs";
 import { NEWSLETTER_ANCHOR } from "@/content/site";
 import { buttonClass } from "@/components/ui/Button";
@@ -31,11 +31,16 @@ import { StatusChip } from "./ProgramCard";
 // each with a small icon and no label: who (the ages), the dates (first
 // class to last, "Jan 11 – Feb 15", or "Dates coming soon"), the class days
 // and times ("Sundays 4–5pm", "Sundays and Wednesdays 4–5pm"), where (the
-// club's name). Then, on a hairline pinned to the bottom so sibling cards
-// line up, the price once (the whole price: the block's own total over its
-// own length, with its class count when it runs more than one class a week,
-// or for a group with no open block the constants in src/content/programs.ts;
-// never a per-session figure) and one button.
+// club the block's note names, or the note as typed). A planned group with
+// no open block carries no place, day or time (owner, 2026-11-30), so its
+// card reads "Days and times to be announced" and "Location to be
+// announced", muted like its "Dates coming soon"; so does a block whose
+// coach left no location note, on its where line. Then, on a hairline pinned
+// to the bottom so sibling cards line up, the price once (the whole price:
+// the block's own total over its own length, with its class count when it
+// runs more than one class a week, or for a group with no open block the
+// constants in src/content/programs.ts; never a per-session figure) and one
+// button.
 //
 // No rules on the card: the week-one promise, High Performance by approval
 // and the optional assessment are said once on the page, under "Good to
@@ -209,7 +214,9 @@ export function ProgramGroupCard({
   const dated = block !== null;
   const status = groupStatus(g, block?.seatsLeft, dated);
   const action = groupAction(g, status, dated, block?.dates);
-  const location = locationById(g.locationId);
+  // Where: the open block's own place (owner, 2026-11-30); none yet for a
+  // planned group, or for a block whose coach left no location note.
+  const placeSet = block !== null && block.place.kind !== "unset";
 
   return (
     <article
@@ -239,16 +246,15 @@ export function ProgramGroupCard({
           <CalendarIcon className={FACT_GLYPH} />
           {block ? <DateRange text={block.dates} /> : DATES_COMING_SOON}
         </li>
-        <li className="flex items-start gap-2">
+        <li className={`flex items-start gap-2 ${block ? "" : "text-white/60"}`.trim()}>
           <ClockIcon className={FACT_GLYPH} />
-          <ClassDays text={block ? block.days : groupClassDays(g)} />
+          {block ? <ClassDays text={block.days} /> : <span className="min-w-0">{TIMES_TO_BE_ANNOUNCED}</span>}
         </li>
-        {location && (
-          <li className="flex items-start gap-2">
-            <PinIcon className={FACT_GLYPH} />
-            {location.name}
-          </li>
-        )}
+        <li className={`flex items-start gap-2 ${placeSet ? "" : "text-white/60"}`.trim()}>
+          <PinIcon className={FACT_GLYPH} />
+          {/* A typed note shows as the coach typed it, and wraps anywhere it must. */}
+          <span className="min-w-0 break-words">{block ? placeName(block.place) : PLACE_TO_BE_ANNOUNCED}</span>
+        </li>
       </ul>
 
       {/* The foot, pinned to the bottom. Price left, button right; in the

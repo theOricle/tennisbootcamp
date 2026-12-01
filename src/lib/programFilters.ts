@@ -2,16 +2,17 @@
 // ("People need to choose location first"), then an age filter and a level
 // filter over the groups, carried in the URL
 // (?location=newtonbrook&age=14&level=intermediate) so a filtered list can be
-// shared and the quiz result can link to one. While there is one location it
-// is preselected and left out of the URL, so /programs stays the canonical
-// link; a second location makes the choice explicit. Pure and server-safe:
-// the client components read and write the URL, the page and the tests read
-// the rules here.
+// shared and the quiz result can link to one. Since the owner's word of
+// 2026-11-30 a group has a place only once a block the coach opens names a
+// club, so no location is preselected: the choice offers the clubs the cards
+// name (catalogLocations), and the page draws no location dropdown while
+// they name none. Pure and server-safe: the client components read and
+// write the URL, the page and the tests read the rules here.
 
 import { AGE_BAND_LABELS, type AgeBand } from "@/lib/ageBand";
 import { catalogTierFor } from "@/lib/level";
 import { tierBySlug, type Tier } from "@/lib/tiers";
-import { defaultLocation, locationById } from "@/content/locations";
+import { locationById, locations } from "@/content/locations";
 import type { ProgramGroup } from "@/types/program";
 import type { TrainingLocation } from "@/types/location";
 
@@ -76,15 +77,19 @@ export type CatalogQuery = { location: TrainingLocation | null; age: AgeQuery | 
 /** No location, no filter: every group. */
 export const EMPTY_QUERY: CatalogQuery = { location: null, age: null, tier: null };
 
-/** The catalog as a visitor first sees it: the default location chosen (the only one today), no filter. */
+/**
+ * The catalog as a visitor first sees it: every location, no filter. No club
+ * is preselected (owner, 2026-11-30): a group trains at one only once a
+ * block the coach opens names it.
+ */
 export function initialCatalogQuery(): CatalogQuery {
-  return { ...EMPTY_QUERY, location: defaultLocation() };
+  return { ...EMPTY_QUERY };
 }
 
-/** The query a URL carries. An unknown or missing location reads as the default; unknown filters read as "any". */
+/** The query a URL carries. An unknown or missing location reads as every location; unknown filters read as "any". */
 export function parseCatalogQuery(params: { get(name: string): string | null }): CatalogQuery {
   return {
-    location: locationQueryFor(params.get("location")) ?? defaultLocation(),
+    location: locationQueryFor(params.get("location")),
     age: ageQueryFor(params.get("age")),
     tier: tierQueryFor(params.get("level")),
   };
@@ -92,15 +97,36 @@ export function parseCatalogQuery(params: { get(name: string): string | null }):
 
 /**
  * "location=…&age=14&level=intermediate", or "" for the default view. Keys in
- * a fixed order, so equal queries share a URL; the preselected location is
- * left out, so /programs stays canonical while there is one location.
+ * a fixed order, so equal queries share a URL; with no location chosen and
+ * no filter, /programs itself, the canonical link.
  */
 export function catalogQueryString(q: CatalogQuery): string {
   const params = new URLSearchParams();
-  if (q.location && q.location.id !== defaultLocation()?.id) params.set("location", q.location.id);
+  if (q.location) params.set("location", q.location.id);
   if (q.age) params.set("age", q.age.value);
   if (q.tier) params.set("level", q.tier.slug);
   return params.toString();
+}
+
+/**
+ * The clubs the location dropdown offers: the ones these groups train at,
+ * in list order. A planned group trains at none (owner, 2026-11-30), so
+ * while no open block names a club the list is empty and the page draws no
+ * location dropdown at all, never a choice with nothing behind it.
+ */
+export function catalogLocations(groups: readonly Pick<ProgramGroup, "locationId">[]): TrainingLocation[] {
+  const ids = new Set(groups.flatMap((g) => (g.locationId ? [g.locationId] : [])));
+  return locations.filter((l) => ids.has(l.id));
+}
+
+/**
+ * The query as the list applies it: a chosen location counts only while it
+ * is one of the dropdown's clubs, so an old link to a club no group trains
+ * at yet lists every group instead of none.
+ */
+export function effectiveCatalogQuery(q: CatalogQuery, offered: readonly TrainingLocation[]): CatalogQuery {
+  if (!q.location || offered.some((l) => l.id === q.location?.id)) return q;
+  return { ...q, location: null };
 }
 
 /** "/programs" or "/programs?age=14&level=intermediate". */

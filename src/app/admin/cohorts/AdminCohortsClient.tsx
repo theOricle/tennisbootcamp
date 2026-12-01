@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Cohort } from "@/types/cohort";
 import { COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
-import { scheduledEndDate, addDaysISO } from "@/lib/makeup";
 import { blockScheduleParts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
+import { seasonEndWarning } from "@/lib/seasonEnd";
 import { TierLine, TierRangeBadges } from "@/components/tiers";
 import { LEVEL_OPTIONS, formatLevelBand, formatTierSpan } from "@/lib/tiers";
 import { AvailabilityMatrix } from "@/components/admin/AvailabilityMatrix";
@@ -114,7 +114,8 @@ function CreateCohortForm({
   poolLoading,
   onCreated,
 }: {
-  seasonEndDate: string;
+  /** The season's end as the owner set it, or null: no season end, no warning. */
+  seasonEndDate: string | null;
   pool: MatrixPlayer[];
   poolLoading: boolean;
   onCreated: () => void;
@@ -144,16 +145,12 @@ function CreateCohortForm({
   const [error, setError] = useState<string | null>(null);
 
   // Season-end guard: warn (never block) when the schedule plus its make-up
-  // headroom would run past the outdoor season.
-  const seasonWarning = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || slots.length === 0) return null;
-    const end = scheduledEndDate(startDate, weeks, slots as SessionSlot[]);
-    const withMakeups = addDaysISO(end, makeupMaxWeeks * 7);
-    if (withMakeups > seasonEndDate) {
-      return `Make-ups could run past the outdoor season (${fmtDate(withMakeups)} vs. season end ${fmtDate(seasonEndDate)}) — consider an earlier start.`;
-    }
-    return null;
-  }, [startDate, weeks, slots, makeupMaxWeeks, seasonEndDate]);
+  // headroom would run past the season's end, and only when one is set
+  // (src/lib/seasonEnd.ts; owner, 2026-11-30: any season, no fall default).
+  const seasonWarning = useMemo(
+    () => seasonEndWarning({ startDate, weeks, slots: slots as SessionSlot[], makeupMaxWeeks, seasonEndDate }),
+    [startDate, weeks, slots, makeupMaxWeeks, seasonEndDate]
+  );
 
   // The per-class figure the block's sign-up page will show (backlog #86),
   // read from the form as typed. Display only: nothing here is sent.
@@ -561,7 +558,7 @@ export function CohortListStatus({
   return null;
 }
 
-export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string }) {
+export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string | null }) {
   const [cohorts, setCohorts] = useState<AdminCohort[]>([]);
   const [loading, setLoading] = useState(true);
   // Whether a read has ever answered: only then can the list be called empty.

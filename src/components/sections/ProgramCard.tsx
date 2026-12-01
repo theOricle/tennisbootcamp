@@ -6,6 +6,7 @@ import { formatCohortSchedule } from "@/lib/cohorts";
 import { groupsForProgram } from "@/content/programs";
 import {
   formatGroupStart,
+  isArrangedGroup,
   priceParts,
   programAgeLabel,
   programEyebrow,
@@ -265,9 +266,10 @@ function GroupLines({ groups }: { groups: ProgramGroup[] }) {
 function CompactProgramCard({ program: p, headingLevel = 3 }: Pick<ProgramCardProps, "program" | "headingLevel">) {
   const Title = headingLevel === 2 ? "h2" : "h3";
   const groups = groupsForProgram(p.slug);
-  // A program with fixed classes lists its groups on its page; one booked
-  // by arrangement (private lessons) has details instead.
-  const hasGroups = groups.some((g) => g.day !== null);
+  // A program with fixed classes lists its groups on its page, with their
+  // days set or not (owner, 2026-11-30); one booked by arrangement (private
+  // lessons) has details instead.
+  const hasGroups = groups.some((g) => !isArrangedGroup(g));
 
   return (
     <article className={COMPACT_SHELL}>
@@ -304,6 +306,9 @@ export function ProgramCard({ program: p, nextCohort, fit = null, headingLevel =
   const fitInRange = !!fit && !!range && levelWithinRange(fit.level, range.min, range.max);
   const eyebrow = fitInRange ? `Fits ${fit?.name ?? "you"}` : programEyebrow(p);
   const groups = groupsForProgram(p.slug);
+  // The When row lists the groups whose day and time are set; while none
+  // are (owner, 2026-11-30) it reads the program's schedule line, "…· Days
+  // and times to be announced".
   const scheduled = groups.filter((g) => g.day !== null);
   // The level tags its groups carry; a program with no groups shows its plain line instead.
   const tags = groups.length > 0 ? programLevelTags(groups) : [];

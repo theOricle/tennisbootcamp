@@ -8,8 +8,8 @@ import type { AgeBand } from "@/lib/ageBand";
 import { formatCohortPrice } from "@/lib/cohorts";
 import { blockFacts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { agesChipLabel } from "@/lib/programCatalog";
-import { locationForCohort } from "@/content/locations";
-import { membershipNote } from "@/lib/membership";
+import { UNSET_PLACE_NEXT_STEP, UNSET_PLACE_VALUE, placeForCohort } from "@/content/locations";
+import { membershipNoteFor } from "@/lib/membership";
 import { COOLING_OFF_DAYS } from "@/content/policies";
 import { RIGHT_GROUP_PROMISE_SHORT } from "@/content/programs";
 import { trackEvent, trackEnrollStart } from "@/lib/analytics";
@@ -370,7 +370,11 @@ function OrderSummary({
   creditWaitingNext: string | null;
 }) {
   const price = formatCohortPrice(cohort);
-  const location = locationForCohort(cohort);
+  // The block's own place (owner, 2026-11-30): the club its location note
+  // names, the note as typed, or none yet. Never a default club.
+  const place = placeForCohort(cohort);
+  // The club-membership line names one club's season: only for a block there.
+  const membership = place.kind === "club" ? membershipNoteFor(place.location) : null;
   // The dates, the class days and the ages read as the block's card reads
   // them (safety review, #85): the first class to the last, each class day
   // with its own time, and the group's own ages.
@@ -382,23 +386,33 @@ function OrderSummary({
   return (
     <div className="space-y-5">
       {/* Where, first (owner, 2026-10-12: enrollment shows the location
-          first). One location today, so it is a fact, not a choice. The
-          neutral club-membership line sits under it, so a player sees the
-          hint about club requirements before paying (D19, locked). */}
+          first). It is the block's own (owner, 2026-11-30): a club its
+          note names, with its area and map link; a place typed in the
+          note, as typed; or to be announced, with when we confirm it. The
+          neutral club-membership line sits under a club it describes, so a
+          player sees the hint about club requirements before paying (D19,
+          locked). */}
       <div>
-        {location && (
-          <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-white/60">Location</p>
+        <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-white/60">Location</p>
+          {place.kind === "club" ? (
             <div className="flex flex-wrap items-center justify-between gap-x-4">
               <div className="min-w-0 py-1">
-                <p className="text-base font-semibold text-white">{location.name}</p>
-                <p className="text-xs text-white/60">{location.area}</p>
+                <p className="text-base font-semibold text-white">{place.location.name}</p>
+                <p className="text-xs text-white/60">{place.location.area}</p>
               </div>
-              <MapLink location={location} className={TEXT_LINK_LIME} />
+              <MapLink location={place.location} className={TEXT_LINK_LIME} />
             </div>
-          </div>
-        )}
-        <p className="mt-2 text-xs text-white/60">{membershipNote()}</p>
+          ) : (
+            <div className="min-w-0 py-1">
+              <p className="break-words text-base font-semibold text-white">
+                {place.kind === "note" ? place.text : UNSET_PLACE_VALUE}
+              </p>
+              {place.kind === "unset" && <p className="text-xs text-white/60">{UNSET_PLACE_NEXT_STEP}</p>}
+            </div>
+          )}
+        </div>
+        {membership && <p className="mt-2 text-xs text-white/60">{membership}</p>}
       </div>
 
       {/* The program's Court Plate (design specs §4.8): the strip frame,
@@ -611,7 +625,7 @@ export function RegistrantStep({
             {errors[FIELD_IDS.dob(player.key)] &&
               group &&
               dobAgeError(group, computeAge(player.dob)) && (
-                <Link href={rightGroupHref(null, group.locationId)} className={TEXT_LINK_LIME}>
+                <Link href={rightGroupHref(null)} className={TEXT_LINK_LIME}>
                   See the groups for their age
                 </Link>
               )}
@@ -1781,7 +1795,7 @@ export function EnrollWizard({
                     <>
                       {" "}
                       <Link
-                        href={rightGroupHref(blockedBands[0] ?? null, cohort.locationId)}
+                        href={rightGroupHref(blockedBands[0] ?? null)}
                         className="rounded font-semibold text-[#B4E655] underline-offset-2 hover:underline"
                       >
                         See the groups for their age

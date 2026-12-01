@@ -1,17 +1,16 @@
 // JSON-LD builders (backlog #7). Every value comes from existing content or
 // constants: no street address, no ratings or reviews, no invented data.
 // Absolute URLs come from SITE_URL so the switch to tennisbootcamp.ca is an
-// env change only. The club we train at is named since 2026-10-12 (owner): a
-// Place with its locality, province and country only, never a street
-// address, hours or a map link the owner has not given.
+// env change only. A club is named only where a block the coach opens trains
+// at one (owner, 2026-11-30): a Place with its locality, province and
+// country only, never a street address, hours or a map link the owner has
+// not given. While none is set, no node names a club.
 
 import type { Program } from "@/types/program";
 import type { TrainingLocation } from "@/types/location";
 import { site } from "@/content/site";
 import { coaches } from "@/content/coaches";
-import { locations } from "@/content/locations";
 import { COHORT_TOTAL } from "@/content/programs";
-import { locationsForProgram } from "@/lib/locationCatalog";
 import { SITE_URL } from "@/lib/siteUrl";
 
 export type JsonLdObject = { [key: string]: unknown };
@@ -58,27 +57,30 @@ export function organizationJsonLd(): JsonLdObject {
     url: SITE_URL,
     email: site.email,
     logo: `${SITE_URL}${LOGO_PATH}`,
-    // The city, then each club we train at (owner, 2026-10-12).
-    areaServed: [{ "@type": "City", name: AREA_SERVED }, ...locations.map(placeJsonLd)],
+    // The city only: no club is ours by default (owner, 2026-11-30); a
+    // program page's Course names the club its open blocks train at.
+    areaServed: [{ "@type": "City", name: AREA_SERVED }],
     ...(leadCoach ? { founder: coachPerson() } : {}),
   };
 }
 
 /**
  * Course for one /programs/[slug] page, or null when the program has no
- * stated price (coming soon, or no weekend timetable): Course markup needs
- * an Offer, and we don't invent one.
+ * stated price (coming soon, or no fixed classes: private lessons): Course
+ * markup needs an Offer, and we don't invent one.
  *
  * The Offer is the whole price of one cohort, CAD (owner, 2026-11-17: the
  * whole price only, never a per-session figure). The CourseInstance is held
- * at the club its groups train at (a Place, no street address). It carries
- * no schedule: no repeat frequency, no class length and no workload, since
- * the site makes no general claim about how long a class is or how many
- * there are a week (owner, 2026-11-17). A program at several clubs gets one
- * CourseInstance per club.
+ * at each club an open block of the program trains at (`clubs`, from the
+ * page's cards: a Place, no street address), and at none while no block
+ * names one (owner, 2026-11-30). It carries no schedule: no repeat
+ * frequency, no class length and no workload, since the site makes no
+ * general claim about how long a class is or how many there are a week
+ * (owner, 2026-11-17). A program at several clubs gets one CourseInstance
+ * per club.
  */
-export function courseJsonLd(program: Program): JsonLdObject | null {
-  if (program.comingSoon || !program.timetable?.length) return null;
+export function courseJsonLd(program: Program, clubs: readonly TrainingLocation[] = []): JsonLdObject | null {
+  if (program.comingSoon || program.priceCents === undefined) return null;
   const url = `${SITE_URL}/programs/${program.slug}`;
 
   const instance: JsonLdObject = {
@@ -87,8 +89,7 @@ export function courseJsonLd(program: Program): JsonLdObject | null {
     ...(program.schedule ? { description: program.schedule } : {}),
     ...(leadCoach ? { instructor: coachPerson() } : {}),
   };
-  const places = locationsForProgram(program.slug);
-  const instances = places.length > 0 ? places.map((l) => ({ ...instance, location: placeJsonLd(l) })) : [instance];
+  const instances = clubs.length > 0 ? clubs.map((l) => ({ ...instance, location: placeJsonLd(l) })) : [instance];
 
   return {
     "@context": "https://schema.org",

@@ -11,8 +11,9 @@
 
 import type { Recommendation } from "@/lib/recommend";
 import { escapeHtml } from "@/lib/escapeHtml";
-import { membershipNote } from "@/lib/membership";
+import { membershipNoteFor } from "@/lib/membership";
 import { cohortWhereLine } from "@/lib/locationCatalog";
+import { locationForCohort } from "@/content/locations";
 import {
   LEVEL_STEPS,
   TIERS,
@@ -404,12 +405,16 @@ export function buildBookingConfirmationEmail(params: {
   );
 
   const firstName = who.holderFirst;
+  // The slot's own place (owner, 2026-11-30): its location label as the
+  // coach typed it in admin, else what the booking tells the family. Never
+  // a club the slot does not name.
   const whereLine = locationLabel
     ? locationLabel
     : "We'll confirm the exact court with you before your slot.";
-  // The slot's location label is typed in admin.
   const whereHtml = locationLabel ? escapeHtml(locationLabel) : whereLine;
-  const membership = membershipNote();
+  // The club-membership line names one club's season: only for a slot whose
+  // label names that club.
+  const membership = membershipNoteFor(locationForCohort({ locationId: locationLabel ?? "" }));
 
   const detailRow = (label: string, value: string) => `
     <tr>
@@ -432,7 +437,7 @@ export function buildBookingConfirmationEmail(params: {
     <p style="margin:20px 0 0;font-size:13px;color:${INK_MUTED};">
       Need to move it? One free reschedule with 24 hours' notice — just reply to this email.
     </p>
-    ${smallText(membership)}
+    ${membership ? smallText(membership) : ""}
     ${signOff()}
     ${commercialFooter("general")}
   `;
@@ -448,9 +453,7 @@ ${who.Possessive} 20-minute player assessment:
 
 Need to move it? One free reschedule with 24 hours' notice — just reply to this email.
 
-${membership}
-
-${SIGN_OFF_TEXT}
+${membership ? `${membership}\n\n` : ""}${SIGN_OFF_TEXT}
 
 ${commercialFooterText("general")}`;
 
@@ -568,8 +571,10 @@ export type CohortInviteParams = {
   holdHours: number;
   enrollUrl: string;
   /**
-   * Where the cohort trains, on one line ("Newtonbrook Tennis Club, North
-   * York, Toronto"; cohortWhereLine). Unset reads the default location.
+   * Where the cohort trains, on one line (cohortWhereLine): the club its note
+   * names ("Newtonbrook Tennis Club, North York, Toronto"), the note as
+   * typed, or that it is to be announced. Unset reads to be announced, never
+   * a default club (owner, 2026-11-30).
    */
   locationLine?: string | null;
 };
@@ -606,9 +611,9 @@ export function buildCohortInviteEmail(params: CohortInviteParams): EmailBody {
     group: htmlGroupOf(group),
   });
   const subject = cohortInviteSubject(params);
-  // The club by name (owner, 2026-10-12), never "confirmed in your email".
-  // An id the location list doesn't know reads as the admin typed it
-  // (cohortWhereLine), so the line is escaped.
+  // The block's own place (owner, 2026-11-30): the club its note names, the
+  // note as the admin typed it (so the line is escaped), or to be announced
+  // with when we confirm it (cohortWhereLine). Never a default club.
   const where = params.locationLine?.trim() || cohortWhereLine({ locationId: "" });
 
   const priceMath =

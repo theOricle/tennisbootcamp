@@ -7,16 +7,19 @@
 // length, workload or weekly schedule is stated (owner, 2026-11-17: no general
 // claim about how long a class is or how many there are a week), and no
 // invented data (ratings, reviews, street address)
-// appears. Since 2026-10-12
-// (owner: "Right now we are only at Newtonbrook Tennis Club in North York")
-// the club is named: a Place in the Organization's areaServed and on each
-// CourseInstance, with a PostalAddress of locality, province and country
-// only. "location" and "address" are allowed in that shape and no other.
+// appears. Since 2026-10-12 a club can be named: a Place with a PostalAddress
+// of locality, province and country only. "location" and "address" are
+// allowed in that shape and no other. Re-pinned for backlog #111 (owner,
+// 2026-11-30: the club is not decided, and only a group the coach opens
+// shows a place): no club is ours by default, so the
+// Organization's areaServed is the city alone, and a CourseInstance is held
+// at a club only where an open block of the program trains at one (the
+// page passes those clubs); with none, it names no place.
 // Exits non-zero on any failure.
 
 import { COHORT_TOTAL, COHORT_WEEKS, SESSION_PRICE, listedPrograms } from "../content/programs";
 import { locations } from "../content/locations";
-import { locationsForProgram } from "../lib/locationCatalog";
+import { TIMES_TO_BE_ANNOUNCED } from "../lib/programCatalog";
 import { coaches } from "../content/coaches";
 import { site } from "../content/site";
 import { SITE_URL } from "../lib/siteUrl";
@@ -122,9 +125,12 @@ check("url is SITE_URL", org.url === SITE_URL);
 check("email is info@tennisbootcamp.ca", org.email === "info@tennisbootcamp.ca");
 const served = org.areaServed as JsonLdObject[];
 check("areaServed leads with Toronto (City)", Array.isArray(served) && served[0]?.["@type"] === "City" && served[0]?.name === "Toronto");
+// Re-pinned for backlog #111: it named every location as a Place (owner,
+// 2026-10-12); no club is ours by default now, so it names none.
 check(
-  "areaServed names every location as a Place (owner, 2026-10-12)",
-  locations.every((l) => served.some((s) => s?.name === l.name && isOwnPlace(s)))
+  "areaServed is the city alone: no club is named while none is set (owner, 2026-11-30)",
+  served.length === 1 && !served.some((s) => s?.["@type"] === "Place") && !JSON.stringify(org).includes(locations[0].name),
+  JSON.stringify(served)
 );
 check("Newtonbrook Tennis Club, North York, ON, CA, and no street address", JSON.stringify(placeJsonLd(locations[0])) === JSON.stringify({
   "@type": "Place",
@@ -149,7 +155,9 @@ check("no coach is titled Head Coach", coaches.every((c) => c.role !== "Head Coa
 for (const program of listedPrograms) {
   console.log(`Course (/programs/${program.slug})`);
   const course = courseJsonLd(program);
-  if (program.comingSoon || !program.timetable?.length) {
+  // Re-pinned for backlog #111: it read the timetable, which is empty now
+  // that the groups carry no times; a stated price decides it.
+  if (program.comingSoon || program.priceCents === undefined) {
     check("no stated price: no Course markup at all", course === null);
     continue;
   }
@@ -170,6 +178,7 @@ for (const program of listedPrograms) {
   check("CourseInstance is present", instance?.["@type"] === "CourseInstance");
   check("courseMode is onsite", instance?.courseMode === "onsite");
   check("schedule text is the CourseInstance description", instance?.description === program.schedule);
+  check("…and it names no day or time: they are to be announced (owner, 2026-11-30)", (program.schedule ?? "").endsWith(TIMES_TO_BE_ANNOUNCED) && !/day\b|\d:\d\d|am\b|pm\b/i.test(program.schedule ?? ""), program.schedule);
   // Re-pinned for backlog #70 (owner, 2026-11-17: no general claim about how
   // long a class is). The instance carried courseWorkload (the class length
   // × the weeks) and a Schedule duration (one class); both fields are
@@ -194,8 +203,16 @@ for (const program of listedPrograms) {
   const instructor = instance?.instructor as JsonLdObject | undefined;
   check("instructor is the lead coach (Person) with the coach title",
     instructor?.["@type"] === "Person" && instructor?.name === leadCoach.name && instructor?.jobTitle === leadCoach.role);
-  const programPlaces = locationsForProgram(program.slug);
-  check("the CourseInstance trains at the program's location (a Place)", programPlaces.length === 1 && isOwnPlace(instance?.location) && (instance?.location as JsonLdObject)?.name === programPlaces[0].name);
+  // Re-pinned for backlog #111: the CourseInstance was held at the club every
+  // group trained at. A club is named only where an open block trains at it.
+  check("with no open block at a club, the CourseInstance names no place and no club", instance !== undefined && !("location" in instance) && !JSON.stringify(course).includes(locations[0].name));
+  const atClub = courseJsonLd(program, [locations[0]]);
+  const clubInstance = atClub?.hasCourseInstance as JsonLdObject | undefined;
+  check(
+    "with an open block at a club, the CourseInstance is held there (a Place, no street address)",
+    isOwnPlace(clubInstance?.location) && (clubInstance?.location as JsonLdObject)?.name === locations[0].name
+  );
+  if (atClub) noInventedData("Course at a club", atClub);
 
   const offer = course.offers as JsonLdObject | undefined;
   check("Offer is present", offer?.["@type"] === "Offer");
