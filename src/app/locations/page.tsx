@@ -3,7 +3,9 @@ import Link from "next/link";
 import { Fragment } from "react";
 import {
   LOCATIONS_LEAD,
+  PLACE_GROUPS_LABEL,
   PLACE_TO_BE_ANNOUNCED,
+  UNSET_PLACE_GROUPS_LABEL,
   WHERE_WE_TRAIN_CITY,
   placeKey,
   type BlockPlace,
@@ -31,10 +33,11 @@ import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
 // no street address is published) and its club-membership line; a place
 // typed in a block's note, as typed; and "Location to be announced", the
 // city under it, for every group with no place yet (every planned group,
-// and a block whose coach left no note). Each card lists what runs there,
-// group by group: an open block's class days, times and dates, and a
-// planned group with none in its card's own words. The page closes on the
-// main action (audit M13).
+// and a block whose coach left no note). Each card lists its groups, group
+// by group, under "What runs here" at a place, and under "Groups with no
+// location yet" on the card with none: an open block's class days, times
+// and dates, and a planned group with none in its card's own words. The
+// page closes on the main action (audit M13).
 
 // Incremental static regeneration, as /programs: the open blocks and their
 // seats are read the way that page reads them, at most once a minute, so a
@@ -192,10 +195,12 @@ export default async function LocationsPage() {
 
                     {/* What runs here, program by program, each group on its own
                         line, as its card on /programs says when it runs: beside
-                        the club from md, under it on a phone. */}
+                        the club from md, under it on a phone. The card with no
+                        place names its list for what it is: the groups with no
+                        location yet. */}
                     <div className="mt-8 min-w-0 border-t border-white/10 pt-6 md:col-start-2 md:row-span-2 md:row-start-1 md:mt-0 md:border-l md:border-t-0 md:pl-12 md:pt-0">
                       <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#B4E655]">
-                        What runs here
+                        {place.kind === "unset" ? UNSET_PLACE_GROUPS_LABEL : PLACE_GROUPS_LABEL}
                       </h3>
                       <ul role="list" className="mt-4 space-y-6">
                         {here.map(({ program, cards: programCards }) => (

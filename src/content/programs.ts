@@ -432,7 +432,7 @@ export const programs: Program[] = [
       `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
       // No list of the groups (backlog #85, safety review): a block off the
       // planned lineup adds a card, and the heading over the cards counts it.
-      "The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times. " +
+      "The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times once our coaches set them. " +
       PLACEMENT_LINE,
     type: "Group bootcamp",
     comingSoon: false,
@@ -476,7 +476,7 @@ export const programs: Program[] = [
       `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
       // No list and no span of levels (backlog #88): the "Levels in this
       // program" block names the levels its groups carry, read from the cards.
-      "The groups go by level. Players 16 and up are welcome. Each group below shows its dates and class times. " +
+      "The groups go by level. Players 16 and up are welcome. Each group below shows its dates and class times once our coaches set them. " +
       PLACEMENT_LINE,
     type: "Group bootcamp",
     comingSoon: false,

@@ -151,9 +151,15 @@ const TIME = /\d(?:am|pm)?–\d/;
 
 type Row = { name: string; li: string; nameSpan: string; whenSpan: string; lines: string[] };
 
-/** The rows under "What runs here": each group's name, its row's own tags, and its when lines as markup. */
+/**
+ * The rows under the first place's list: each group's name, its row's own
+ * tags, and its when lines as markup. Re-pinned for backlog #111 (fix
+ * round): the list reads "What runs here" at a place, and "Groups with no
+ * location yet" on the card with none, where these sample blocks, with no
+ * location note, are listed.
+ */
 function rowsOf(html: string): Row[] {
-  const start = html.indexOf(">What runs here</h3>");
+  const start = html.search(/>(?:What runs here|Groups with no location yet)<\/h3>/);
   if (start === -1) return [];
   const section = html.slice(start, html.indexOf(">Browse Programs<", start));
   return [...section.matchAll(/(<li class="[^"]*">)(<span class="[^"]*">)([\s\S]*?)<\/span>(<span class="[^"]*">)([\s\S]*?)<\/li>/g)].map(

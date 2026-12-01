@@ -157,11 +157,15 @@ check("Clear filters keeps the location", cleared.location?.id === "newtonbrook"
 const clubCards = groupCards(programGroups, [block("int-club", "Newtonbrook Tennis Club")]);
 const clubGroups = clubCards.map((c) => c.group);
 check("an open block that names the club puts it in the dropdown, once", catalogLocations(clubGroups).map((l) => l.id).join() === "newtonbrook");
+// Re-pinned for backlog #111 (fix round): choosing the club dropped private
+// lessons, though the catalog says a group booked by arrangement is always
+// listed; it takes every location, as it takes every age and level.
 check(
-  "choosing the club lists the groups at it; every location lists every group",
-  filterGroups(clubGroups, effectiveCatalogQuery(chosen, catalogLocations(clubGroups))).length === 0 &&
-    filterGroups(clubGroups, effectiveCatalogQuery({ ...EMPTY_QUERY, location: club ?? null }, catalogLocations(clubGroups))).map((g) => g.name).join() === "Intermediate Adult Bootcamp" &&
-    filterGroups(clubGroups, EMPTY_QUERY).length === clubGroups.length
+  "choosing the club lists the groups at it and private lessons; every location lists every group",
+  filterGroups(clubGroups, effectiveCatalogQuery(chosen, catalogLocations(clubGroups))).map((g) => g.id).join() === "private-lessons" &&
+    filterGroups(clubGroups, effectiveCatalogQuery({ ...EMPTY_QUERY, location: club ?? null }, catalogLocations(clubGroups))).map((g) => g.name).join() === "Intermediate Adult Bootcamp,One-to-one coaching" &&
+    filterGroups(clubGroups, EMPTY_QUERY).length === clubGroups.length,
+  filterGroups(clubGroups, effectiveCatalogQuery({ ...EMPTY_QUERY, location: club ?? null }, catalogLocations(clubGroups))).map((g) => g.name).join()
 );
 check(
   "an old link to a club no group trains at lists every group, never none",
@@ -179,6 +183,8 @@ check("each dropdown is tied to its label, in a fieldset with a legend", (planne
 const withClub = catalogView(clubCards);
 check("with a block at the club: the Location first, All locations chosen, then the club and its area", at(withClub, ">Location</label>") > 0 && at(withClub, ">Location</label>") < at(withClub, ">Player&#x27;s age</label>") && withClub.includes(`<option value="" selected="">All locations</option><option value="newtonbrook">${NAME} · North York</option>`) && (withClub.match(/<select /g) ?? []).length === 3);
 check("…and the club chosen from a link, while a block trains there", catalogView(clubCards, parseCatalogQuery(params("location=newtonbrook"))).includes(`<option value="newtonbrook" selected="">${NAME} · North York</option>`));
+const clubChosen = catalogView(clubCards, parseCatalogQuery(params("location=newtonbrook")));
+check("…which lists the block's group and the private lessons row, and no group with no place yet", clubChosen.includes(">Intermediate Adult Bootcamp</h3>") && clubChosen.includes('id="private-lessons"') && clubChosen.includes(">Ask about lessons</a>") && !clubChosen.includes(">Beginner Junior Bootcamp</h3>") && (clubChosen.match(/<article /g) ?? []).length === 2);
 check("no map link in the band", !withClub.includes("google.com/maps") && !planned.includes("google.com/maps"));
 const catalogSrc = read("src/components/sections/ProgramCatalog.tsx");
 check("the catalog clears filters but keeps the location, starts on every location, and offers the clubs the cards name", catalogSrc.includes("onChange(clearFilters(applied))") && !catalogSrc.includes("onChange(EMPTY_QUERY)") && catalogSrc.includes("query={initialCatalogQuery()}") && catalogSrc.includes("const offered = catalogLocations(groups);") && catalogSrc.includes('<option value="">All locations</option>') && !catalogSrc.includes("locations.length > 1"));

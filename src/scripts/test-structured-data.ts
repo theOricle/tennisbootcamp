@@ -179,6 +179,12 @@ for (const program of listedPrograms) {
   check("courseMode is onsite", instance?.courseMode === "onsite");
   check("schedule text is the CourseInstance description", instance?.description === program.schedule);
   check("…and it names no day or time: they are to be announced (owner, 2026-11-30)", (program.schedule ?? "").endsWith(TIMES_TO_BE_ANNOUNCED) && !/day\b|\d:\d\d|am\b|pm\b/i.test(program.schedule ?? ""), program.schedule);
+  // Backlog #111 (fix round): the program page passes the schedule line it
+  // shows, read from its cards, so the search description names a block's
+  // class days and times once every card has them.
+  const withDays = `${(program.schedule ?? "").split(" · ")[0]} · Sundays 4–5pm`;
+  const timedInstance = courseJsonLd(program, [], withDays)?.hasCourseInstance as JsonLdObject | undefined;
+  check("the page's schedule line, days and times set, is the CourseInstance description", timedInstance?.description === withDays && !("courseSchedule" in (timedInstance ?? {})), String(timedInstance?.description));
   // Re-pinned for backlog #70 (owner, 2026-11-17: no general claim about how
   // long a class is). The instance carried courseWorkload (the class length
   // × the weeks) and a Schedule duration (one class); both fields are

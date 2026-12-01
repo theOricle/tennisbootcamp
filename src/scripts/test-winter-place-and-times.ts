@@ -23,7 +23,13 @@
 //   5. admin's season-end warning: none with no season end, and in words for
 //      any season with one; the fall default is gone;
 //   6. the fall lines are gone, and structured data names no club while none
-//      is set.
+//      is set;
+//   7. the fix round: a program page's paragraph stays true with no block
+//      open and with blocks open; the /locations card with no place names
+//      its list "Groups with no location yet"; a program page's search
+//      description is its own schedule line, days and times once every card
+//      has them; choosing a club keeps private lessons listed; admin's
+//      location fields ask for a club or place and say who sees it.
 // The lineup on main before #111 named the club and the Saturday and Sunday
 // times, so these checks fail there. Sample data only, never a database: the
 // pages read the open blocks through the stand-in client. Exits non-zero on
@@ -47,7 +53,9 @@ import {
   programGroups,
 } from "../content/programs";
 import {
+  PLACE_GROUPS_LABEL,
   PLACE_TO_BE_ANNOUNCED,
+  UNSET_PLACE_GROUPS_LABEL,
   UNSET_PLACE_NEXT_STEP,
   UNSET_PLACE_VALUE,
   WHERE_WE_TRAIN_CITY,
@@ -56,6 +64,7 @@ import {
   placeForCohort,
 } from "../content/locations";
 import {
+  DATES_COMING_SOON,
   TIMES_TO_BE_ANNOUNCED,
   formatGroupWhen,
   groupClassDays,
@@ -73,7 +82,7 @@ import {
   signedInOpenCards,
 } from "../lib/groupBlocks";
 import { cohortWhereLine } from "../lib/locationCatalog";
-import { catalogLocations } from "../lib/programFilters";
+import { EMPTY_QUERY, catalogLocations, effectiveCatalogQuery, filterGroups } from "../lib/programFilters";
 import { groupSummaryLine, matchGroupsLabel, recommendPrograms, recommendationHref, type IntakeFormSnapshot } from "../lib/recommend";
 import { matchedGroupsHref } from "../lib/quizStatus";
 import { rightGroupHref } from "../lib/enrollPlayers";
@@ -123,6 +132,17 @@ const words = (html: string) =>
     .replace(/&nbsp;| /g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+/** A page's JSON-LD node of this type, parsed from its script. */
+function jsonLdOf(html: string, type: string): Record<string, unknown> | null {
+  for (const [, body] of html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
+    const data = JSON.parse(body) as Record<string, unknown>;
+    if (data["@type"] === type) return data;
+  }
+  return null;
+}
+/** The words of a program page's paragraph that says where each group's dates are. */
+const DATES_SENTENCE = "Each group below shows its dates and class times once our coaches set them.";
 
 const CLUB = locations[0];
 /** The fall lineup's own words: the club, its days, and a class time. */
@@ -225,6 +245,14 @@ async function main() {
         (!fixed || (page.includes(`${LENGTH_LEAD} · ${TIMES_TO_BE_ANNOUNCED}`) && page.includes(`${TIMES_TO_BE_ANNOUNCED} · $`) && /Three groups (Each|Every)/.test(page))),
       page.slice(0, 600)
     );
+    // Fix round: "Each group below shows its dates and class times." sat
+    // above cards that read Dates coming soon.
+    if (fixed) {
+      check(
+        `/programs/${slug} with no open block: the paragraph says each group shows its dates and class times once our coaches set them, over cards that read Dates coming soon`,
+        page.includes(DATES_SENTENCE) && !page.includes("shows its dates and class times. ") && page.includes(DATES_COMING_SOON)
+      );
+    }
   }
 
   const catalogHtml = render(createElement(ProgramCatalogView, { programs: listedPrograms.map((p) => ({ slug: p.slug, title: p.title })), cards: planned, header: null, query: { location: null, age: null, tier: null }, onChange: () => {} }));
@@ -233,6 +261,8 @@ async function main() {
 
   const locationsPage = words(render(await LocationsPage()));
   check("/locations: one place, Location to be announced in Toronto, and no club named", locationsPage.includes(`${PLACE_TO_BE_ANNOUNCED} ${WHERE_WE_TRAIN_CITY}`) && !locationsPage.includes(CLUB.name) && !locationsPage.includes("We train at one club right now") && !WEEKDAY.test(locationsPage));
+  // Fix round: its list read "What runs here", at a place not named yet.
+  check("…its groups listed as the groups with no location yet, never as what runs there", UNSET_PLACE_GROUPS_LABEL === "Groups with no location yet" && locationsPage.includes(`${PLACE_TO_BE_ANNOUNCED} ${WHERE_WE_TRAIN_CITY} ${UNSET_PLACE_GROUPS_LABEL} `) && !locationsPage.includes(PLACE_GROUPS_LABEL), locationsPage.slice(0, 400));
 
   // ── 2. A block's place ────────────────────────────────────────────────────
   console.log("2. A block the coach opens: its own place and its own times");
@@ -277,8 +307,32 @@ async function main() {
   setCohortRows([row("named-row", "newtonbrook"), row("typed-row", "Downsview Park, court 3", { level_min: 1, level_max: 1.5 })]);
   const placedLocations = words(render(await LocationsPage()));
   check("/locations with blocks: the club's card, the typed place's card, then Location to be announced", placedLocations.indexOf(CLUB.name) > 0 && placedLocations.indexOf(CLUB.name) < placedLocations.indexOf("Downsview Park, court 3") && placedLocations.indexOf("Downsview Park, court 3") < placedLocations.indexOf(PLACE_TO_BE_ANNOUNCED));
-  const adultPage = words(render(await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) })));
+  check(
+    "…each place's card lists What runs here, and the card with none Groups with no location yet, last",
+    (placedLocations.match(new RegExp(PLACE_GROUPS_LABEL, "g")) ?? []).length === 2 &&
+      (placedLocations.match(new RegExp(UNSET_PLACE_GROUPS_LABEL, "g")) ?? []).length === 1 &&
+      placedLocations.indexOf("Downsview Park, court 3") < placedLocations.lastIndexOf(PLACE_GROUPS_LABEL) &&
+      placedLocations.lastIndexOf(PLACE_GROUPS_LABEL) < placedLocations.indexOf(UNSET_PLACE_GROUPS_LABEL)
+  );
+  const adultHtml = render(await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }));
+  const adultPage = words(adultHtml);
   check("a program page with a block at the club: the club with its map link, and to be announced for the groups with none", adultPage.includes(`${CLUB.name} · ${CLUB.area} · Open in Google Maps`) && adultPage.includes(PLACE_TO_BE_ANNOUNCED));
+  /** Every CourseInstance in a page's Course markup. */
+  const instancesOf = (html: string) => [jsonLdOf(html, "Course")?.hasCourseInstance].flat() as (Record<string, unknown> | undefined)[];
+  // Fix round: the search description is the page's own schedule line.
+  check(
+    "…its paragraph still true with blocks open, and while only some cards have days, the schedule line and the search description are the length alone",
+    adultPage.includes(DATES_SENTENCE) && adultPage.includes(`${LENGTH_LEAD} `) && !adultPage.includes(`${LENGTH_LEAD} · `) && instancesOf(adultHtml).length > 0 && instancesOf(adultHtml).every((i) => i?.description === LENGTH_LEAD),
+    JSON.stringify(instancesOf(adultHtml))
+  );
+  setCohortRows([row("named-row", "newtonbrook"), row("typed-row", "Downsview Park, court 3", { level_min: 1, level_max: 1.5 }), row("adv-row", null, { level_min: 4, level_max: 4.5 })]);
+  const timedHtml = render(await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }));
+  const timedLine = `${LENGTH_LEAD} · Saturdays 12–1pm`;
+  check(
+    "every adult card with its days and times: the schedule line names them, and the search description is that line, never to be announced",
+    words(timedHtml).includes(timedLine) && instancesOf(timedHtml).length > 0 && instancesOf(timedHtml).every((i) => i?.description === timedLine) && !JSON.stringify(jsonLdOf(timedHtml, "Course")).includes(TIMES_TO_BE_ANNOUNCED),
+    JSON.stringify(instancesOf(timedHtml))
+  );
   setCohortRows([]);
 
   // ── 3. An assessment slot ─────────────────────────────────────────────────
@@ -350,6 +404,45 @@ async function main() {
   const youthCourse = courseJsonLd(listedPrograms[0]);
   check("a Course names no club while no block is at one, and no day or time", !!youthCourse && !JSON.stringify(youthCourse).includes(CLUB.name) && !JSON.stringify(youthCourse).includes('"Place"') && !WEEKDAY.test(JSON.stringify(youthCourse)));
   check("…and the club, as a Place with no street address, where an open block trains at it", JSON.stringify(courseJsonLd(listedPrograms[0], [CLUB])).includes(`"location":{"@type":"Place","name":"${CLUB.name}"`) && !JSON.stringify(courseJsonLd(listedPrograms[0], [CLUB])).includes("streetAddress"));
+
+  // ── 7. The fix round: admin's location fields; a chosen club ──────────────
+  console.log("7. Admin's location fields say who sees them; a chosen club keeps private lessons");
+  const cohortForm = read("src/app/admin/cohorts/AdminCohortsClient.tsx");
+  const slotForm = read("src/app/admin/assessments/AdminAssessmentsClient.tsx");
+  /** A form's location hint and helper, as its constants say them. */
+  const hintOf = (src: string) => /const LOCATION_PLACEHOLDER = "([^"]*)";/.exec(src)?.[1];
+  const helpOf = (src: string) =>
+    (/const LOCATION_HELP =\s*(?:`([^`]*)`|"([^"]*)");/.exec(src) ?? []).slice(1).find(Boolean)?.replace(/\$\{PLACE_TO_BE_ANNOUNCED\}/, PLACE_TO_BE_ANNOUNCED);
+  check(
+    "a new block's location note asks for a club or place, and says who sees it and what the card reads with none",
+    hintOf(cohortForm) === "Club or place, e.g. Newtonbrook" &&
+      helpOf(cohortForm) === `Players and parents see this on the group's card, its sign-up page and their invitation. If you leave it empty, the card reads "${PLACE_TO_BE_ANNOUNCED}".` &&
+      !cohortForm.includes("Court / meeting details"),
+    String(helpOf(cohortForm))
+  );
+  check(
+    "…the helper tied to its field, under it, in the labels' size and colour",
+    /id="new-cohort-location"[\s\S]{0,200}placeholder=\{LOCATION_PLACEHOLDER\}\s*aria-describedby="new-cohort-location-help"/.test(cohortForm) &&
+      cohortForm.includes('<p id="new-cohort-location-help" className="mt-1 text-xs text-white/60">\n          {LOCATION_HELP}\n        </p>')
+  );
+  check(
+    "an assessment slot's location note: the same hint, and where players and parents see it",
+    hintOf(slotForm) === "Club or place, e.g. Newtonbrook" &&
+      helpOf(slotForm) === "Players and parents see this on the booking page and in their booking email." &&
+      /id="block-location"[\s\S]{0,200}placeholder=\{LOCATION_PLACEHOLDER\}\s*aria-describedby="block-location-help"/.test(slotForm) &&
+      slotForm.includes('<p id="block-location-help" className="mt-1 text-xs text-white/60">\n          {LOCATION_HELP}\n        </p>') &&
+      !slotForm.includes("Court / meeting details"),
+    String(helpOf(slotForm))
+  );
+  // The catalog says a group booked by arrangement is always listed;
+  // choosing a club dropped private lessons until the fix round.
+  const clubGroups = groupCards(programGroups, [named]).map((c) => c.group);
+  const listedAtClub = filterGroups(clubGroups, effectiveCatalogQuery({ ...EMPTY_QUERY, location: CLUB }, catalogLocations(clubGroups)));
+  check(
+    "choosing the club lists its block's group and private lessons, and no group with no place yet",
+    listedAtClub.map((g) => g.id).join() === "adult-intermediate,private-lessons",
+    listedAtClub.map((g) => g.id).join()
+  );
 
   // ── Wiring ────────────────────────────────────────────────────────────────
   console.log("Wiring");

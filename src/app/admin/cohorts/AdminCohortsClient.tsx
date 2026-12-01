@@ -17,9 +17,20 @@ import { COHORT_STATUS_LABELS, programTitleFor, statusLabel } from "@/lib/adminL
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { loadCohortList, type LoadProblem } from "@/lib/adminLoad";
 import { YOUTH_LEVELS_LINE, asksBothLevels, youthLevelsRefusal } from "@/lib/youthLevels";
+import { PLACE_TO_BE_ANNOUNCED } from "@/content/locations";
 import type { SessionSlot } from "@/types/cohort";
 
 type AdminCohort = Cohort & { paidCount: number };
+
+/**
+ * The location note sets the place players and parents see (owner,
+ * 2026-11-30; backlog #111, fix round): the hint asks for a club or place
+ * (short enough to show whole in a phone-width field; "Newtonbrook" alone
+ * names the club, locationForCohort), and the helper says where it shows
+ * and what the card reads with none.
+ */
+const LOCATION_PLACEHOLDER = "Club or place, e.g. Newtonbrook";
+const LOCATION_HELP = `Players and parents see this on the group's card, its sign-up page and their invitation. If you leave it empty, the card reads "${PLACE_TO_BE_ANNOUNCED}".`;
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
@@ -348,9 +359,13 @@ function CreateCohortForm({
           type="text"
           value={locationLabel}
           onChange={(e) => setLocationLabel(e.target.value)}
-          placeholder="Court / meeting details"
+          placeholder={LOCATION_PLACEHOLDER}
+          aria-describedby="new-cohort-location-help"
           className={inputClass}
         />
+        <p id="new-cohort-location-help" className="mt-1 text-xs text-white/60">
+          {LOCATION_HELP}
+        </p>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>

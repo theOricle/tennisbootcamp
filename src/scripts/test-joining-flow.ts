@@ -555,10 +555,13 @@ for (const p of [youth, adults]) {
   // Re-pinned for backlog #85 (fix round): the groups went with their day
   // and times ("Three groups run back to back on Saturdays: … at 12:00"),
   // since the cards below show each open group's own dates and days.
+  // Re-pinned for backlog #111 (fix round): "Each group below shows its dates
+  // and class times." gained "once our coaches set them", so it stays true
+  // above a card that reads "Dates coming soon".
   check(
     `${p.id}: the long description opens on how a class runs, then the cohort, then its groups by ${p === youth ? "age and level" : "level"}, with no day, and still ends on the week-one line`,
     p.longDescription.startsWith(`${CLASS_LINE} Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. The groups go by `) &&
-      p.longDescription.includes("Each group below shows its dates and class times. ") &&
+      p.longDescription.includes("Each group below shows its dates and class times once our coaches set them. ") &&
       !p.longDescription.includes(days) &&
       p.longDescription.endsWith(PLACEMENT_LINE),
     p.longDescription

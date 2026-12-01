@@ -73,20 +73,27 @@ export function organizationJsonLd(): JsonLdObject {
  * whole price only, never a per-session figure). The CourseInstance is held
  * at each club an open block of the program trains at (`clubs`, from the
  * page's cards: a Place, no street address), and at none while no block
- * names one (owner, 2026-11-30). It carries no schedule: no repeat
- * frequency, no class length and no workload, since the site makes no
- * general claim about how long a class is or how many there are a week
+ * names one (owner, 2026-11-30). Its description is the schedule line the
+ * page shows (`schedule`, from the same cards: the class days and times once
+ * every card has them, "Days and times to be announced" while none has;
+ * the program's own line by default). It carries no structured schedule: no
+ * repeat frequency, no class length and no workload, since the site makes
+ * no general claim about how long a class is or how many there are a week
  * (owner, 2026-11-17). A program at several clubs gets one CourseInstance
  * per club.
  */
-export function courseJsonLd(program: Program, clubs: readonly TrainingLocation[] = []): JsonLdObject | null {
+export function courseJsonLd(
+  program: Program,
+  clubs: readonly TrainingLocation[] = [],
+  schedule: string | undefined = program.schedule
+): JsonLdObject | null {
   if (program.comingSoon || program.priceCents === undefined) return null;
   const url = `${SITE_URL}/programs/${program.slug}`;
 
   const instance: JsonLdObject = {
     "@type": "CourseInstance",
     courseMode: "onsite",
-    ...(program.schedule ? { description: program.schedule } : {}),
+    ...(schedule ? { description: schedule } : {}),
     ...(leadCoach ? { instructor: coachPerson() } : {}),
   };
   const instances = clubs.length > 0 ? clubs.map((l) => ({ ...instance, location: placeJsonLd(l) })) : [instance];

@@ -138,18 +138,21 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // and "Location to be announced" for the groups with none; a program with
   // no fixed class has none set either.
   const places = cards.length > 0 ? cardsPlaces(cards) : [PLACE_UNSET];
+  // The schedule line in the panel: the cards' days and starts; a program
+  // with no fixed class keeps its own line ("By arrangement").
+  const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;
   // Null for a program with no stated price: no Course markup. It names a
-  // club only where an open block of the program trains at one.
+  // club only where an open block of the program trains at one, and its
+  // search description is the schedule line above, so it names the class
+  // days and times once the blocks set them.
   const courseLd = courseJsonLd(
     program,
-    places.flatMap((place) => (place.kind === "club" ? [place.location] : []))
+    places.flatMap((place) => (place.kind === "club" ? [place.location] : [])),
+    scheduleLine
   );
   const summary = summaryFacts(program, cards);
   // The first class of the earliest open block the cards show.
   const nextStart = cardsNextStart(cards);
-  // The schedule line in the panel: the cards' days and starts; a program
-  // with no fixed class keeps its own line ("By arrangement").
-  const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;
   // The panel's price sentence: the cards' price (one, or "From" the lowest,
   // with its class count), then the $20 mechanic in full; the program's own
   // line with no fixed class.

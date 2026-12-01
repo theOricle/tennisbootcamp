@@ -11,6 +11,7 @@
 
 import { AGE_BAND_LABELS, type AgeBand } from "@/lib/ageBand";
 import { catalogTierFor } from "@/lib/level";
+import { isArrangedGroup } from "@/lib/programCatalog";
 import { tierBySlug, type Tier } from "@/lib/tiers";
 import { locationById, locations } from "@/content/locations";
 import type { ProgramGroup } from "@/types/program";
@@ -170,8 +171,14 @@ export function groupTakesTierNear(group: Pick<ProgramGroup, "level">, tier: Tie
   return tierDistance(group, tier) <= steps;
 }
 
+/**
+ * Does the query list the group? A chosen club lists the groups an open
+ * block there carries; a group booked by arrangement (private lessons)
+ * takes every location, as it takes every age and level, so it stays listed
+ * (the catalog promises it is always listed).
+ */
 export function groupMatches(group: ProgramGroup, q: CatalogQuery): boolean {
-  if (q.location && group.locationId !== q.location.id) return false;
+  if (q.location && !isArrangedGroup(group) && group.locationId !== q.location.id) return false;
   if (q.age && !groupTakesAge(group, q.age)) return false;
   if (q.tier && !groupTakesTier(group, q.tier)) return false;
   return true;

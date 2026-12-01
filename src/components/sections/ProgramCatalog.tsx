@@ -297,9 +297,9 @@ export function ProgramCatalogView({
     }))
     .filter((s) => s.shown.length > 0);
   const closest = closestGroups(groups, applied);
-  // A group booked by arrangement (private lessons) takes every age and
-  // level, so it is always listed. "Nothing matches" means no group that
-  // runs classes does, and none is near.
+  // A group booked by arrangement (private lessons) takes every age, level
+  // and location, so it is always listed (groupMatches). "Nothing matches"
+  // means no group that runs classes does, and none is near.
   const noClassMatches = !matching.some((g) => !isArrangedGroup(g)) && closest.length === 0;
 
   return (

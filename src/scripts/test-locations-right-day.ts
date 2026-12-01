@@ -1,7 +1,8 @@
 // Run from project root: npx tsx src/scripts/test-locations-right-day.ts
 //
 // Pins backlog #99: /locations never lists a group on a day it does not run.
-// Each row under "What runs here" says what that group's card on /programs
+// Each row under "What runs here" (on the card with no place, "Groups with
+// no location yet") says what that group's card on /programs
 // says about when it runs, from the same cards (groupCards,
 // src/lib/groupBlocks.ts), the same reads (the public blocks and their
 // seats) and the same revalidate:
@@ -32,7 +33,7 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { COHORT_TOTAL_CENTS, COHORT_WEEKS, listedPrograms, programGroups } from "../content/programs";
-import { PLACE_TO_BE_ANNOUNCED, locations } from "../content/locations";
+import { PLACE_GROUPS_LABEL, PLACE_TO_BE_ANNOUNCED, UNSET_PLACE_GROUPS_LABEL, locations } from "../content/locations";
 import { getPublicCohorts, type CohortRow } from "../lib/cohortsDb";
 import { todayIso } from "../lib/cohortVisibility";
 import { groupCards, type GroupCard } from "../lib/groupBlocks";
@@ -121,17 +122,29 @@ const row = (over: Partial<CohortRow> & Pick<CohortRow, "id">): CohortRow => ({
 
 type Row = { program: string; name: string; lines: string[] };
 
-/** The markup of a place's "What runs here": from its heading to the place's Browse Programs link, which follows it. */
+/**
+ * Where a place's list starts, at or after `from`: its label, "What runs
+ * here" at a place, or "Groups with no location yet" on the card with none
+ * (re-pinned for backlog #111, fix round). -1 when no list follows.
+ */
+function listLabelAt(html: string, from: number): number {
+  const labels = [`>${PLACE_GROUPS_LABEL}</h3>`, `>${UNSET_PLACE_GROUPS_LABEL}</h3>`]
+    .map((label) => html.indexOf(label, from))
+    .filter((at) => at !== -1);
+  return labels.length > 0 ? Math.min(...labels) : -1;
+}
+
+/** The markup of a place's list: from its label to the place's Browse Programs link, which follows it. */
 function whatRunsHere(html: string, from = 0): string {
-  const start = html.indexOf(">What runs here</h3>", from);
+  const start = listLabelAt(html, from);
   if (start === -1) return "";
   return html.slice(start, html.lastIndexOf("<a ", html.indexOf(">Browse Programs<", start)));
 }
 
-/** Every place's "What runs here", in page order (re-pinned for backlog #111: one card per place). */
+/** Every place's list, in page order (re-pinned for backlog #111: one card per place). */
 function everyWhatRunsHere(html: string): string[] {
   const out: string[] = [];
-  for (let at = html.indexOf(">What runs here</h3>"); at !== -1; at = html.indexOf(">What runs here</h3>", at + 1)) out.push(whatRunsHere(html, at));
+  for (let at = listLabelAt(html, 0); at !== -1; at = listLabelAt(html, at + 1)) out.push(whatRunsHere(html, at));
   return out;
 }
 
