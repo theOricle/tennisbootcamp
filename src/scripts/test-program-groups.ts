@@ -60,7 +60,8 @@ import { groupSummaryLine, groupsFor, matchGroupsLabel, recommendPrograms, recom
 import { TIERS, tierById } from "../lib/tiers";
 import { ArrangedGroupRow, ProgramGroupCard } from "../components/sections/ProgramGroupCard";
 import { ProgramCatalogView, type CatalogProgram } from "../components/sections/ProgramCatalog";
-import { ASK_TO_JOIN_LABEL, DATES_COMING_SOON, ENROLL_LABEL, LOW_SEATS_THRESHOLD, groupAction, groupClassDays, groupStatus, groupWhoLabel, priceParts, programHeadingLine } from "../lib/programCatalog";
+import { ASK_TO_JOIN_LABEL, DATES_COMING_SOON, ENROLL_LABEL, LOW_SEATS_THRESHOLD, TIMES_TO_BE_ANNOUNCED, groupAction, groupClassDays, groupStatus, groupWhoLabel, priceParts, programHeadingLine } from "../lib/programCatalog";
+import { PLACE_TO_BE_ANNOUNCED } from "../content/locations";
 import { blockSeatsFromSnapshot, readBlockSeats } from "../lib/groupSeats";
 import { blockFacts, groupCards, type GroupCard } from "../lib/groupBlocks";
 import nextConfig from "../../next.config";
@@ -96,24 +97,30 @@ for (const g of programGroups) {
   check(`${g.id}: ages make sense`, (g.ageMin === null || g.ageMax === null || g.ageMin <= g.ageMax) && (g.ageMin === null || g.ageMin >= 4));
   check(`${g.id}: a class has a day, a start and an end together`, (g.day === null) === (g.start === null) && (g.start === null) === (g.end === null));
   // Re-pinned for backlog #85 (owner, 2026-11-20): a group card names its class count.
-  check(`${g.id}: price from the constant`, g.price === (g.day ? GROUP_PRICE : PRIVATE_LESSONS_PRICE));
+  // Re-pinned for backlog #111: a bootcamp group is one not booked by arrangement; none has a day now.
+  check(`${g.id}: price from the constant`, g.price === (g.status !== "arranged" ? GROUP_PRICE : PRIVATE_LESSONS_PRICE));
+  check(`${g.id}: no place, day or time (owner, 2026-11-30)`, g.locationId === null && g.day === null && g.start === null && g.end === null);
 }
 const pin = (id: string, want: Partial<ProgramGroup>) => {
   const g = groupById(id);
   check(`${id}: ${JSON.stringify(want)}`, !!g && Object.entries(want).every(([k, v]) => (g as unknown as Record<string, unknown>)[k] === v), JSON.stringify(g));
 };
-pin("youth-7-10", { name: "Beginner Junior Bootcamp", ageMin: 7, ageMax: 10, level: 1, day: "Saturday", start: "12:00", end: "13:00", status: "forming" });
-pin("youth-11-15", { name: "Novice Youth Bootcamp", ageMin: 11, ageMax: 15, level: 2, day: "Saturday", start: "13:00", end: "14:00" });
-pin("high-performance", { name: "High Performance Youth Bootcamp", ageMin: 12, ageMax: 17, level: 5, day: "Saturday", start: "14:00", end: "15:00" });
-pin("adult-newer", { name: "Beginner Adult Bootcamp", ageMin: 16, ageMax: null, level: 1, day: "Sunday", start: "16:00", end: "17:00" });
-pin("adult-intermediate", { name: "Intermediate Adult Bootcamp", ageMin: 16, ageMax: null, level: 3, day: "Sunday", start: "17:00", end: "18:00" });
-pin("adult-advanced", { name: "Advanced Adult Bootcamp", ageMin: 16, ageMax: null, level: 4, day: "Sunday", start: "18:00", end: "19:00" });
+// Re-pinned for backlog #111 (owner, 2026-11-30: the times are not decided,
+// and only a group the coach opens shows them): the groups carry no day,
+// start or end; they read Saturdays 12–3pm (youth) and Sundays 4–7pm
+// (adults) until then.
+pin("youth-7-10", { name: "Beginner Junior Bootcamp", ageMin: 7, ageMax: 10, level: 1, day: null, start: null, end: null, status: "forming" });
+pin("youth-11-15", { name: "Novice Youth Bootcamp", ageMin: 11, ageMax: 15, level: 2, day: null, start: null, end: null });
+pin("high-performance", { name: "High Performance Youth Bootcamp", ageMin: 12, ageMax: 17, level: 5, day: null, start: null, end: null });
+pin("adult-newer", { name: "Beginner Adult Bootcamp", ageMin: 16, ageMax: null, level: 1, day: null, start: null, end: null });
+pin("adult-intermediate", { name: "Intermediate Adult Bootcamp", ageMin: 16, ageMax: null, level: 3, day: null, start: null, end: null });
+pin("adult-advanced", { name: "Advanced Adult Bootcamp", ageMin: 16, ageMax: null, level: 4, day: null, start: null, end: null });
 pin("private-lessons", { name: "One-to-one coaching", ageMin: null, ageMax: null, level: null, day: null, status: "arranged" });
-check("bootcamp titles are built from the tier names, level first", bootcampTitle(3, "Adult") === "Intermediate Adult Bootcamp" && bootcampTitle(5, "Youth") === "High Performance Youth Bootcamp" && programGroups.filter((g) => g.day).every((g) => g.level !== null && g.name.startsWith(tierById(g.level).name) && g.name.endsWith("Bootcamp")));
+check("bootcamp titles are built from the tier names, level first", bootcampTitle(3, "Adult") === "Intermediate Adult Bootcamp" && bootcampTitle(5, "Youth") === "High Performance Youth Bootcamp" && programGroups.filter((g) => g.status !== "arranged").every((g) => g.level !== null && g.name.startsWith(tierById(g.level).name) && g.name.endsWith("Bootcamp")));
 check("no title or eyebrow carries a day or a time", programGroups.every((g) => !/(Saturday|Sunday|\d{1,2}:\d{2})/.test(g.name)));
 check("the High Performance group carries the competitive note, no tier names", !!groupById("high-performance")?.note?.includes("competitive track") && !TIERS.some((t) => groupById("high-performance")!.note!.includes(t.name)));
 check("the High Performance group's tag is the High Performance tier", groupById("high-performance")?.level === 5 && tierById(5).name === "High Performance");
-check("the youth and adult groups are three each, Saturday and Sunday", groupsForProgram("youth-programs").every((g) => g.day === "Saturday") && groupsForProgram("bootcamps").every((g) => g.day === "Sunday") && groupsForProgram("youth-programs").length === 3 && groupsForProgram("bootcamps").length === 3);
+check("the youth and adult groups are three each, with no day set yet", [...groupsForProgram("youth-programs"), ...groupsForProgram("bootcamps")].every((g) => g.day === null) && groupsForProgram("youth-programs").length === 3 && groupsForProgram("bootcamps").length === 3);
 
 // ── Filters ─────────────────────────────────────────────────────────────────
 console.log("Catalog filters: parsing and the URL");
@@ -188,14 +195,17 @@ check("the status chip reads By approval, with the hollow ring (joining flow)", 
 // Re-pinned for backlog #85: four lines, the dates (first class to last) and
 // the class days and times where the one when line was. It may grow by one
 // line, no more.
-check("four plain lines, each with an icon and no label: who, the dates, the class days and times, where", count(hpCard, "<li") === 4 && count(hpCard, "<svg") >= 4 && hpCard.includes("Ages 12–17</li>") && words(hpCard).includes("Ages 12–17 Jan 9 – Feb 13 Saturdays 2–3pm Newtonbrook Tennis Club") && hpCard.includes("Newtonbrook Tennis Club</li>") && !hpCard.includes("<dt") && !hpCard.includes("<dl"));
-check("the helpers behind the lines", groupWhoLabel(g("youth-7-10")) === "Ages 7–10" && groupWhoLabel(g("adult-newer")) === "Ages 16 and up" && groupWhoLabel(g("private-lessons")) === "Any age" && groupClassDays(g("youth-7-10")) === "Saturdays 12–1pm" && groupClassDays(g("private-lessons")) === "By arrangement");
+// Re-pinned for backlog #111 (owner, 2026-11-30): the where line is the
+// block's own place; this block has no location note, so it reads "Location
+// to be announced" (it read the default club, Newtonbrook Tennis Club).
+check("four plain lines, each with an icon and no label: who, the dates, the class days and times, where", count(hpCard, "<li") === 4 && count(hpCard, "<svg") >= 4 && hpCard.includes("Ages 12–17</li>") && words(hpCard).includes(`Ages 12–17 Jan 9 – Feb 13 Saturdays 2–3pm ${PLACE_TO_BE_ANNOUNCED}`) && hpCard.includes(`${PLACE_TO_BE_ANNOUNCED}</span></li>`) && !hpCard.includes("Newtonbrook") && !hpCard.includes("<dt") && !hpCard.includes("<dl"));
+check("the helpers behind the lines", groupWhoLabel(g("youth-7-10")) === "Ages 7–10" && groupWhoLabel(g("adult-newer")) === "Ages 16 and up" && groupWhoLabel(g("private-lessons")) === "Any age" && groupClassDays(g("youth-7-10")) === TIMES_TO_BE_ANNOUNCED && groupClassDays({ ...g("youth-7-10"), day: "Saturday", start: "12:00", end: "13:00" }) === "Saturdays 12–1pm" && groupClassDays(g("private-lessons")) === "By arrangement");
 check("one level tag: the mark and the name with no chip around them, no span, no band, no rail", hpCard.includes(">High Performance</span>") && hpCard.includes(", tier 5 of 5, levels 5.0–7.0") && /<span class="inline-flex items-center gap-1\.5 text-\[13px\] text-white"><svg/.test(hpCard) && !hpCard.slice(0, at(hpCard, "<h3")).includes("–<") && !hpCard.includes('aria-label="Built for') && !hpCard.includes('role="meter"') && !hpCard.includes("3.0–5.5"));
 // Re-pinned for backlog #70: it was the session price over the cohort total.
 check("the price once, stacked: the total in bold over the length", !!LENGTH_LINE && count(hpCard, TOTAL_LINE) === 1 && count(hpCard, LENGTH_LINE) === 1 && at(hpCard, `>${TOTAL_LINE}</span>`) > 0 && at(hpCard, `>${TOTAL_LINE}</span>`) < at(hpCard, `>${LENGTH_LINE}</span>`) && new RegExp(`<span class="block text-lg font-semibold[^"]*text-white">\\${TOTAL_LINE}</span><span class="block text-\\[13px\\] text-white/60">${LENGTH_LINE}</span>`).test(hpCard));
 check("the price reads the price constants, and the card types none", PRICE_SUMMARY === `${COHORT_TOTAL_LABEL} for ${COHORT_LENGTH}` && GROUP_PRICE === `${COHORT_TOTAL_LABEL} for ${COHORT_WEEKS} classes over ${COHORT_LENGTH}` && hpCard.includes(`>${COHORT_TOTAL_LABEL}</span>`) && hpCard.includes(`>for ${COHORT_WEEKS} classes over ${COHORT_LENGTH}</span>`) && !/\$\d/.test(read("src/components/sections/ProgramGroupCard.tsx")));
-check("no per-session figure on a group card, in any state", programGroups.filter((group) => group.day !== null).every((group) => [null, openBlock, { ...openBlock, seatsLeft: 2 }, { ...openBlock, seatsLeft: 0 }].every((b) => { const html = render(createElement(ProgramGroupCard, { group, block: b })); return !/a session|per session/i.test(html) && !html.includes(SESSION_PRICE_LABEL) && count(html, "$") === 1; })));
-check("the price sits in the foot, after the lines and before the button, on a hairline pinned to the bottom", at(hpCard, "Newtonbrook Tennis Club</li>") < at(hpCard, `>${TOTAL_LINE}</span>`) && at(hpCard, `>${LENGTH_LINE}</span>`) < at(hpCard, "<a ") && hpCard.includes('<div class="mt-auto flex') && hpCard.includes("border-t border-white/10") && hpCard.includes("flex h-full"));
+check("no per-session figure on a group card, in any state", programGroups.filter((group) => group.status !== "arranged").every((group) => [null, openBlock, { ...openBlock, seatsLeft: 2 }, { ...openBlock, seatsLeft: 0 }].every((b) => { const html = render(createElement(ProgramGroupCard, { group, block: b })); return !/a session|per session/i.test(html) && !html.includes(SESSION_PRICE_LABEL) && count(html, "$") === 1; })));
+check("the price sits in the foot, after the lines and before the button, on a hairline pinned to the bottom", at(hpCard, `${PLACE_TO_BE_ANNOUNCED}</span></li>`) > 0 && at(hpCard, `${PLACE_TO_BE_ANNOUNCED}</span></li>`) < at(hpCard, `>${TOTAL_LINE}</span>`) && at(hpCard, `>${LENGTH_LINE}</span>`) < at(hpCard, "<a ") && hpCard.includes('<div class="mt-auto flex') && hpCard.includes("border-t border-white/10") && hpCard.includes("flex h-full"));
 // What left the card (owner-approved design, 2026-11-17): the competitive
 // note, the Join and Week 1 rows and the Next row. The note stays in the data.
 check("no note and no rules on the card", !hpCard.includes("The competitive track") && !hpCard.includes("Week 1") && !hpCard.includes("No assessment needed") && !hpCard.includes("Take the 2-minute quiz"));
@@ -249,7 +259,9 @@ const plannedCard = render(createElement(ProgramGroupCard, { group: open }));
 // Backlog #85, the owner's decision (2026-11-20): a planned group with no
 // open block reads "Dates coming soon" where the dates go, and an outline
 // "Notify me", as the full state does.
-check("no open block: Dates coming soon where the dates go, its own class time, the lineup's price, no chip, an outline Notify me", plannedCard.includes(`${DATES_COMING_SOON}</li>`) && DATES_COMING_SOON === "Dates coming soon" && words(plannedCard).includes("Ages 7–10 Dates coming soon Saturdays 12–1pm Newtonbrook Tennis Club") && count(plannedCard, TOTAL_LINE) === 1 && !plannedCard.includes("Open to join") && !/rounded-full border border-white\/15/.test(plannedCard) && /<a [^>]*href="#notify"[^>]*>Notify me<span class="sr-only"> when a new cohort opens<\/span><\/a>/.test(plannedCard) && !/<a [^>]*bg-\[#B4E655\]/.test(plannedCard) && !plannedCard.includes("aria-describedby"));
+// Re-pinned for backlog #111 (owner, 2026-11-30): the planned class and the
+// club read as to be announced; it read "Saturdays 12–1pm Newtonbrook Tennis Club".
+check("no open block: Dates coming soon where the dates go, the days and times and the location to be announced, the lineup's price, no chip, an outline Notify me", plannedCard.includes(`${DATES_COMING_SOON}</li>`) && DATES_COMING_SOON === "Dates coming soon" && words(plannedCard).includes(`Ages 7–10 Dates coming soon ${TIMES_TO_BE_ANNOUNCED} ${PLACE_TO_BE_ANNOUNCED}`) && !/Saturdays|Newtonbrook|\dpm/.test(plannedCard) && count(plannedCard, TOTAL_LINE) === 1 && !plannedCard.includes("Open to join") && !/rounded-full border border-white\/15/.test(plannedCard) && /<a [^>]*href="#notify"[^>]*>Notify me<span class="sr-only"> when a new cohort opens<\/span><\/a>/.test(plannedCard) && !/<a [^>]*bg-\[#B4E655\]/.test(plannedCard) && !plannedCard.includes("aria-describedby"));
 const plannedHp = render(createElement(ProgramGroupCard, { group: hp }));
 check("…and the High Performance Youth Bootcamp keeps By approval over Dates coming soon and Notify me", plannedHp.includes("By approval</span>") && plannedHp.includes(`${DATES_COMING_SOON}</li>`) && />Notify me<span class="sr-only"> when a new cohort opens<\/span><\/a>/.test(plannedHp) && !plannedHp.includes("/enroll") && !plannedHp.includes("/intake"));
 const cardSrc = read("src/components/sections/ProgramGroupCard.tsx");
@@ -278,7 +290,8 @@ console.log("Enroll on every open block, Notify me where there is none");
 {
   const PAYMENT = /\/enroll\//;
   const states: [string, number | null][] = [["open", null], ["last spots", 2], ["full", 0]];
-  const scheduledGroups = programGroups.filter((x) => x.day !== null);
+  // Re-pinned for backlog #111: the bootcamp groups, with or without a day (none has one now).
+  const scheduledGroups = programGroups.filter((x) => x.status !== "arranged");
   const button = (html: string) => html.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
   const cards = scheduledGroups.flatMap((group) => {
     const variants = [group, { ...group, status: "invite-only" as const }];
@@ -337,7 +350,10 @@ check(
   count(all, "<h1") === 1 && count(all, "<h2") === listedPrograms.length && count(all, "<h3") === programGroups.length && count(all, "<h4") === 0 && programGroups.every((x) => all.includes(`>${x.name}</h3>`)),
   `h2 ${count(all, "<h2")} · h3 ${count(all, "<h3")} · h4 ${count(all, "<h4")}`
 );
-check("three labelled dropdowns in the band, and no Clear button beside them", count(all, "<select") === 3 && all.includes(">Location</label>") && all.includes(">Player’s age</label>".replace("’", "&#x27;")) && all.includes(">Level</label>") && !all.includes(">Clear filters</button>"));
+// Re-pinned for backlog #111 (owner, 2026-11-30): no group trains at a club
+// until a block the coach opens names one, so with none the band draws no
+// Location dropdown (a choice with nothing behind it), and two remain.
+check("two labelled dropdowns in the band while no open block names a club (no Location), and no Clear button beside them", count(all, "<select") === 2 && !all.includes(">Location</label>") && all.includes(">Player’s age</label>".replace("’", "&#x27;")) && all.includes(">Level</label>") && !all.includes(">Clear filters</button>"));
 // Fix round, 2026-11-17: on phones the dropdowns cut their value ("High
 // Performan"). Tighter padding and chevron room below md, the Level column
 // the wider of the two under the location, 16px from 375 wide and 14px
@@ -345,17 +361,36 @@ check("three labelled dropdowns in the band, and no Clear button beside them", c
 // 1440 is checked in a browser; this pins the classes that do it.
 const selectTags = all.match(/<select [^>]*>/g) ?? [];
 const selectClasses = selectTags.map((tag) => (tag.match(/class="([^"]*)"/)?.[1] ?? "").split(" "));
-check("each dropdown is 44px tall and full width", selectClasses.length === 3 && selectClasses.every((c) => c.includes("min-h-[44px]") && c.includes("w-full")));
+check("each dropdown is 44px tall and full width", selectClasses.length === 2 && selectClasses.every((c) => c.includes("min-h-[44px]") && c.includes("w-full")));
 check("a value that cannot fit ends in an ellipsis, never a sliced letter", selectClasses.every((c) => c.includes("truncate")));
-check("on phones the padding and the chevron's room are tighter; from md they are as designed", selectClasses.every((c) => c.includes("pl-3") && c.includes("pr-7") && c.includes("md:pl-4") && c.includes("md:pr-10")) && count(all, 'class="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/60 md:right-4"') === 3);
+check("on phones the padding and the chevron's room are tighter; from md they are as designed", selectClasses.every((c) => c.includes("pl-3") && c.includes("pr-7") && c.includes("md:pl-4") && c.includes("md:pr-10")) && count(all, 'class="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/60 md:right-4"') === 2);
 check("the value is 16px from 375 wide (no zoom on an iPhone), 14px below, 15px from md", selectClasses.every((c) => c.includes("text-sm") && c.includes("min-[375px]:text-base") && c.includes("md:text-[15px]") && !c.includes("text-base")));
-check("on phones the location takes a row and Level is the wider of the two under it; one row of three from md, in the same order", all.includes('<fieldset class="mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:grid-cols-[1.75fr_0.9fr_1fr] md:gap-4 lg:grid-cols-[1.5fr_1fr_1fr]">') && all.includes('<div class="col-span-2 min-w-0 md:col-span-1"><label') && at(all, ">Location</label>") < at(all, ">Player&#x27;s age</label>") && at(all, ">Player&#x27;s age</label>") < at(all, ">Level</label>"));
+check("with no Location, Age and Level keep their widths side by side, Level the wider on phones; two equal columns from md", all.includes('<fieldset class="mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:max-w-[480px] md:grid-cols-2 md:gap-4">') && at(all, ">Player&#x27;s age</label>") < at(all, ">Level</label>"));
+{
+  // Once an open block names a club (its location note), the Location comes
+  // back first: "All locations", then the club; on phones it takes a row and
+  // Level is the wider of the two under it, one row of three from md.
+  const clubCohort: Cohort = { ...openCohort, id: "y710-club", locationId: "Newtonbrook Tennis Club" };
+  const withClub = view(EMPTY_QUERY, groupCards(programGroups, [clubCohort]));
+  check(
+    "an open block at a club brings the Location dropdown back first: All locations, then that club, one row of three from md",
+    count(withClub, "<select") === 3 &&
+      withClub.includes('<fieldset class="mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:grid-cols-[1.75fr_0.9fr_1fr] md:gap-4 lg:grid-cols-[1.5fr_1fr_1fr]">') &&
+      withClub.includes('<div class="col-span-2 min-w-0 md:col-span-1"><label') &&
+      at(withClub, ">Location</label>") < at(withClub, ">Player&#x27;s age</label>") &&
+      /<option value="" selected="">All locations<\/option><option value="newtonbrook">Newtonbrook Tennis Club · North York<\/option>/.test(withClub)
+  );
+}
 check("a program's title link is a 44px target by inline padding, so its row keeps its height, and its ring is inset to the words", listedPrograms.every((p) => new RegExp(`<a class="underline-offset-4 hover:underline relative py-\\[13px\\] [^"]*after:inset-y-\\[13px\\][^"]*focus-visible:after:ring-2[^"]*" href="/programs/${p.slug}">`).test(all)));
 check("the results line stays a live region, for screen readers only", /<p role="status" aria-live="polite" class="sr-only">7 groups<\/p>/.test(all));
 check("the age select keeps the bands and the exact ages", all.includes('<optgroup label="Age group">') && all.includes('<optgroup label="Exact age">') && all.includes('<option value="14">14</option>') && all.includes('<option value="adult">Adult (18+)</option>'));
-check("the level select offers the five tier names by slug, no number bands", TIERS.every((t) => all.includes(`<option value="${t.slug}">${t.name}</option>`)) && TIERS.every((t) => !all.includes(`${t.name} · ${t.band}`)) && count(all, "<option value=") === 1 + 1 + 3 + EXACT_AGES.length + 1 + TIERS.length);
-check("each program's heading row: its title, linked to its page, and one derived line", listedPrograms.every((p) => new RegExp(`<h2 id="catalog-${p.slug}"[^>]*><a [^>]*href="/programs/${p.slug}"[^>]*>${p.title}</a></h2>`).test(all)) && all.includes(">Saturdays · ages 7–17</p>") && all.includes(">Sundays · 16 and up</p>") && all.includes(">Any age · any level</p>"));
-check("the heading lines are derived from the groups", programHeadingLine(groupsForProgram("youth-programs")) === "Saturdays · ages 7–17" && programHeadingLine(groupsForProgram("bootcamps")) === "Sundays · 16 and up" && programHeadingLine(groupsForProgram("private-lessons")) === "Any age · any level");
+// Re-pinned for backlog #111: no Location dropdown, so one option fewer.
+check("the level select offers the five tier names by slug, no number bands", TIERS.every((t) => all.includes(`<option value="${t.slug}">${t.name}</option>`)) && TIERS.every((t) => !all.includes(`${t.name} · ${t.band}`)) && count(all, "<option value=") === 1 + 3 + EXACT_AGES.length + 1 + TIERS.length);
+// Re-pinned for backlog #111 (owner, 2026-11-30): with no day set, the line
+// is the ages alone (each card says the days and times are to be
+// announced); it read "Saturdays · ages 7–17" and "Sundays · 16 and up".
+check("each program's heading row: its title, linked to its page, and one derived line", listedPrograms.every((p) => new RegExp(`<h2 id="catalog-${p.slug}"[^>]*><a [^>]*href="/programs/${p.slug}"[^>]*>${p.title}</a></h2>`).test(all)) && all.includes(">Ages 7–17</p>") && all.includes(">Ages 16 and up</p>") && all.includes(">Any age · any level</p>") && !/Saturdays|Sundays/.test(all));
+check("the heading lines are derived from the groups, with the days once every group has one", programHeadingLine(groupsForProgram("youth-programs")) === "Ages 7–17" && programHeadingLine(groupsForProgram("bootcamps")) === "Ages 16 and up" && programHeadingLine(groupsForProgram("private-lessons")) === "Any age · any level" && programHeadingLine(groupsForProgram("youth-programs").map((x) => ({ ...x, day: "Saturday" as const }))) === "Saturdays · ages 7–17");
 check("no photo and no description in the list (both stay on the program's page)", !all.includes("<img") && listedPrograms.every((p) => !all.includes(p.description)));
 check("the quiz is a side line under the dropdowns, never a lime button", /Not sure which group\? <a [^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>/.test(all) && at(all, "</fieldset>") < at(all, "Not sure which group?") && at(all, "Not sure which group?") < at(all, 'id="groups"'));
 check("the groups sit under the anchor the main button scrolls to", /<div class="[^"]*scroll-mt-24" id="groups">/.test(all));
@@ -364,15 +399,15 @@ check("private lessons is one row with Ask about lessons", all.includes(`>By arr
 // no block is open (backlog #71 pinned "Ask to join" on every group here).
 check(
   "/programs with no open block: every group card reads Dates coming soon and Notify me, private lessons Ask about lessons; nothing reads Enroll, and no link leads to a sign-up page",
-  count(all, `${DATES_COMING_SOON}</li>`) === programGroups.filter((x) => x.day !== null).length &&
-    count(all, ">Notify me<span") === programGroups.filter((x) => x.day !== null).length &&
+  count(all, `${DATES_COMING_SOON}</li>`) === programGroups.filter((x) => x.status !== "arranged").length &&
+    count(all, ">Notify me<span") === programGroups.filter((x) => x.status !== "arranged").length &&
     count(all, ">Ask about lessons</a>") === 1 &&
     !/>Enroll</.test(all) &&
     !/href="[^"]*(\/enroll|checkout|stripe)[^"]*"/i.test(all)
 );
 const seatsCohorts: Cohort[] = [openCohort, { ...openCohort, id: "adult-int-winter", programId: "bootcamps", sessions: [{ day: "Sun", start: "17:00", end: "18:00" }], levelMin: 3, levelMax: 3.5 }];
 const withSeats = view(EMPTY_QUERY, groupCards(programGroups, seatsCohorts, { "y710-winter": 2, "adult-int-winter": 0 }));
-check("the catalog passes each card its block and seats: Enroll on the lime, Notify me when full, Dates coming soon elsewhere", withSeats.includes(">2 spots left</span>") && count(withSeats, ">Full</span>") === 1 && count(withSeats, ">Enroll<span") === 1 && withSeats.includes('href="/enroll/y710-winter"') && count(withSeats, ">Notify me<") === programGroups.filter((x) => x.day !== null).length - 1 && count(withSeats, `${DATES_COMING_SOON}</li>`) === programGroups.filter((x) => x.day !== null).length - 2 && count(withSeats, "Open to join</span>") === 0);
+check("the catalog passes each card its block and seats: Enroll on the lime, Notify me when full, Dates coming soon elsewhere", withSeats.includes(">2 spots left</span>") && count(withSeats, ">Full</span>") === 1 && count(withSeats, ">Enroll<span") === 1 && withSeats.includes('href="/enroll/y710-winter"') && count(withSeats, ">Notify me<") === programGroups.filter((x) => x.status !== "arranged").length - 1 && count(withSeats, `${DATES_COMING_SOON}</li>`) === programGroups.filter((x) => x.status !== "arranged").length - 2 && count(withSeats, "Open to join</span>") === 0);
 const teens = view(parseCatalogQuery(params("age=14&level=novice")));
 check("a filtered view keeps only the matching groups and sections", count(teens, "<article") === 2 && teens.includes("2 groups for age 14 at Novice") && !teens.includes('id="catalog-bootcamps"') && teens.includes('<option value="14" selected="">') && !teens.includes("Closest fit"));
 const nearest = view(parseCatalogQuery(params("age=14&level=intermediate")));
@@ -404,10 +439,14 @@ check("adult, level unsure → all three adult groups", ids(rec("adult")[0].grou
 check("private lessons only when asked for; asked for, first (every surface shows the first match)", rec("adult", "rally").length === 1 && ids(rec("adult", "rally", ["private"]).map((r) => r.program)) === "private-lessons,bootcamps", ids(rec("adult", "rally", ["private"]).map((r) => r.program)));
 check("a competitive adult is never sent to the youth High Performance group", rec("adult", "competitive").every((r) => !r.groups.some((x) => x.id === "high-performance")));
 const hpReason = rec("teen", "elite")[0].reason;
-check("the High Performance reason names its day and start", hpReason.includes("every Saturday at 2:00") && hpReason.includes("competitive track"), hpReason);
-check("a one-group youth reason leads with the group, the day and the start", rec("teen", "new")[0].reason.startsWith("Novice Youth Bootcamp group, Saturday at 1:00"), rec("teen", "new")[0].reason);
+// Re-pinned for backlog #111 (owner, 2026-11-30): no group has a day or a
+// start, so no reason or line names one; they read "every Saturday at
+// 2:00", "Novice Youth Bootcamp group, Saturday at 1:00", "Saturdays
+// 2:00–3:00 pm · Ages 12–17" and "Sundays 4:00–5:00 pm · Ages 16 and up".
+check("the High Performance reason names the competitive track, and no day or start", hpReason.includes("competitive track") && !/day\b|\d:\d\d/.test(hpReason), hpReason);
+check("a one-group youth reason leads with the group, and no day or start", rec("teen", "new")[0].reason.startsWith("Novice Youth Bootcamp — "), rec("teen", "new")[0].reason);
 check("groupsFor never returns an empty list", listedPrograms.every((p) => groupsFor(p, { ...base, ageBand: "junior", level: "elite" }).length > 0));
-check("groupSummaryLine", groupSummaryLine(g("high-performance")) === "Saturdays 2:00–3:00 pm · Ages 12–17" && groupSummaryLine(g("adult-newer")) === "Sundays 4:00–5:00 pm · Ages 16 and up" && groupSummaryLine(g("private-lessons")) === "By arrangement · Any age");
+check("groupSummaryLine: the days and times to be announced, then the ages", groupSummaryLine(g("high-performance")) === `${TIMES_TO_BE_ANNOUNCED} · Ages 12–17` && groupSummaryLine(g("adult-newer")) === `${TIMES_TO_BE_ANNOUNCED} · Ages 16 and up` && groupSummaryLine(g("private-lessons")) === "By arrangement · Any age");
 check("matchGroupsLabel: one scheduled group → Group, private lessons → Lesson (never a group), several → Groups", matchGroupsLabel([g("high-performance")]) === "Group" && matchGroupsLabel([g("private-lessons")]) === "Lesson" && matchGroupsLabel(rec("adult")[0].groups) === "Groups", matchGroupsLabel([g("private-lessons")]));
 check("recommendationHref: one scheduled group → its card; several → the program; private lessons → the page, no anchor", recommendationHref(rec("teen", "elite")[0]) === "/programs/youth-programs#high-performance" && recommendationHref(rec("junior", "new")[0]) === "/programs/youth-programs" && recommendationHref(rec("adult", "rally", ["private"])[0]) === "/programs/private-lessons", recommendationHref(rec("adult", "rally", ["private"])[0]));
 const intake = read("src/app/intake/page.tsx");

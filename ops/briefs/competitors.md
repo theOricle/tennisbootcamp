@@ -64,10 +64,10 @@ Not a group class, for reference (summary): ACE's high-performance streams at Da
 
 - $35 a session (`SESSION_PRICE`); $210 per six-week cohort of 6 classes (`COHORT_WEEKS`; a group card reads "$210 for 6 classes over six weeks"). A block the coach opens in `/admin/cohorts` carries its own price.
 - Three programs: Youth Bootcamps (ages 7–17), Adult Bootcamps (16 and up) and Private Lessons ("Rates on request").
-- Up to 8 players a group (`GROUP_MAX_PLAYERS`). Each group has one level tag. Every class slot in the planned lineup is an hour; the site states no general class length.
+- Up to 8 players a group (`GROUP_MAX_PLAYERS`). Each group has one level tag. The planned lineup sets no class days or times: a block the coach opens sets its own (owner, 2026-11-30), and the site states no general class length.
 - Pick the group that fits your age and level; your coach confirms the level on court in week one. If another group fits better, the player moves at the same price; if none does, a full refund (`RIGHT_GROUP_PROMISE`). The High Performance Youth Bootcamp is by approval.
 - The 20-minute assessment is optional: $20, and it comes off the price when the player enrolls afterward.
-- Every group trains at Newtonbrook Tennis Club, North York.
+- No group trains at a club by default (owner, 2026-11-30): a block the coach opens names its own place, and until then the site reads "Location to be announced". Newtonbrook Tennis Club, North York, is the club on our list (`src/content/locations.ts`) a block can name.
 
 ## Pages read (2026-11-16)
 

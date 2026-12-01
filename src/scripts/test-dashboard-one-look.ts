@@ -138,7 +138,8 @@ console.log("2. The availability grid's legend reads 12-hour times");
 {
   const legend = words(renderToStaticMarkup(createElement(AvailabilityHoursLegend)));
   check("the three labels: 8am–12pm, 12–4pm, 4–8pm", () => BANDS.map((b) => BAND_HOURS[b].label).join(" | ") === "8am–12pm | 12–4pm | 4–8pm", () => BANDS.map((b) => BAND_HOURS[b].label).join(" | "));
-  check("the legend, rendered: Morning 8am–12pm, Afternoon 12–4pm, Evening 4–8pm, then the fall line", () => legend === "Morning 8am–12pm Afternoon 12–4pm Evening 4–8pm Outdoor evenings end at dark in the fall.", () => legend);
+  // Re-pinned for backlog #111 (owner, 2026-11-30): the fall line ("Outdoor evenings end at dark in the fall.") left with the fall.
+  check("the legend, rendered: Morning 8am–12pm, Afternoon 12–4pm, Evening 4–8pm, and no season line", () => legend === "Morning 8am–12pm Afternoon 12–4pm Evening 4–8pm", () => legend);
   check("…and no 24-hour time is left in it", () => !/\d{1,2}:\d{2}/.test(legend));
   check("each label says the band's own hours", () =>
     BANDS.every((b) => {
@@ -435,7 +436,8 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
     const mine = part(html, "my-programs");
     return (
       count(mine, "<article") === 1 &&
-      words(mine) === "Your group Intermediate , tier 3 of 5, levels 3.0–3.5 Intermediate Youth Bootcamp Jan 16 – Feb 20 Saturdays 1–2pm Newtonbrook Tennis Club Maya Reyes Enrolled Leo Reyes E-transfer pending"
+      // Re-pinned for backlog #111 (owner, 2026-11-30): the block has no location note, so its place is to be announced (it read the default club).
+      words(mine) === "Your group Intermediate , tier 3 of 5, levels 3.0–3.5 Intermediate Youth Bootcamp Jan 16 – Feb 20 Saturdays 1–2pm Location to be announced Maya Reyes Enrolled Leo Reyes E-transfer pending"
     );
   }, () => words(part(html, "my-programs")));
   check("…two groups read Your groups, in the order they start", () => {

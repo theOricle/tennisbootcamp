@@ -1,4 +1,4 @@
-import { programs } from "@/content/programs";
+import { groupsForProgram, programs } from "@/content/programs";
 import { PLATE_IDS, PLATE_SPECS, type PlateId } from "@/lib/plates/specs";
 import { PLATE_FRAMES, type PlateFrame } from "@/lib/plates/tokens";
 import { ProgramPlate } from "@/components/plates/ProgramPlate";
@@ -52,6 +52,7 @@ const titleOf = (id: PlateId) =>
 export function ArtGallery() {
   const youth = programs.find((p) => p.plate === "youth-programs");
   const adult = programs.find((p) => p.plate === "bootcamps");
+  const adultGroups = adult ? groupsForProgram(adult.slug) : [];
 
   return (
     <div>
@@ -123,7 +124,7 @@ export function ArtGallery() {
       <Section
         id="focus"
         title="Adult Bootcamps: class focus"
-        body="A cohort's plate lights the class it trains in. 4:00 Beginner, 5:00 Intermediate, 6:00 Advanced; the other two flights step down."
+        body="A cohort's plate lights the class it trains in, by its level: Beginner, Intermediate, Advanced; the other two flights step down."
       >
         <div className="grid gap-4 md:grid-cols-3">
           {[0, 1, 2].map((slot) => (
@@ -132,7 +133,8 @@ export function ArtGallery() {
                 <ProgramPlate plate="bootcamps" frame="band" density="compact" focusSlot={slot} />
               </Frame>
               <Caption>
-                focus {slot} · {adult?.timetable?.[slot]?.day.slice(0, 3)} {adult?.timetable?.[slot]?.time.split("–")[0]} · {adult?.timetable?.[slot]?.group}
+                {/* The planned classes carry no day or time (owner, 2026-11-30): the group's name only. */}
+                focus {slot} · {adultGroups[slot]?.name}
               </Caption>
             </div>
           ))}

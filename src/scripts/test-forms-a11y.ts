@@ -145,7 +145,13 @@ check("the child path names the parent or guardian", intake.includes("Your full 
 check("the name is prefilled from the Myself block", intake.includes("selfName()"));
 check("the child path asks when they can train", intake.includes('"When can they train?"'));
 check("availability requires a time or Skip for now", intake.includes("FIELD_MESSAGES.availabilityMissing") && intake.includes("Skip for now"));
-check("weekend rows come first in the quiz", intake.includes("weekendFirst"));
+// Re-pinned for backlog #111 (owner, 2026-11-30): the weekend rows came first
+// while every class ran then (audit L11); the class days are not set now, so
+// the quiz's grid runs Monday first and its hint says the days are not set.
+check(
+  "the quiz's grid runs Monday first while the class days are not set, and its hint says so",
+  !intake.includes("weekendFirst") && intake.includes("{AVAILABILITY_HINT}") && !intake.includes("Classes run on Saturdays and Sundays")
+);
 check("the wizard chrome is flat on phones", intake.includes("md:rounded-3xl md:border md:border-white/10 md:bg-white/5 md:p-8"));
 check("Back and Next stick to the bottom on phones with the safe area", intake.includes("sticky bottom-0") && intake.includes("safe-area-inset-bottom") && intake.includes("md:static"));
 check("the answers survive a refresh (sessionStorage draft)", intake.includes("sessionStorage.setItem(DRAFT_KEY") && intake.includes("writeDraft(null)"));

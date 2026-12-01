@@ -1,7 +1,8 @@
 // Run from project root: npx tsx src/scripts/test-locations-right-day.ts
 //
 // Pins backlog #99: /locations never lists a group on a day it does not run.
-// Each row under "What runs here" says what that group's card on /programs
+// Each row under "What runs here" (on the card with no place, "Groups with
+// no location yet") says what that group's card on /programs
 // says about when it runs, from the same cards (groupCards,
 // src/lib/groupBlocks.ts), the same reads (the public blocks and their
 // seats) and the same revalidate:
@@ -13,8 +14,10 @@
 //      that fails lists the same, never an error;
 //   3. an open block that matches no planned group is listed under its
 //      program, where /programs lists it; only the blocks /programs shows
-//      (public, open, priced, not started) are listed, at their own location;
-//   4. the search line names no weekday;
+//      (public, open, priced, not started) are listed, at their own place
+//      (re-pinned for backlog #111: a planned group has none, so it is listed
+//      under "Location to be announced"; a block, where its note says);
+//   4. the search line names no weekday and no club;
 //   5. the page reads and rebuilds as /programs does, and the rows keep their
 //      look: no new card, label or link.
 // The page renders here with sample blocks through a stand-in database
@@ -30,12 +33,12 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { COHORT_TOTAL_CENTS, COHORT_WEEKS, listedPrograms, programGroups } from "../content/programs";
-import { locations } from "../content/locations";
+import { PLACE_GROUPS_LABEL, PLACE_TO_BE_ANNOUNCED, UNSET_PLACE_GROUPS_LABEL, locations } from "../content/locations";
 import { getPublicCohorts, type CohortRow } from "../lib/cohortsDb";
 import { todayIso } from "../lib/cohortVisibility";
 import { groupCards, type GroupCard } from "../lib/groupBlocks";
-import { cardsAtLocation } from "../lib/locationCatalog";
-import { formatBlockDates } from "../lib/programCatalog";
+import { cardsByPlace } from "../lib/locationCatalog";
+import { TIMES_TO_BE_ANNOUNCED, formatBlockDates } from "../lib/programCatalog";
 import { ArrangedGroupRow, ProgramGroupCard } from "../components/sections/ProgramGroupCard";
 import LocationsPage, { metadata, revalidate } from "../app/locations/page";
 
@@ -119,16 +122,35 @@ const row = (over: Partial<CohortRow> & Pick<CohortRow, "id">): CohortRow => ({
 
 type Row = { program: string; name: string; lines: string[] };
 
-/** The markup of "What runs here": from its heading to the club's Browse Programs link, which follows it. */
-function whatRunsHere(html: string): string {
-  const start = html.indexOf(">What runs here</h3>");
+/**
+ * Where a place's list starts, at or after `from`: its label, "What runs
+ * here" at a place, or "Groups with no location yet" on the card with none
+ * (re-pinned for backlog #111, fix round). -1 when no list follows.
+ */
+function listLabelAt(html: string, from: number): number {
+  const labels = [`>${PLACE_GROUPS_LABEL}</h3>`, `>${UNSET_PLACE_GROUPS_LABEL}</h3>`]
+    .map((label) => html.indexOf(label, from))
+    .filter((at) => at !== -1);
+  return labels.length > 0 ? Math.min(...labels) : -1;
+}
+
+/** The markup of a place's list: from its label to the place's Browse Programs link, which follows it. */
+function whatRunsHere(html: string, from = 0): string {
+  const start = listLabelAt(html, from);
   if (start === -1) return "";
   return html.slice(start, html.lastIndexOf("<a ", html.indexOf(">Browse Programs<", start)));
 }
 
-/** "What runs here", row by row: the program it sits under, the group's name, and the lines beside it. */
+/** Every place's list, in page order (re-pinned for backlog #111: one card per place). */
+function everyWhatRunsHere(html: string): string[] {
+  const out: string[] = [];
+  for (let at = listLabelAt(html, 0); at !== -1; at = listLabelAt(html, at + 1)) out.push(whatRunsHere(html, at));
+  return out;
+}
+
+/** "What runs here", row by row, place by place: the program it sits under, the group's name, and the lines beside it. */
 function rowsOf(html: string): Row[] {
-  return whatRunsHere(html)
+  return everyWhatRunsHere(html).flatMap((section) => section
     .split('href="/programs/')
     .slice(1)
     .flatMap((chunk) => {
@@ -140,7 +162,7 @@ function rowsOf(html: string): Row[] {
         const lines = rest.split('<span class="block">').slice(1).map(words);
         return { program, name: unescape(name), lines: lines.length > 0 ? lines : [words(rest)] };
       });
-    });
+    }));
 }
 
 /**
@@ -150,7 +172,8 @@ function rowsOf(html: string): Row[] {
  * row there that reads "By arrangement · {price}".
  */
 function cardSays(card: GroupCard): string[] {
-  if (card.group.day === null) {
+  // Re-pinned for backlog #111: a planned group has no day either, so a row is told apart by its status.
+  if (card.group.status === "arranged") {
     const html = render(createElement(ArrangedGroupRow, { group: card.group }));
     return [words(/<p class="mt-0\.5[^"]*">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "").split(" · ")[0]];
   }
@@ -160,12 +183,15 @@ function cardSays(card: GroupCard): string[] {
   return [classDays, dates];
 }
 
-/** The rows /locations should show: every card at the club, under its program in catalog order, as /programs lists them, saying what the card says. */
+/**
+ * The rows /locations should show: place by place (re-pinned for backlog
+ * #111: the clubs open blocks name, then typed places, then "Location to be
+ * announced"), every card under its program in catalog order, as /programs
+ * lists them, saying what the card says.
+ */
 function rowsFor(cards: readonly GroupCard[]): Row[] {
-  return listedPrograms.flatMap((p) =>
-    cards
-      .filter((c) => c.group.programSlug === p.slug && c.group.locationId === CLUB)
-      .map((c) => ({ program: p.slug, name: c.group.name, lines: cardSays(c) }))
+  return cardsByPlace(cards).flatMap(({ programs }) =>
+    programs.flatMap(({ program, cards: mine }) => mine.map((c) => ({ program: program.slug, name: c.group.name, lines: cardSays(c) })))
   );
 }
 
@@ -214,13 +240,14 @@ async function main() {
     const none = await state([]);
     const expected = rowsFor(groupCards(programGroups, []));
     check(
-      "every row reads as its card on /programs: a planned group's own class, then Dates coming soon; private lessons by arrangement",
+      "every row reads as its card on /programs: a planned group's days and times to be announced, then Dates coming soon; private lessons by arrangement",
       () => none.rows.length === programGroups.length && json(none.rows) === json(expected),
       () => json(none.rows)
     );
     check(
-      "…the Intermediate Adult Bootcamp reads its planned class in the card's style, then Dates coming soon",
-      () => none.rows.find((r) => r.name === INTERMEDIATE_ADULT)?.lines.join(" | ") === "Sundays 5–6pm | Dates coming soon",
+      // Re-pinned for backlog #111 (owner, 2026-11-30): it read "Sundays 5–6pm | Dates coming soon", under the club.
+      "…the Intermediate Adult Bootcamp reads its days and times to be announced, then Dates coming soon, under Location to be announced",
+      () => none.rows.find((r) => r.name === INTERMEDIATE_ADULT)?.lines.join(" | ") === `${TIMES_TO_BE_ANNOUNCED} | Dates coming soon` && none.html.includes(`>${PLACE_TO_BE_ANNOUNCED}</h2>`) && !none.html.includes(locations[0].name),
       () => json(none.rows.find((r) => r.name === INTERMEDIATE_ADULT))
     );
     check(
@@ -300,27 +327,36 @@ async function main() {
       "a block /programs does not show (a draft, a private block, one with no price, one already started) is not listed: its group reads as its card with no open block",
       () =>
         hidden.cards.every((c) => c.block === null) &&
-        hidden.rows.find((r) => r.name === INTERMEDIATE_ADULT)?.lines.join(" | ") === "Sundays 5–6pm | Dates coming soon" &&
+        hidden.rows.find((r) => r.name === INTERMEDIATE_ADULT)?.lines.join(" | ") === `${TIMES_TO_BE_ANNOUNCED} | Dates coming soon` &&
         json(hidden.rows) === json(rowsFor(hidden.cards)),
       () => json(hidden.rows.find((r) => r.name === INTERMEDIATE_ADULT))
     );
 
+    // Re-pinned for backlog #111: a card is listed at its open block's place
+    // (its note), never at a default club; a planned group has none.
     const open = off.cards.find((c) => c.block !== null);
-    const elsewhere: GroupCard | null = open ? { ...open, group: { ...open.group, id: "elsewhere-card", locationId: "elsewhere" } } : null;
+    const elsewhere: GroupCard | null = open?.block
+      ? { ...open, group: { ...open.group, id: "elsewhere-card" }, block: { ...open.block, place: { kind: "note", text: "Elsewhere courts" } } }
+      : null;
+    const places = elsewhere ? cardsByPlace([...off.cards, elsewhere]) : [];
     check(
-      "a card is listed at its own location only",
+      "a card is listed at its own place only",
       () =>
         elsewhere !== null &&
-        cardsAtLocation("elsewhere", off.cards).length === 0 &&
-        !cardsAtLocation(CLUB, [...off.cards, elsewhere]).some((p) => p.cards.includes(elsewhere)) &&
-        cardsAtLocation("elsewhere", [elsewhere])[0]?.cards[0] === elsewhere
+        places.filter((p) => p.programs.some((x) => x.cards.includes(elsewhere))).length === 1 &&
+        places.find((p) => p.place.kind === "note")?.programs.flatMap((x) => x.cards)[0] === elsewhere &&
+        !places.some((p) => p.place.kind === "club") &&
+        cardsByPlace(off.cards).every((p) => p.place.kind === "unset")
     );
     const noted = await state([row({ id: "noted", location_label: "Newtonbrook, court 3" })]);
     check(
-      "…and a block trains where its own note says, as its card reads it",
+      "…and a block trains where its own note says, as its card reads it, on the club's own card",
       () =>
         noted.cards.find((c) => c.block?.cohortId === "noted")?.group.locationId === CLUB &&
-        noted.rows.filter((r) => r.name === INTERMEDIATE_ADULT).map((r) => r.lines[0]).join() === "Saturdays 12–1pm"
+        noted.rows.filter((r) => r.name === INTERMEDIATE_ADULT).map((r) => r.lines[0]).join() === "Saturdays 12–1pm" &&
+        noted.html.includes(`>${locations[0].name}</h2>`) &&
+        noted.html.indexOf(`>${locations[0].name}</h2>`) < noted.html.indexOf(`>${PLACE_TO_BE_ANNOUNCED}</h2>`) &&
+        json(noted.rows) === json(rowsFor(noted.cards))
     );
   }
 
@@ -329,10 +365,12 @@ async function main() {
   {
     const description = String(metadata.description ?? "");
     check("the search line names no weekday", () => !WEEKDAY.test(description), () => description);
+    // Re-pinned for backlog #111 (owner, 2026-11-30): it named the club and its area.
     check(
-      "…it names the club, its area and what runs there, in 155 characters or fewer",
+      "…and no club: it says how a group's place is set, in 155 characters or fewer",
       () =>
-        description === "Where we train in Toronto: Newtonbrook Tennis Club, North York. Youth Bootcamps and Adult Bootcamps by age and level, private lessons by arrangement." &&
+        description === "Where Tennis Bootcamp groups train in Toronto. Our coaches choose a location for each group, and this page lists the groups by location." &&
+        !locations.some((l) => description.includes(l.name) || description.includes(l.locality)) &&
         description.length <= 155,
       () => `${description.length}: ${description}`
     );
@@ -354,7 +392,7 @@ async function main() {
     ];
     check("the page reads the public blocks and their seats as /programs does, and builds the same cards", () => reads.every((line) => src.includes(line) && programsSrc.includes(line)));
     check("…and rebuilds as often: revalidate 60, as /programs", () => revalidate === 60 && /export const revalidate = 60;/.test(src) && /export const revalidate = 60;/.test(programsSrc));
-    check("no row reads the planned lineup's own times any more", () => !src.includes("formatGroupWhen") && !src.includes("programsAtLocation") && src.includes("cardsAtLocation(location.id, cards)"));
+    check("no row reads the planned lineup's own times any more", () => !src.includes("formatGroupWhen") && !src.includes("programsAtLocation") && src.includes("cardsByPlace(cards)"));
 
     const sat = await state([row({ id: "int-sat" })]);
     const section = whatRunsHere(sat.html);

@@ -1,10 +1,14 @@
 import type { TrainingLocation } from "@/types/location";
+import { placeName, type BlockPlace } from "@/content/locations";
 import { FOCUS_RING } from "@/components/ui/focus";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
 
 // The location pieces every surface shares (owner, 2026-10-12): the pin, the
 // map link and the one-line "where". Plain markup with no state, so server
-// pages, the enroll wizard and the dashboard all render the same thing.
+// pages, the enroll wizard and the dashboard all render the same thing. A
+// place comes only from a block the coach opens (owner, 2026-11-30):
+// PlaceLine draws a club with its map link, a typed note as typed, and
+// "Location to be announced" while there is none.
 
 /** The map pin, decoration beside a location's name. */
 export function PinIcon({ className = "h-4 w-4" }: { className?: string }) {
@@ -112,6 +116,32 @@ export function LocationLine({
             <MapLink location={location} />
           </span>
         )}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * A block's place on one line, the program page's hero line: a club on the
+ * list as LocationLine draws it (with the map link where a page shows one);
+ * a place typed in the block's note, as typed; none yet, "Location to be
+ * announced", muted. Never a default club.
+ */
+export function PlaceLine({
+  place,
+  mapLink = false,
+  className = "",
+}: {
+  place: BlockPlace;
+  mapLink?: boolean;
+  className?: string;
+}) {
+  if (place.kind === "club") return <LocationLine location={place.location} mapLink={mapLink} className={className} />;
+  return (
+    <div className={`flex items-start gap-2 text-sm leading-relaxed ${className}`.trim()}>
+      <PinIcon className="mt-[3px] h-4 w-4 shrink-0 text-[#B4E655]" />
+      <p className={`min-w-0 break-words ${place.kind === "note" ? "font-semibold text-white" : "text-white/70"}`}>
+        {placeName(place)}
       </p>
     </div>
   );

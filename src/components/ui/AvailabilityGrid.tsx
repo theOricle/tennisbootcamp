@@ -6,7 +6,6 @@ import {
   BAND_HOURS,
   DAY_LABELS,
   BAND_LABELS,
-  EVENING_FALL_NOTE,
   serializeAvailability,
   type Availability,
   type Day,
@@ -18,7 +17,8 @@ import { FOCUS_RING } from "@/components/ui/focus";
  * The hour definitions behind the three bands, read from the one constant in
  * src/lib/availability.ts. Shown next to every grid — intake, request-a-time,
  * the dashboard editor and the admin correction — so a "Morning" means the
- * same hours everywhere.
+ * same hours everywhere. No season's caveat under them: the fall line about
+ * outdoor evenings left with the fall (owner, 2026-11-30).
  */
 export function AvailabilityHoursLegend({ className = "" }: { className?: string }) {
   return (
@@ -31,12 +31,16 @@ export function AvailabilityHoursLegend({ className = "" }: { className?: string
           </span>
         ))}
       </p>
-      <p className="mt-0.5">{EVENING_FALL_NOTE}</p>
     </div>
   );
 }
 
-/** Saturday and Sunday first: every weekend class runs then (audit L11). */
+/**
+ * Saturday and Sunday first, for a grid whose page says why (audit L11). The
+ * quiz used it while every class ran at the weekend; with the class days not
+ * set (owner, 2026-11-30) no page asks for it, and every grid runs Monday
+ * first.
+ */
 const WEEKEND_FIRST: readonly Day[] = ["sat", "sun", "mon", "tue", "wed", "thu", "fri"];
 
 // Days × bands tap-to-toggle grid (7 rows × Morning/Afternoon/Evening).

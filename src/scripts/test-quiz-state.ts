@@ -73,7 +73,6 @@ import {
 import { approvalGateApplies, claimedInvite, type EnrollGateDecision } from "../lib/enrollGate";
 import { AlreadyTakenPanel } from "../components/quiz/AlreadyTakenPanel";
 import { groupById, programGroups } from "../content/programs";
-import { defaultLocation } from "../content/locations";
 import { MAX_PARTICIPANTS_PER_ACCOUNT } from "../lib/participantInput";
 import { buildAccountSetupEmail, SIGN_OFF_NAME } from "../lib/emailBodies";
 import { senderLine } from "../lib/casl";
@@ -99,7 +98,6 @@ const at = (hay: string, needle: string) => {
   return i === -1 ? Infinity : i;
 };
 const render = (el: React.ReactElement) => renderToStaticMarkup(el);
-const location = defaultLocation()!;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 1. The quiz-taken rule
@@ -135,11 +133,12 @@ check("a bare row (before 0009, never asked) is not taken", !playerTookQuiz({ le
   const child = { level: null, self_level: "new", age_band: "junior" };
   const taken = accountQuizStatus([holder, child]);
   check("a quiz taken for a child only counts for the household", taken.taken && taken.playerCount === 2);
-  check("…and the matched link follows the child's band and likely tier", taken.matchedHref === `/programs?location=${location.id}&age=junior&level=beginner`);
+  // Re-pinned for backlog #111 (owner, 2026-11-30): no club is preselected, so the link names none; it read ?location=newtonbrook&….
+  check("…and the matched link follows the child's band and likely tier, with no club", taken.matchedHref === "/programs?age=junior&level=beginner");
   const mixed = accountQuizStatus([{ ...child }, { level: null, self_level: "rally", age_band: "adult" }]);
-  check("two players on different bands link to the whole catalog at the club", mixed.matchedHref === `/programs?location=${location.id}`);
+  check("two players on different bands link to the whole catalog", mixed.matchedHref === "/programs");
   const nobody = accountQuizStatus([holder]);
-  check("an account that never took it reads as new (a guest enrollment)", !nobody.taken && nobody.matchedHref === `/programs?location=${location.id}`);
+  check("an account that never took it reads as new (a guest enrollment)", !nobody.taken && nobody.matchedHref === "/programs");
   check("an empty account reads as new", !accountQuizStatus([]).taken);
 }
 
@@ -149,7 +148,8 @@ check("a bare row (before 0009, never asked) is not taken", !playerTookQuiz({ le
 // "taken", and nothing may do that now: a browser cannot tell who is at it.
 // What replaces them is pinned under "Signed out: every visitor is new".
 console.log("Matched links (a signed-in taker's catalog link)");
-check("matched links always name the location (item N)", matchedGroupsHref(null, null) === `/programs?location=${location.id}` && location.id === "newtonbrook");
+// Re-pinned for backlog #111: item N named the one club in every matched link; no group trains at a club by default now, so a club in the link would hide the planned groups.
+check("matched links name no club (owner, 2026-11-30)", matchedGroupsHref(null, null) === "/programs" && matchedGroupsHref("teen", "novice") === "/programs?age=teen&level=novice");
 
 console.log("Signed out: every visitor is new (owner, 2026-11-18)");
 {
@@ -173,8 +173,8 @@ console.log("Signed out: every visitor is new (owner, 2026-11-18)");
 }
 
 console.log("Signed in: the account decides (unchanged)");
-const status = { taken: true, playerCount: 1, matchedHref: "/programs?location=newtonbrook&age=adult" };
-check("signed out: See your groups, to the matched catalog (the step itself; no signed-out view reaches it now)", JSON.stringify(quizNextStep(status, false)) === JSON.stringify({ href: "/programs?location=newtonbrook&age=adult", label: SEE_GROUPS_LABEL }));
+const status = { taken: true, playerCount: 1, matchedHref: "/programs?age=adult" };
+check("signed out: See your groups, to the matched catalog (the step itself; no signed-out view reaches it now)", JSON.stringify(quizNextStep(status, false)) === JSON.stringify({ href: "/programs?age=adult", label: SEE_GROUPS_LABEL }));
 check("signed in: Open your dashboard", JSON.stringify(quizNextStep(status, true)) === JSON.stringify({ href: "/dashboard", label: OPEN_DASHBOARD_LABEL }));
 check("the labels are verb-first and one name per thing", SEE_GROUPS_LABEL === "See your groups" && OPEN_DASHBOARD_LABEL === "Open your dashboard" && RETAKE_QUIZ_LABEL === "Retake the quiz" && ADD_PLAYER_LABEL === "Add another player");
 check("signed in while the account read is in flight is unknown", quizView({ signedIn: true, account: null }).state === "unknown");
@@ -203,7 +203,8 @@ check("ages in words", groupAgesLabel(g710) === "7–10" && groupAgesLabel(adult
 check("the block names the group's ages", ageBandBlock(g710, "teen") === "Outside this group's ages (7–10)" && ageBandBlock(g710, "junior") === null);
 check("an exact age: 11 is outside 7–10, 10 is inside, 16 is inside 16 and up", !groupTakesExactAge(g710, 11) && groupTakesExactAge(g710, 10) && groupTakesExactAge(adults, 16) && !groupTakesExactAge(adults, 15));
 check("the DOB field says the ages and offers the right group", (dobAgeError(g710, 11) ?? "").includes("takes ages 7–10") && (dobAgeError(g710, 11) ?? "").includes("needs a different group") && dobAgeError(g710, 9) === null && dobAgeError(null, 40) === null);
-check("the right group is the catalog filtered to the band, at the club", rightGroupHref("teen", location.id) === `/programs?location=${location.id}&age=teen` && rightGroupHref(null, null) === "/programs");
+// Re-pinned for backlog #111: the link named the club; a planned group has no place now, so a club filter would hide the very groups the player needs.
+check("the right group is the catalog filtered to the band, with no club", rightGroupHref("teen") === "/programs?age=teen" && rightGroupHref(null) === "/programs");
 
 console.log("Levels: noted, never a block (joining flow, owner 2026-10-12)");
 const span = { min: 1, max: 2.5 };

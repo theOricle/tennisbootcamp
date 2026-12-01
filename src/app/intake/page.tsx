@@ -34,6 +34,7 @@ import {
   AvailabilityGrid,
   AvailabilityHoursLegend,
 } from "@/components/ui/AvailabilityGrid";
+import { QUIZ_AVAILABILITY_HINT as AVAILABILITY_HINT } from "@/lib/availability";
 import {
   FieldError,
   FormAlert,
@@ -1146,13 +1147,15 @@ function IntakePageInner() {
             {current.type === "availability" ? (
               <>
                 <AvailabilityHoursLegend />
+                {/* The class days and times are not set (owner, 2026-11-30),
+                    so the hint names none and the week runs in its own
+                    order, Monday first. */}
                 <p id="intake-availability-hint" className={HINT_CLASS}>
-                  Classes run on Saturdays and Sundays, so those come first.
+                  {AVAILABILITY_HINT}
                 </p>
                 <AvailabilityGrid
                   value={form.availability}
                   onChange={(next) => setForm((s) => ({ ...s, availability: next }))}
-                  weekendFirst
                   label={forSelf ? "Times you can train" : "Times they can train"}
                   firstCellId={AVAILABILITY_FIELD_ID}
                   describedBy={[

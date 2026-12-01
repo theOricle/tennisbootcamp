@@ -2,7 +2,7 @@
 
 Standing brief for the tennisbootcamp.ca product repo. This file is the only thing a session must read before its first edit, plus `ops/briefs/voice.md` when the task touches any user-facing string, and the active plan only when the task names it. Everything else is in the Key files table: read it when the row says to, not before. History lives in `git log`, not here.
 
-Last updated: 2026-11-25 (refresh, backlog #90)
+Last updated: 2026-11-30 (the location line, backlog #111; refresh 2026-11-25, backlog #90)
 
 ---
 
@@ -26,7 +26,8 @@ Settled. Do not re-open without explicit owner instruction.
 - **Cohorts:** email invites with a 48h hold; minimum-to-run; business-cancelled sessions become make-ups, then credit.
 - **Households (backlog #11, #14):** one account holder, several participants. `participants` (migration 0007) is the player of record; `profiles` mirrors the holder's `'self'` participant. Each participant has its own age band (sole source of `isMinor`) and self-estimate; `recommendPrograms()` runs once per participant; availability is one shared household grid. Capacity counts participants.
 - **Player data:** every level/availability read or write goes through `src/lib/players.ts`. Band hours live once in `BAND_HOURS` (`src/lib/availability.ts`); stored data stays three bands.
-- **Club membership:** $100/season, paid by players to the club directly, never through our Stripe. Copy lives in `src/lib/membership.ts` behind `NEXT_PUBLIC_CLUB_GUEST_OK`. The site names our one location, Newtonbrook Tennis Club in North York (PR #92); every place that says where we train reads `src/content/locations.ts`.
+- **Locations and times (owner 2026-11-30):** the season is winter, and no group trains at a club by default. Planned groups (`src/content/programs.ts`) carry no club, days or times: they read "Location to be announced" and "Days and times to be announced". Only a block the coach opens shows a place, from its location note (a club in `src/content/locations.ts` with its map link, else the note as typed, else to be announced; never a default club), and its own days and times. Newtonbrook Tennis Club (PR #92) stays on that list as a club a note can name. Rules in `ops/briefs/voice.md` (Locations).
+- **Club membership:** $100/season, paid by players to the club directly, never through our Stripe. Copy lives in `src/lib/membership.ts` behind `NEXT_PUBLIC_CLUB_GUEST_OK`; it names Newtonbrook's season, so it shows only for a block (or assessment slot) whose place is that club.
 - **Email:** FROM `Tennis Bootcamp <noreply@send.tennisbootcamp.ca>` (Resend). `info@tennisbootcamp.ca` owns business APIs; Sina's Gmail owns dev accounts.
 - **Preview mode:** `NEXT_PUBLIC_PREVIEW_MODE=true` stays set in Vercel until launch (`PreviewBanner`, text locked). The live site shows no banner today (owner to confirm).
 - **Content honesty:** no placeholder testimonials, coaches, socials or events render in production. Socials with `href: "#"` are filtered out.

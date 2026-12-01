@@ -149,8 +149,11 @@ function twelveHour(start: string): string {
 
 /**
  * Which Adult Bootcamps class a cohort trains in, as the index into the
- * program's timetable (Sun 16:00, 17:00 and 18:00 give 0, 1 and 2), or null
- * when nothing matches or the plate is not bootcamps.
+ * program's timetable (with classes at Sun 16:00, 17:00 and 18:00, those
+ * give 0, 1 and 2), or null when nothing matches or the plate is not
+ * bootcamps. The planned lineup sets no times now (owner, 2026-11-30), so
+ * the timetable is empty and this is null: the plate lights the cohort's
+ * class by its level instead (plateVariant's emphasis by tier).
  */
 export function artFocusForCohort(program: Program, cohort: Pick<Cohort, "sessions">): number | null {
   if (program.plate !== "bootcamps") return null;

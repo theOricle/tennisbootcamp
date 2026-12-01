@@ -19,6 +19,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   COHORT_LENGTH,
+  COHORT_LENGTH_ADJ,
   COHORT_TOTAL_LABEL,
   PRICE_SUMMARY,
   PRIVATE_LESSONS_PRICE,
@@ -34,6 +35,7 @@ import { PROVISIONAL_TIER } from "../lib/level";
 import { recommendPrograms } from "../lib/recommend";
 import { formatTierSpan, tierById } from "../lib/tiers";
 import {
+  TIMES_TO_BE_ANNOUNCED,
   agesChipLabel,
   cohortMatchesGroup,
   formatClassTime,
@@ -115,10 +117,15 @@ for (const p of listedPrograms) {
   check(`${p.id}: carries a photo with alt text`, !!p.photo && p.photo.alt.length > 20 && p.photo.width === 1600 && p.photo.height === 1000);
   const groups = groupsForProgram(p.slug);
   check(`${p.id}: has at least one group`, groups.length > 0);
-  const scheduled = groups.filter((g) => g.day !== null);
+  // Re-pinned for backlog #111 (owner, 2026-11-30): a group that runs
+  // classes is one not booked by arrangement; none carries a place, a day or
+  // a time, so the timetable derives no slot.
+  const classes = groups.filter((g) => g.status !== "arranged");
+  const scheduled = classes.filter((g) => g.day !== null);
+  check(`${p.id}: no group carries a place, a day or a time (owner, 2026-11-30)`, groups.every((g) => g.locationId === null && g.day === null && g.start === null && g.end === null));
   check(
     `${p.id}: price from the constants`,
-    p.priceSummary === (scheduled.length > 0 ? PRICE_SUMMARY : PRIVATE_LESSONS_PRICE),
+    p.priceSummary === (classes.length > 0 ? PRICE_SUMMARY : PRIVATE_LESSONS_PRICE),
     p.priceSummary
   );
   const range = programLevelRange(p);
@@ -131,9 +138,15 @@ for (const p of listedPrograms) {
   check(`${p.id}: one timetable slot per scheduled group, in lineup order`, slots.length === scheduled.length && slots.every((s, i) => s.group === scheduled[i].name && s.day === scheduled[i].day));
   check(`${p.id}: slot times come from the groups' 24-hour clock`, slots.every((s, i) => s.time === formatClassTime(scheduled[i].start!, scheduled[i].end!)));
   check(`${p.id}: every slot carries its group's level tag`, slots.every((s, i) => s.level === scheduled[i].level && slotLevelRange(s)?.min === groupLevelRange(scheduled[i]).min));
-  if (scheduled.length > 0) {
+  if (classes.length > 0) {
     check(`${p.id}: enrollmentStatus set (owner D11)`, p.enrollmentStatus === "forming");
-    check(`${p.id}: schedule names the day and every start`, !!p.schedule && p.schedule.includes(`${scheduled[0].day}s`) && scheduled.every((g) => p.schedule!.includes(twelveHourStart(g.start!))));
+    // Re-pinned for backlog #111: it named the day and every start.
+    const lead = `${COHORT_LENGTH_ADJ} cohorts`;
+    check(
+      `${p.id}: the schedule is the cohort length, then the days and times to be announced`,
+      p.schedule === `${lead.charAt(0).toUpperCase()}${lead.slice(1)} · ${TIMES_TO_BE_ANNOUNCED}` && slots.length === 0,
+      p.schedule
+    );
   }
 }
 check("Private Lessons: no timetable, by arrangement, rates on request", !privateLessons.timetable && privateLessons.schedule === "By arrangement" && privateLessons.priceSummary === PRIVATE_LESSONS_PRICE && !!privateLessons.priceLine?.startsWith(PRIVATE_LESSONS_PRICE));
@@ -147,26 +160,34 @@ check("a price splits into the amount and what it buys; a price with no amount s
 for (const p of listedPrograms) {
   check(`${p.id}: the price sentence on its page carries no per-session figure`, !/a session|per session/i.test(p.priceLine ?? "") && !(p.priceLine ?? "").includes(SESSION_PRICE_LABEL), p.priceLine);
 }
-for (const p of listedPrograms.filter((program) => program.timetable?.length)) {
+// Re-pinned for backlog #111: it read the programs with a timetable, empty now.
+for (const p of listedPrograms.filter((program) => groupsForProgram(program.slug).some((g) => g.status !== "arranged"))) {
   check(`${p.id}: the price sentence is the whole price, then the $20 mechanic in full`, p.priceLine === `${PRICE_SUMMARY}. If you took the $20 assessment, that $20 comes off the price.`, p.priceLine);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 console.log("Helpers");
-check("eyebrow: juniors and teens on Saturdays", programEyebrow(youth) === "Juniors and teens · Saturdays", programEyebrow(youth));
-check("eyebrow: adults on Sundays", programEyebrow(adult) === "Adults · Sundays", programEyebrow(adult));
+// Re-pinned for backlog #111 (owner, 2026-11-30): the groups carry no day, so
+// the eyebrow says the days and times are to be announced; it read
+// "Juniors and teens · Saturdays" and "Adults · Sundays".
+check("eyebrow: juniors and teens, days and times to be announced", programEyebrow(youth) === `Juniors and teens · ${TIMES_TO_BE_ANNOUNCED}`, programEyebrow(youth));
+check("eyebrow: adults, days and times to be announced", programEyebrow(adult) === `Adults · ${TIMES_TO_BE_ANNOUNCED}`, programEyebrow(adult));
+check("eyebrow: the days once a timetable has them", programEyebrow({ ...youth, timetable: [{ day: "Saturday", time: "12:00–1:00 pm", group: "x" }] }) === "Juniors and teens · Saturdays");
 check("eyebrow: private lessons read the schedule line, never the title", programEyebrow(privateLessons) === "Any age · By arrangement", programEyebrow(privateLessons));
 check("formatClassTime: noon start, pm once", formatClassTime("12:00", "13:00") === "12:00–1:00 pm");
 check("formatClassTime: afternoon", formatClassTime("16:00", "17:00") === "4:00–5:00 pm");
 check("formatClassTime: morning", formatClassTime("09:00", "10:00") === "9:00–10:00 am");
 check("twelveHourStart", twelveHourStart("12:00") === "12:00" && twelveHourStart("13:00") === "1:00" && twelveHourStart("18:30") === "6:30");
-check("formatSlotWhen", formatSlotWhen(youth.timetable![0]) === "Sat 12:00–1:00 pm");
+// Re-pinned for backlog #111: the timetables are empty, so the slot is a sample.
+check("formatSlotWhen", formatSlotWhen({ day: "Saturday", time: formatClassTime("12:00", "13:00"), group: "x" }) === "Sat 12:00–1:00 pm");
 const hp = programGroups.find((g) => g.id === "high-performance")!;
 const newer = programGroups.find((g) => g.id === "adult-newer")!;
 const solo = programGroups.find((g) => g.id === "private-lessons")!;
 const first7 = programGroups.find((g) => g.id === "youth-7-10")!;
-check("formatGroupWhen", formatGroupWhen(hp) === "Saturdays 2:00–3:00 pm" && formatGroupWhen(solo) === "By arrangement");
-check("formatGroupStart", formatGroupStart(newer) === "Sun 4:00" && formatGroupStart(solo) === "By arrangement");
+// Re-pinned for backlog #111: a planned group's time is to be announced; a
+// group with a time set (as a block's card is) reads it as before.
+check("formatGroupWhen", formatGroupWhen(hp) === TIMES_TO_BE_ANNOUNCED && formatGroupWhen({ ...hp, day: "Saturday", start: "14:00", end: "15:00" }) === "Saturdays 2:00–3:00 pm" && formatGroupWhen(solo) === "By arrangement");
+check("formatGroupStart", formatGroupStart(newer) === TIMES_TO_BE_ANNOUNCED && formatGroupStart({ ...newer, day: "Sunday", start: "16:00", end: "17:00" }) === "Sun 4:00" && formatGroupStart(solo) === "By arrangement");
 check("groupAgeLabel: a range, an open top, any age", groupAgeLabel(hp) === "12–17" && groupAgeLabel(newer) === "16 and up" && groupAgeLabel(solo) === "Any age");
 check("programAgeLabel: youth 7–17, adult 16 and up, private any age", programAgeLabel(groupsForProgram("youth-programs")) === "7–17" && programAgeLabel(groupsForProgram("bootcamps")) === "16 and up" && programAgeLabel([]) === "Any age");
 check("agesChipLabel: Ages 7–17, Ages 16 and up, Any age (never Ages Any age)", agesChipLabel(groupsForProgram("youth-programs")) === "Ages 7–17" && agesChipLabel(groupsForProgram("bootcamps")) === "Ages 16 and up" && agesChipLabel(groupsForProgram("private-lessons")) === "Any age");
@@ -280,14 +301,20 @@ const titleLink = card.match(/<h3[^>]*><a ([^>]*)>Youth Bootcamps<\/a><\/h3>/)?.
 check("the link is the title, stretched", titleLink.includes('href="/programs/youth-programs"') && titleLink.includes("after:absolute after:inset-0"), titleLink);
 check("the photo is drawn with its real alt text, inside a 16:10 box", card.includes("<img") && card.includes(`alt="${youth.photo!.alt}"`) && card.includes("aspect-[16/10]"));
 check("no court plate on the card", !card.includes("<svg") || !card.includes('viewBox="0 100 1600 800"'));
-check("the eyebrow is the audience and the day", card.includes("Juniors and teens · Saturdays"));
-check("the status chip sits over the photo, before the eyebrow", at(card, "Groups forming") < at(card, "Juniors and teens · Saturdays") && card.includes('class="absolute right-3 top-3 flex rounded-full bg-[#061427]"'));
-check("the eyebrow has its line to itself (the title follows it directly)", /<p class="[^"]*">Juniors and teens · Saturdays<\/p><h3/.test(card));
+// Re-pinned for backlog #111 (owner, 2026-11-30): the eyebrow read "Juniors and teens · Saturdays".
+const youthEyebrow = `Juniors and teens · ${TIMES_TO_BE_ANNOUNCED}`;
+check("the eyebrow is the audience, and the days and times to be announced", card.includes(youthEyebrow));
+check("the status chip sits over the photo, before the eyebrow", at(card, "Groups forming") < at(card, youthEyebrow) && card.includes('class="absolute right-3 top-3 flex rounded-full bg-[#061427]"'));
+check("the eyebrow has its line to itself (the title follows it directly)", card.includes(`">${youthEyebrow}</p><h3`));
 const beforeLink = card.slice(0, card.indexOf("<a "));
 check("only the article and the photo column are positioned before the link", count(beforeLink, "relative") === 2 && !/<div class="flex min-w-0 flex-1 flex-col[^"]*relative/.test(card));
 check("a real spec list with Ages, When and Price", card.includes("<dl") && /<dt[^>]*>Ages<\/dt>/.test(card) && /<dt[^>]*>When<\/dt>/.test(card) && /<dt[^>]*>Price<\/dt>/.test(card));
 check("Ages reads the groups' range", /<dt[^>]*>Ages<\/dt><dd[^>]*>7–17<\/dd>/.test(card));
-check("When lists one line per group with its start and name", groupsForProgram("youth-programs").every((g) => card.includes(formatGroupStart(g)) && card.includes(`>${g.name}<`)));
+// Re-pinned for backlog #111: no group has a start, so When reads the schedule line.
+check(
+  "When reads the schedule line while no group has a day: the cohort length, then the days and times to be announced",
+  /<dt[^>]*>When<\/dt><dd[^>]*>([^<]*)<\/dd>/.exec(card)?.[1] === youth.schedule && !groupsForProgram("youth-programs").some((g) => card.includes(`>${g.name}<`))
+);
 check("no Next row without a cohort", !/<dt[^>]*>Next<\/dt>/.test(card));
 // Re-pinned for backlog #70: the dashboard's card stacked the session price over the total; it stacks the total over the cohort length now.
 const [priceLead, priceRest] = priceParts(PRICE_SUMMARY);
@@ -307,16 +334,17 @@ const nextDd = withCohort.match(/<dt[^>]*>Next<\/dt><dd[^>]*>([\s\S]*?)<\/dd><\/
 check("Next: every part is its own nowrap span, the middot attached to the part before it", nextParts.slice(0, -1).every((part) => nextDd.includes(`<span class="whitespace-nowrap">${part}<span aria-hidden="true"> ·</span></span>`)) && nextDd.includes(`<span class="whitespace-nowrap">${nextParts[nextParts.length - 1]}</span>`), nextDd);
 
 const fitMaya = render(createElement(ProgramCard, { program: youth, fit: { name: "Maya", level: 2.5 } }));
-check("fit → Fits Maya eyebrow", fitMaya.includes("Fits Maya") && !fitMaya.includes("Juniors and teens · Saturdays"));
+check("fit → Fits Maya eyebrow", fitMaya.includes("Fits Maya") && !fitMaya.includes(youthEyebrow));
 check("fit → the caption names her tier and level", fitMaya.includes("Maya: Novice · 2.5"));
 check("fit → no rail marker on the card any more (tags only)", !fitMaya.includes("is in this range"));
 const fitYou = render(createElement(ProgramCard, { program: adult, fit: { name: null, level: 2.5 } }));
 check("fit with no name → Fits you, Your level", fitYou.includes("Fits you") && fitYou.includes("Your level: Novice · 2.5"));
 const outOfRange = render(createElement(ProgramCard, { program: adult, fit: { name: "Maya", level: 6.5 } }));
-check("a fit outside the span keeps the plain eyebrow", outOfRange.includes("Adults · Sundays") && !outOfRange.includes("Fits Maya"));
+check("a fit outside the span keeps the plain eyebrow", outOfRange.includes(`Adults · ${TIMES_TO_BE_ANNOUNCED}`) && !outOfRange.includes("Fits Maya"));
 
 const adultCard = render(createElement(ProgramCard, { program: adult }));
-check("Adult Bootcamps: 16 and up, the three classes by their level-led names", adultCard.includes(">16 and up<") && ["Beginner Adult Bootcamp", "Intermediate Adult Bootcamp", "Advanced Adult Bootcamp"].every((s) => adultCard.includes(`>${s}<`)));
+// Re-pinned for backlog #111: the When row listed the three classes by name and start; with no start set it reads the schedule line.
+check("Adult Bootcamps: 16 and up, and the days and times to be announced", adultCard.includes(">16 and up<") && adultCard.includes(`>${adult.schedule}<`) && !/Sundays|Sun \d/.test(adultCard));
 check("Adult Bootcamps shows three tags: Beginner, Intermediate, Advanced", JSON.stringify(programLevelTags(groupsForProgram("bootcamps"))) === "[1,3,4]" && !adultCard.includes("Beginner – ") && count(adultCard, "<li><span class=\"inline-flex min-h-6 items-center gap-1.5 rounded-full") === 3);
 
 const privateCard = render(createElement(ProgramCard, { program: privateLessons }));
@@ -338,10 +366,18 @@ const compact = render(createElement(ProgramCard, { program: youth, variant: "co
 const compactPrivate = render(createElement(ProgramCard, { program: privateLessons, variant: "compact" }));
 check("one link, the title, stretched over the card, to the program's page", count(compact, "<a ") === 1 && /<h3[^>]*><a [^>]*href="\/programs\/youth-programs"[^>]*>Youth Bootcamps<\/a><\/h3>/.test(compact) && compact.includes("after:absolute after:inset-0"));
 check("the photo with its real alt text", compact.includes("<img") && compact.includes(`alt="${youth.photo!.alt}"`));
-check("one line of who and when, derived from the groups", compact.includes(">Ages 7–17 · Saturdays</p>") && programWhoWhenLine(groupsForProgram("youth-programs")) === "Ages 7–17 · Saturdays" && programWhoWhenLine(groupsForProgram("bootcamps")) === "16 and up · Sundays" && programWhoWhenLine(groupsForProgram("private-lessons")) === "Any age · By arrangement");
+// Re-pinned for backlog #111 (owner, 2026-11-30): it read "Ages 7–17 · Saturdays" and "16 and up · Sundays".
+check(
+  "one line of who and when, derived from the groups: the days and times to be announced",
+  compact.includes(`>Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}</p>`) &&
+    programWhoWhenLine(groupsForProgram("youth-programs")) === `Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}` &&
+    programWhoWhenLine(groupsForProgram("bootcamps")) === `16 and up · ${TIMES_TO_BE_ANNOUNCED}` &&
+    programWhoWhenLine(groupsForProgram("private-lessons")) === "Any age · By arrangement"
+);
+check("…and the days once every group has one", programWhoWhenLine(groupsForProgram("youth-programs").map((g) => ({ ...g, day: "Saturday" as const }))) === "Ages 7–17 · Saturdays");
 // Re-pinned for backlog #70 (owner, 2026-11-17: no price on the home page). The card showed the session price under who and when.
 check("no price on the home card: no dollar sign, no per-session figure, no total; and the card file types none", !compact.includes("$") && !/a session|per session/i.test(compact) && !compact.includes(SESSION_PRICE_LABEL) && !compact.includes(COHORT_TOTAL_LABEL) && !/\$\d/.test(read("src/components/sections/ProgramCard.tsx")));
-check("the home card: the title, then who and when, then the link line, and nothing between", /<\/h3><p class="[^"]*">Ages 7–17 · Saturdays<\/p><span aria-hidden="true"[^>]*>See groups/.test(compact));
+check("the home card: the title, then who and when, then the link line, and nothing between", new RegExp(`</h3><p class="[^"]*">Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}</p><span aria-hidden="true"[^>]*>See groups`).test(compact));
 check("See groups for a program with groups", compact.includes(">See groups") && !compact.includes("View Program"));
 // Re-pinned for backlog #70: "Rates on request" left the home card with the other prices; it stays on /programs and on the program's page.
 check("private lessons: any age, by arrangement, See details, and no price line (Rates on request is on its page)", compactPrivate.includes(">Any age · By arrangement</p>") && !compactPrivate.includes(PRIVATE_LESSONS_PRICE) && compactPrivate.includes(">See details") && /<a [^>]*href="\/programs\/private-lessons"/.test(compactPrivate));
@@ -375,7 +411,7 @@ check("home: the three listed programs", home.includes("<ProgramsGrid programs={
 const programsPage = read("src/app/programs/page.tsx");
 const catalogSrc = read("src/components/sections/ProgramCatalog.tsx");
 const stripSrc = read("src/components/sections/LevelsStrip.tsx");
-check("/programs: the five levels as a strip, under the dropdowns and above the quiz side line", programsPage.includes("levels={<LevelsStrip") && at(catalogSrc, "<Filters query={query}") < at(catalogSrc, "{levels}") && at(catalogSrc, "{levels}") < at(catalogSrc, "<QuizSideLine") && !programsPage.includes("<TierLine"));
+check("/programs: the five levels as a strip, under the dropdowns and above the quiz side line", programsPage.includes("levels={<LevelsStrip") && at(catalogSrc, "<Filters query={applied}") > 0 && at(catalogSrc, "<Filters query={applied}") < at(catalogSrc, "{levels}") && at(catalogSrc, "{levels}") < at(catalogSrc, "<QuizSideLine") && !programsPage.includes("<TierLine"));
 check("the strip reads the count and the names from tiers.ts, and links to the ladder", stripSrc.includes("TIER_COUNT_WORD") && stripSrc.includes("TIERS.map") && stripSrc.includes("<LevelTag level={tier.id} plain") && stripSrc.includes('href="/assessment#ladder"') && !/Beginner|Novice|Intermediate|Advanced|Five/.test(stripSrc.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")));
 check("/programs: the catalog of groups, then Good to know; no quiz band and no newsletter band", programsPage.includes("<ProgramCatalog") && at(programsPage, "<ProgramCatalog") < at(programsPage, "<GoodToKnow") && !programsPage.includes("<QuizBand") && !programsPage.includes("<EmailCapture"));
 check("/programs: no lime button in the header band; the quiz is the side line", !programsPage.includes('variant="primary"') && !programsPage.includes("data-quiz-cta") && catalogSrc.includes('<QuizSideLine source="programs-filters"'));

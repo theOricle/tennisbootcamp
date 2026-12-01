@@ -257,7 +257,9 @@ console.log("7. Words that are true");
   const fourCards = groupCards(youthGroups, [youthBlock({ id: "int", levelMin: 3, levelMax: 3.5 })]);
   check("the Youth page can head its cards Four groups (a block off the planned lineup)", cardsHeading(fourCards).startsWith("Four groups"));
   check("…so its paragraph names no list of groups to contradict the heading", youthGroups.every((g) => !youth.longDescription.includes(g.name)) && !/\(ages \d/.test(youth.longDescription), youth.longDescription);
-  check("…and still says how the groups go, and where each one's dates are", youth.longDescription.includes("The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times. "));
+  // Re-pinned for backlog #111 (fix round): the sentence ended "…shows its
+  // dates and class times.", untrue above a card with none set yet.
+  check("…and still says how the groups go, and where each one's dates are", youth.longDescription.includes("The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times once our coaches set them. "));
 }
 
 // ── 9. The e-transfer amount waits for the chosen player ────────────────────

@@ -283,7 +283,8 @@ console.log("4. Nowhere else: the cards and a program page show the whole price 
     const f = figure(b)!;
     check(`${name}: its group card shows the whole price, and no figure`, cardWords.includes(card.block!.price.split(" for ")[0]) && !cardWords.includes(`${f.amount} each`) && !FIGURE_WORDS.test(cardWords), cardWords.slice(-90));
   }
-  check("a card's facts carry no per-class field", Object.keys(blockFacts(onceAWeek)).sort().join() === ["cohortId", "firstClass", "dates", "days", "weekly", "price", "totalCents", "classes", "seatsLeft"].sort().join(), Object.keys(blockFacts(onceAWeek)).join());
+  // Re-pinned for backlog #111: a card's facts carry the block's place too (owner, 2026-11-30).
+  check("a card's facts carry no per-class field", Object.keys(blockFacts(onceAWeek)).sort().join() === ["cohortId", "firstClass", "dates", "days", "weekly", "place", "price", "totalCents", "classes", "seatsLeft"].sort().join(), Object.keys(blockFacts(onceAWeek)).join());
 
   const cards = groupCards(programGroups.filter((g) => g.programSlug === "bootcamps"), samples.map(([, b]) => b));
   const pageWords = [cardsHeading(cards), cardsPrice(cards, PRICE_SUMMARY), priceLineFor(cardsPrice(cards, PRICE_SUMMARY)), cardsScheduleLine(cards), cardsProgramLine(cards)];

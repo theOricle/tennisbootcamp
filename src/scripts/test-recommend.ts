@@ -165,18 +165,20 @@ for (const band of AGE_BANDS) {
   }
 }
 
-// Reasons read times and names from src/content/programs.ts
+// Reasons read names from src/content/programs.ts. Re-pinned for backlog
+// #111 (owner, 2026-11-30): the groups carry no day or time, so a reason
+// names none; it read "…every Saturday at 2:00" and "…group, Sunday at 4:00".
 const hp = groupById("high-performance");
 const hpReason = recommendPrograms({ ...base, who: "youth", ageBand: "teen", level: "elite" })[0]?.reason;
 check(
-  "High Performance reason names its day and start from the group",
-  !!hp && !!hpReason?.includes(`${hp.day} at 2:00`),
+  "High Performance reason names the competitive track, and no day or start (none is set)",
+  !!hp && hp.day === null && !!hpReason?.startsWith("The competitive track") && !/\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b|weekend|\d:\d\d/i.test(hpReason ?? ""),
   hpReason
 );
 const newerReason = recommendPrograms({ ...base, who: "adult", ageBand: "adult", level: "new" })[0]?.reason;
 check(
-  "adult beginner reason leads with the group, the day and the start",
-  !!newerReason?.startsWith("Beginner Adult Bootcamp group, Sunday at 4:00"),
+  "adult beginner reason leads with the group's name, and no day or start (none is set)",
+  !!newerReason?.startsWith("Beginner Adult Bootcamp — ") && !/\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b|weekend|\d:\d\d/i.test(newerReason ?? ""),
   newerReason
 );
 

@@ -80,6 +80,7 @@ import {
 import {
   DATES_COMING_SOON,
   NOTIFY_LABEL,
+  TIMES_TO_BE_ANNOUNCED,
   cohortMatchesGroup,
   formatBlockDates,
   formatClassDays,
@@ -89,6 +90,7 @@ import {
   groupStatus,
   priceParts,
 } from "../lib/programCatalog";
+import { PLACE_TO_BE_ANNOUNCED } from "../content/locations";
 import { approvalGateApplies, approvalRefusal } from "../lib/enrollGate";
 import { nextStepFor, type NextStepInput } from "../lib/dashboardState";
 import { tierById } from "../lib/tiers";
@@ -171,13 +173,16 @@ check("two days at one time: the days once, then the time", formatClassDays([{ d
 check("two days at different times: each with its own, kept short", formatClassDays([{ day: "Sun", start: "16:00", end: "17:00" }, { day: "Wed", start: "18:00", end: "19:00" }]) === "Sundays 4–5pm, Wednesdays 6–7pm");
 check("three days at one time", formatClassDays([{ day: "Mon", start: "18:00", end: "19:00" }, { day: "Wed", start: "18:00", end: "19:00" }, { day: "Fri", start: "18:00", end: "19:00" }]) === "Mondays, Wednesdays and Fridays 6–7pm");
 check("a block's days come in the order its first week brings them, whatever order the coach typed them", blockFacts(block({ id: "order", sessions: [{ day: "Wed", start: "16:00", end: "17:00" }, { day: "Sun", start: "16:00", end: "17:00" }] })).days === "Sundays and Wednesdays 4–5pm");
-check("a planned group's own class reads the same way", groupClassDays(g("youth-7-10")) === "Saturdays 12–1pm" && groupClassDays(g("adult-advanced")) === "Sundays 6–7pm");
+// Re-pinned for backlog #111 (owner, 2026-11-30): a planned group carries no
+// class, so its days and times are to be announced; a group with a class set
+// reads it the same way as a block (they read "Saturdays 12–1pm", "Sundays 6–7pm").
+check("a planned group's class is to be announced; one with a class set reads the same way", groupClassDays(g("youth-7-10")) === TIMES_TO_BE_ANNOUNCED && groupClassDays(g("adult-advanced")) === TIMES_TO_BE_ANNOUNCED && groupClassDays({ ...g("youth-7-10"), day: "Saturday", start: "12:00", end: "13:00" }) === "Saturdays 12–1pm" && groupClassDays({ ...g("adult-advanced"), day: "Sunday", start: "18:00", end: "19:00" }) === "Sundays 6–7pm");
 
 // ── 2. The price and length ─────────────────────────────────────────────────
 console.log("The price: the block's own total over its own length, with its class count, once a week or twice");
 check("the whole price from a total and a length, with a class count when one is given", priceSummaryFor(280, 8) === "$280 for eight weeks" && priceSummaryFor(280, 8, 8) === "$280 for 8 classes over eight weeks" && cohortLengthFor(1) === "one week" && cohortLengthFor(13) === "13 weeks");
 check("…one class reads in the singular, and no class count reads none", priceSummaryFor(35, 1, 1) === "$35 for 1 class over one week" && priceSummaryFor(280, 8, 0) === "$280 for eight weeks");
-check("the planned groups' price is the setting's, with its class count, one a week", GROUP_PRICE === priceSummaryFor(COHORT_TOTAL, COHORT_WEEKS, COHORT_WEEKS) && GROUP_PRICE === `${formatDollars(COHORT_TOTAL)} for ${COHORT_WEEKS} classes over ${numberInWords(COHORT_WEEKS)} weeks` && programGroups.filter((x) => x.day !== null).every((x) => x.price === GROUP_PRICE));
+check("the planned groups' price is the setting's, with its class count, one a week", GROUP_PRICE === priceSummaryFor(COHORT_TOTAL, COHORT_WEEKS, COHORT_WEEKS) && GROUP_PRICE === `${formatDollars(COHORT_TOTAL)} for ${COHORT_WEEKS} classes over ${numberInWords(COHORT_WEEKS)} weeks` && programGroups.filter((x) => x.status !== "arranged").every((x) => x.price === GROUP_PRICE));
 check("the program pages' price with no block open stays the setting's, with no count", PRICE_SUMMARY === priceSummaryFor(COHORT_TOTAL, COHORT_WEEKS) && PRICE_SUMMARY === `${formatDollars(COHORT_TOTAL)} for ${numberInWords(COHORT_WEEKS)} weeks`);
 check("a once-a-week block priced at the setting reads the planned groups' words", blockPrice(block({ id: "set" })) === GROUP_PRICE);
 check("a block of its own length and total reads its own, with its class count", blockPrice(block({ id: "long", weeks: 8, priceCents: 28000 })) === "$280 for 8 classes over eight weeks" && blockPrice(block({ id: "half", weeks: 3, priceCents: 10500 })) === "$105 for 3 classes over three weeks");
@@ -260,7 +265,9 @@ console.log("One card per open block, one per planned group with none");
   check("card ids are unique on a page, so each anchor lands on one card", new Set(cards.map((c) => c.group.id)).size === cards.length);
   check("the rest of the lineup keeps its cards in order, around them", ids(cards) === "youth-7-10,youth-11-15,high-performance,adult-newer,adult-newer-2,adult-intermediate,adult-advanced,private-lessons");
   check("from the lineup a card takes the program, the level tag, the title and the ages", beg.every((c) => c.group.programSlug === "bootcamps" && c.group.level === 1 && c.group.ageMin === 16 && c.group.ageMax === null));
-  check("from the block it takes its class day and time, its location and its price", beg[0].group.day === "Sunday" && beg[0].group.start === "16:00" && beg[0].group.locationId === "newtonbrook" && beg[0].group.price === GROUP_PRICE && beg[1].group.price === blockPrice(twice));
+  // Re-pinned for backlog #111 (owner, 2026-11-30): a block with no location
+  // note has no place, never the default club (it read "newtonbrook").
+  check("from the block it takes its class day and time, its place and its price", beg[0].group.day === "Sunday" && beg[0].group.start === "16:00" && beg[0].group.locationId === null && beg[0].block?.place.kind === "unset" && beg[0].group.price === GROUP_PRICE && beg[1].group.price === blockPrice(twice));
 
   const intermediateYouth = youthBlock({ id: "int-youth", startDate: "2026-12-05", levelMin: 3, levelMax: 3.5, sessions: [{ day: "Sat", start: "15:00", end: "16:00" }, { day: "Wed", start: "18:00", end: "19:00" }] });
   const built = groupCards(programGroups, [intermediateYouth]);
@@ -287,7 +294,8 @@ console.log("Each card state, rendered");
 
   const open = card("adult-newer", block({ id: "open" }));
   check("open: Open to join, and a lime Enroll to the block's sign-up page, named Enroll in the group", open.includes("Open to join</span>") && lime(button(open)) && /href="\/enroll\/open"/.test(button(open)) && />Enroll<span class="sr-only"> in the Beginner Adult Bootcamp, Jan 10 – Feb 14<\/span><\/a>$/.test(button(open)));
-  check("open: its four lines read who, the dates, the class days, where", words(open).includes("Ages 16 and up Jan 10 – Feb 14 Sundays 4–5pm Newtonbrook Tennis Club"));
+  // Re-pinned for backlog #111: the sample block has no location note, so its where line is to be announced (it read the default club).
+  check("open: its four lines read who, the dates, the class days, where", words(open).includes(`Ages 16 and up Jan 10 – Feb 14 Sundays 4–5pm ${PLACE_TO_BE_ANNOUNCED}`));
   check("the dates are the strongest line, white and medium; who stays a step softer", open.includes('<li class="flex items-start gap-2 font-medium text-white">') && open.includes('<li class="flex items-start gap-2 text-white/90">'));
   const twice = card("adult-newer", block({ id: "twice", sessions: [{ day: "Sun", start: "16:00", end: "17:00" }, { day: "Wed", start: "16:00", end: "17:00" }] }));
   check("twice a week: one card, both days on its days line, the class count with the price", words(twice).includes("Sundays and Wednesdays 4–5pm") && count(twice, "<li") === 4 && twice.includes(` classes over ${cohortLengthFor(COHORT_WEEKS)}</span>`));
@@ -298,7 +306,8 @@ console.log("Each card state, rendered");
   const hp = card("high-performance", youthBlock({ id: "hp", levelMin: 5, levelMax: 7, sessions: [{ day: "Sat", start: "14:00", end: "15:00" }] }));
   check("by approval: By approval, and an outline Ask to join to the same sign-up page", hp.includes("By approval</span>") && !lime(button(hp)) && /href="\/enroll\/hp"/.test(button(hp)) && />Ask to join<span class="sr-only"> the High Performance Youth Bootcamp, Jan 9 – Feb 13<\/span>/.test(button(hp)));
   const dateless = card("youth-7-10", null);
-  check("no open block: Dates coming soon where the dates go", DATES_COMING_SOON === "Dates coming soon" && dateless.includes(`</svg>${DATES_COMING_SOON}</li>`) && words(dateless).includes("Ages 7–10 Dates coming soon Saturdays 12–1pm Newtonbrook Tennis Club"));
+  // Re-pinned for backlog #111: the planned class and club read as to be announced (they read "Saturdays 12–1pm Newtonbrook Tennis Club").
+  check("no open block: Dates coming soon where the dates go, the days and times and the location to be announced", DATES_COMING_SOON === "Dates coming soon" && dateless.includes(`</svg>${DATES_COMING_SOON}</li>`) && words(dateless).includes(`Ages 7–10 Dates coming soon ${TIMES_TO_BE_ANNOUNCED} ${PLACE_TO_BE_ANNOUNCED}`));
   check("…its button says what it does: the newsletter, which records no group", !lime(button(dateless)) && /href="#notify"/.test(button(dateless)) && />Notify me<span class="sr-only"> when a new cohort opens<\/span>/.test(button(dateless)) && !dateless.includes("Open to join") && !dateless.includes("/enroll"));
   check("a dated button carries its dates in its own name, so two blocks of one group sound apart", button(open).includes(", Jan 10 – Feb 14</span>") && button(twice).includes(", Jan 10 – Feb 17</span>") && words(button(open)) !== words(button(twice)), words(button(twice)));
   check("…and no button carries a description or a dates id any more", [open, twice, low, full, hp, dateless].every((html) => !/aria-describedby|id="[^"]*-dates"/.test(html)));
@@ -414,21 +423,34 @@ console.log("Every heading, count, day list and next-start line reads the cards 
   const youthPlanned = programGroups.filter((x) => x.programSlug === "youth-programs");
   const adultPlanned = programGroups.filter((x) => x.programSlug === "bootcamps");
   const ordinaryYouth = groupCards(youthPlanned, []);
-  check("the ordinary lineup reads as before", cardsHeading(ordinaryYouth) === "Three groups on Saturdays" && cardsScheduleLine(ordinaryYouth) === `${COHORT_LENGTH_ADJ.charAt(0).toUpperCase()}${COHORT_LENGTH_ADJ.slice(1)} cohorts · Saturdays 12–1pm, 1–2pm and 2–3pm` && cardsProgramLine(ordinaryYouth) === "Saturdays · ages 7–17" && cardsNextStart(ordinaryYouth) === null);
+  const lead = `${COHORT_LENGTH_ADJ.charAt(0).toUpperCase()}${COHORT_LENGTH_ADJ.slice(1)} cohorts`;
+  // Re-pinned for backlog #111 (owner, 2026-11-30): the planned lineup sets
+  // no day or time, so nothing above the cards names one; it read "Three
+  // groups on Saturdays", "… · Saturdays 12–1pm, 1–2pm and 2–3pm" and
+  // "Saturdays · ages 7–17".
+  check("the planned lineup: the count with no days, the schedule line says they are to be announced, the line the ages alone", cardsHeading(ordinaryYouth) === "Three groups" && cardsScheduleLine(ordinaryYouth) === `${lead} · ${TIMES_TO_BE_ANNOUNCED}` && cardsProgramLine(ordinaryYouth) === "Ages 7–17" && cardsDaysLabel(ordinaryYouth) === "" && cardsNextStart(ordinaryYouth) === null);
   const intermediateYouth = youthBlock({ id: "int-youth", startDate: "2026-12-05", levelMin: 3, levelMax: 3.5, sessions: [{ day: "Sat", start: "15:00", end: "16:00" }, { day: "Wed", start: "18:00", end: "19:00" }] });
   const novice = youthBlock({ id: "nov", levelMin: 2, levelMax: 2.5, sessions: [{ day: "Sat", start: "13:00", end: "14:00" }] });
   const youth = groupCards(youthPlanned, [novice, intermediateYouth]);
-  check("a block off the lineup counts, and its days join the list", cardsHeading(youth) === "Four groups on Saturdays and Wednesdays" && cardsDaysLabel(youth) === "Saturdays and Wednesdays" && cardsProgramLine(youth) === "Saturdays and Wednesdays · ages 7–17");
-  check("the next start is the earliest first class the cards show", cardsNextStart(youth) === "2026-12-05");
-  check("the schedule line lists each day's classes, earliest first, in the cards' own time style", cardsScheduleLine(youth).endsWith(" · Saturdays 12–1pm, 1–2pm, 2–3pm and 3–4pm · Wednesdays 6–7pm"), cardsScheduleLine(youth));
-  check("…the same words the cards use, so the box and the cards never read two styles", !/\b\d{1,2}:00\b/.test(cardsScheduleLine(youth)) && cardsScheduleLine(youth).includes(groupClassDays(g("youth-7-10")).replace("Saturdays ", "")));
+  // With some cards dated and some not, a line above them names no days: a
+  // partial list would read as every group's.
+  check("a block off the lineup counts; while some cards have no days, the heading, the days and the line name none", cardsHeading(youth) === "Four groups" && cardsDaysLabel(youth) === "" && cardsProgramLine(youth) === "Ages 7–17" && cardsScheduleLine(youth) === lead);
+  // Every group with an open block: the lines name the days again, as before.
+  const beginner = youthBlock({ id: "beg", levelMin: 1, levelMax: 1.5, sessions: [{ day: "Sat", start: "12:00", end: "13:00" }] });
+  const hpBlock = youthBlock({ id: "hp-sat", levelMin: 5, levelMax: 7, sessions: [{ day: "Sat", start: "14:00", end: "15:00" }] });
+  const allYouth = groupCards(youthPlanned, [beginner, novice, intermediateYouth, hpBlock]);
+  check("once every card is dated, a block off the lineup counts, and its days join the list", cardsHeading(allYouth) === "Four groups on Saturdays and Wednesdays" && cardsDaysLabel(allYouth) === "Saturdays and Wednesdays" && cardsProgramLine(allYouth) === "Saturdays and Wednesdays · ages 7–17");
+  check("the next start is the earliest first class the cards show", cardsNextStart(youth) === "2026-12-05" && cardsNextStart(allYouth) === "2026-12-05");
+  check("the schedule line lists each day's classes, earliest first, in the cards' own time style", cardsScheduleLine(allYouth) === `${lead} · Saturdays 12–1pm, 1–2pm, 2–3pm and 3–4pm · Wednesdays 6–7pm`, cardsScheduleLine(allYouth));
+  check("…the same words the cards use, so the box and the cards never read two styles", !/\b\d{1,2}:00\b/.test(cardsScheduleLine(allYouth)) && cardsScheduleLine(allYouth).includes(allYouth[0].block?.days.replace("Saturdays ", "") ?? "?"));
   // On a phone the box's line wraps, but a time range never breaks at its dash, as on the cards.
-  const keptWhole = render(createElement(TimesKeptWhole, { text: cardsScheduleLine(youth) }));
-  check("…and on a phone each class time stays whole, a range never broken at its dash", count(keptWhole, '<span class="whitespace-nowrap">') === 5 && keptWhole.replace(/<[^>]+>/g, "") === cardsScheduleLine(youth) && count(render(createElement(TimesKeptWhole, { text: "Sundays 11am–12pm, 4:30–5:30pm" })), '<span class="whitespace-nowrap">') === 2 && read("src/app/programs/[slug]/page.tsx").includes("<TimesKeptWhole text={scheduleLine} />"));
+  const keptWhole = render(createElement(TimesKeptWhole, { text: cardsScheduleLine(allYouth) }));
+  check("…and on a phone each class time stays whole, a range never broken at its dash", count(keptWhole, '<span class="whitespace-nowrap">') === 5 && keptWhole.replace(/<[^>]+>/g, "") === cardsScheduleLine(allYouth) && count(render(createElement(TimesKeptWhole, { text: "Sundays 11am–12pm, 4:30–5:30pm" })), '<span class="whitespace-nowrap">') === 2 && read("src/app/programs/[slug]/page.tsx").includes("<TimesKeptWhole text={scheduleLine} />"));
   check("the level tags follow the cards: a block at a level the lineup lacks adds its tag", JSON.stringify(cardsLevelTags(youth)) === "[1,2,3,5]" && JSON.stringify(cardsLevelTags(ordinaryYouth)) === "[1,2,5]");
   const adult = groupCards(adultPlanned, [block({ id: "a1" }), block({ id: "a2", startDate: "2027-02-21", sessions: [{ day: "Sun", start: "16:00", end: "17:00" }, { day: "Wed", start: "16:00", end: "17:00" }] })]);
-  check("two blocks of one group are one group with two date options: three groups over four cards", adult.length === 4 && cardsHeading(adult) === "Three groups on Sundays and Wednesdays" && cardsNextStart(adult) === "2027-01-10");
-  check("one group reads in the singular, with one block or two", cardsHeading(groupCards([g("adult-newer")], [])) === "One group on Sundays" && cardsHeading(groupCards([g("adult-newer")], [block({ id: "b1" }), block({ id: "b2", startDate: "2027-03-07" })])) === "One group on Sundays");
+  const adultAll = groupCards(adultPlanned, [block({ id: "a1" }), block({ id: "a2", startDate: "2027-02-21", sessions: [{ day: "Sun", start: "16:00", end: "17:00" }, { day: "Wed", start: "16:00", end: "17:00" }] }), block({ id: "a3", levelMin: 3, levelMax: 3.5 }), block({ id: "a4", levelMin: 4, levelMax: 4.5 })]);
+  check("two blocks of one group are one group with two date options: three groups over four cards", adult.length === 4 && cardsHeading(adult) === "Three groups" && cardsNextStart(adult) === "2027-01-10" && adultAll.length === 4 && adultAll.every((c) => c.block !== null) && cardsHeading(adultAll) === "Three groups on Sundays and Wednesdays", `${adultAll.length} ${cardsHeading(adultAll)}`);
+  check("one group reads in the singular, with no block, one or two", cardsHeading(groupCards([g("adult-newer")], [])) === "One group" && cardsHeading(groupCards([g("adult-newer")], [block({ id: "b1" }), block({ id: "b2", startDate: "2027-03-07" })])) === "One group on Sundays");
 
   // The price above the cards (fix rounds 2 and 3): every card the page
   // shows counts, with dates or without; one price when they all share it,
@@ -443,7 +465,7 @@ console.log("Every heading, count, day list and next-start line reads the cards 
   check("…one class reads in the singular, and the price box stays short: no length, no per-session figure", cardsPrice(groupCards([g("adult-newer")], [block({ id: "one", weeks: 1, priceCents: 3500 })]), PRICE_SUMMARY) === "$35 for 1 class" && ![settingShort, cardsPrice(dearer, PRICE_SUMMARY)].some((t) => / over |week|session/i.test(t)));
 
   const detail = read("src/app/programs/[slug]/page.tsx");
-  check("program pages: the heading, the summary days, the schedule line, the next start and the level tags read the cards", detail.includes('const groupsHeading = cards.length > 0 ? cardsHeading(cards) : "Groups";') && detail.includes("const days = cardsDaysLabel(cards);") && detail.includes("const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;") && detail.includes("const nextStart = cardsNextStart(cards);") && detail.includes("Next cohort starts {formatStartDate(nextStart)}") && detail.includes("cardsLevelTags(cards)") && !detail.includes("scheduledGroups.length === 3") && !detail.includes("nextOpenCohort"));
+  check("program pages: the heading, the summary days, the schedule line, the next start and the level tags read the cards", detail.includes('const groupsHeading = cards.length > 0 ? cardsHeading(cards) : "Groups";') && detail.includes('const days = cardsDaysLabel(cards) || (cards.some(cardHasTimes) ? "" : TIMES_TO_BE_ANNOUNCED);') && detail.includes("const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;") && detail.includes("const nextStart = cardsNextStart(cards);") && detail.includes("Next cohort starts {formatStartDate(nextStart)}") && detail.includes("cardsLevelTags(cards)") && !detail.includes("scheduledGroups.length === 3") && !detail.includes("nextOpenCohort"));
   check("program pages: no list under the groups repeats the open blocks", !detail.includes("openCohorts.map((cohort)") && !detail.includes("Spots open") && detail.includes("{!arranged && !hasOpenCohorts && ("));
   check("program pages: the phone line and the panel's price sentence read the cards' price", detail.includes("cardsPrice(cards, program.priceSummary)") && detail.includes("priceLineFor(") && detail.includes("const summary = summaryFacts(program, cards);"));
   // /programs with no block open anywhere (fix round 3): every card reads

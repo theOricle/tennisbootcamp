@@ -10,6 +10,15 @@ import { adminRead, couldNotLoad, keepOnFailure, problemOf, signedOutAmong, type
 import { KEEP_PAID, MARK_UNPAID, UNDO_PAID, unmarkPaidLine } from "@/lib/assessmentPaid";
 import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "@/lib/stripeOutcome";
 
+/**
+ * A slot's location note is the place players and parents see (owner,
+ * 2026-11-30; backlog #111, fix round): the hint asks for a club or place,
+ * short enough to show whole in a phone-width field, and the helper says
+ * where it shows.
+ */
+const LOCATION_PLACEHOLDER = "Club or place, e.g. Newtonbrook";
+const LOCATION_HELP = "Players and parents see this on the booking page and in their booking email.";
+
 // ─── Types (mirror the admin API payloads) ────────────────────────────────────
 
 export type Block = {
@@ -227,9 +236,13 @@ function CreateBlock({ onCreated }: { onCreated: () => void }) {
           type="text"
           value={location}
           onChange={(e) => setLocation(e.target.value)}
-          placeholder="Court / meeting details"
+          placeholder={LOCATION_PLACEHOLDER}
+          aria-describedby="block-location-help"
           className={inputClass}
         />
+        <p id="block-location-help" className="mt-1 text-xs text-white/60">
+          {LOCATION_HELP}
+        </p>
       </div>
       <div>
         <label htmlFor="block-notes" className="mb-1 block text-xs text-white/60">Notes (optional)</label>

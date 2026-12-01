@@ -28,8 +28,15 @@ export const BAND_HOURS: Record<Band, { start: string; end: string; label: strin
   eve: { start: "16:00", end: "20:00", label: "4–8pm" },
 };
 
-/** One-line caveat shown with the evening band on outdoor courts. */
-export const EVENING_FALL_NOTE = "Outdoor evenings end at dark in the fall.";
+/**
+ * The quiz's line over its availability grid. The class days and times are
+ * not set (owner, 2026-11-30), so it says so and names none; the step's own
+ * lead already asks for every slot that works. It read "Classes run on
+ * Saturdays and Sundays, so those come first." over a grid that started on
+ * Saturday. (The fall line under the hours, "Outdoor evenings end at dark in
+ * the fall.", left every grid with it.)
+ */
+export const QUIZ_AVAILABILITY_HINT = "Class days and times aren't set yet.";
 
 /** Where a profile's availability last came from (profiles.availability_source). */
 export const AVAILABILITY_SOURCES = ["intake", "request", "assessment", "dashboard"] as const;

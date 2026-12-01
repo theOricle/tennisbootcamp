@@ -5,6 +5,7 @@ import { isAgeBand } from "@/lib/ageBand";
 import { formatCohortPrice } from "@/lib/cohorts";
 import { generateSessionDates } from "@/lib/makeup";
 import {
+  TIMES_TO_BE_ANNOUNCED,
   blockLevel,
   classDayPlural,
   groupAction,
@@ -13,6 +14,7 @@ import {
   formatBlockDates,
   formatClassDays,
   formatClassHours,
+  isArrangedGroup,
   joinDays,
   programHeadingLine,
   programLevelTags,
@@ -31,7 +33,13 @@ import {
   priceSummaryFor,
   programGroups,
 } from "@/content/programs";
-import { defaultLocation, locationForCohort } from "@/content/locations";
+import {
+  PLACE_UNSET,
+  locationForCohort,
+  placeForCohort,
+  placeKey,
+  type BlockPlace,
+} from "@/content/locations";
 
 // One group card per open block (owner, 2026-11-19: "you should be able to
 // sign up and pay for a group not just ask to join"; 2026-11-20: "There
@@ -42,15 +50,18 @@ import { defaultLocation, locationForCohort } from "@/content/locations";
 // the block's sign-up page, /enroll/{cohortId}.
 //
 // From the block, a card takes its dates (first class to last), its class
-// days and times, its location, its price and length, and its seats left.
-// From the planned lineup (src/content/programs.ts) it takes only the
-// program, the level tag, the level-led title and the ages. A block belongs
-// to a planned group by program and level, never by day or time, through the
-// one rule the sign-up page and the payment routes read too
-// (cohortMatchesGroup, src/lib/programCatalog.ts); one that matches none
+// days and times, its place (its location note: placeForCohort), its price
+// and length, and its seats left. From the planned lineup
+// (src/content/programs.ts) it takes only the program, the level tag, the
+// level-led title and the ages: a planned group carries no place, day or
+// time (owner, 2026-11-30), so a card never shows one the block does not
+// set. A block belongs to a planned group by program and level, never by day
+// or time, through the one rule the sign-up page and the payment routes read
+// too (cohortMatchesGroup, src/lib/programCatalog.ts); one that matches none
 // still shows, built from its own program and level. Two open blocks of one
 // group are two cards. A planned group with no open block keeps its own
-// card, which reads "Dates coming soon".
+// card, which reads "Dates coming soon", and its days, times and location
+// as to be announced.
 //
 // Pure, with no database and no React: the pages, the quiz's layout and the
 // tests read one rule, and what reaches a client component is plain data.
@@ -69,6 +80,11 @@ export type BlockFacts = {
   days: string;
   /** The weekly classes in the order they first come: what a page's day lists read. */
   weekly: Pick<SessionSlot, "day" | "start" | "end">[];
+  /**
+   * Where the block trains, from its location note (owner, 2026-11-30): the
+   * club the note names, the note as typed, or none yet. Never a default club.
+   */
+  place: BlockPlace;
   /**
    * "$280 for 8 classes over eight weeks", "$560 for 16 classes over eight
    * weeks": the block's own total over its own length, with its class count,
@@ -246,6 +262,7 @@ export function blockFacts(block: Cohort, seatsLeft?: number | null): BlockFacts
     dates: formatBlockDates(first, last),
     days: formatClassDays(weekly),
     weekly,
+    place: placeForCohort(block),
     price: blockPrice(block),
     totalCents: block.priceCents > 0 ? block.priceCents : 0,
     classes: blockClassCount(block),
@@ -256,8 +273,9 @@ export function blockFacts(block: Cohort, seatsLeft?: number | null): BlockFacts
 /**
  * A group for a block that matches no planned group, built from its own
  * program and level: titled from them ("Intermediate Youth Bootcamp"), the
- * ages the program's groups take together, the program's location, and open
- * to join until groupForBlock says otherwise (blockByApproval).
+ * ages the program's groups take together, no place of its own (the card
+ * takes the block's), and open to join until groupForBlock says otherwise
+ * (blockByApproval).
  */
 function builtGroup(
   block: Pick<Cohort, "programId" | "levelMin" | "levelMax">,
@@ -270,7 +288,7 @@ function builtGroup(
   return {
     id: `${block.programId}-${level === null ? "all-levels" : tierById(level).slug}`,
     programSlug: block.programId,
-    locationId: siblings[0]?.locationId ?? defaultLocation()?.id ?? "",
+    locationId: null,
     name: blockGroupTitle(block.programId, level),
     ageMin: siblings.length > 0 && mins.every((m) => m !== null) ? Math.min(...(mins as number[])) : null,
     ageMax: siblings.length > 0 && maxes.every((m) => m !== null) ? Math.max(...(maxes as number[])) : null,
@@ -302,7 +320,7 @@ export function blockByApproval(
   lineup: readonly ProgramGroup[] = programGroups
 ): boolean {
   const floors = lineup
-    .filter((g) => g.programSlug === block.programId && g.day !== null && g.joining === "approval")
+    .filter((g) => g.programSlug === block.programId && !isArrangedGroup(g) && g.joining === "approval")
     .map((g) => (g.level === null ? Number.NEGATIVE_INFINITY : tierById(g.level).levelMin));
   if (floors.length === 0) return false;
   const lo = levelNumber(block.levelMin);
@@ -337,14 +355,15 @@ export function groupForBlock(
  * The group a block's card shows, under the card's own id: the planned
  * group's program, level tag, title, ages and joining rule (or a group built
  * from the block's program and level), with the block's class day and time
- * (its first class), its location and its price.
+ * (its first class), the club its location note names (none otherwise:
+ * never a default, owner 2026-11-30) and its price.
  */
 function blockCardGroup(block: Cohort, base: ProgramGroup, id: string): ProgramGroup {
   const first = weekOrder(block)[0];
   return {
     ...base,
     id,
-    locationId: locationForCohort(block)?.id ?? base.locationId,
+    locationId: locationForCohort(block)?.id ?? null,
     day: first ? DAY_NAME[first.day] : null,
     start: first ? first.start : null,
     end: first ? first.end : null,
@@ -552,15 +571,32 @@ export function cardDays(card: GroupCard): string[] {
   return card.group.day ? [`${card.group.day}s`] : [];
 }
 
-/** "Saturdays" · "Saturdays and Wednesdays": the days across the cards, in the order they first come. */
+/**
+ * Does the card say when its classes run? An open block always does; a
+ * planned group does not (owner, 2026-11-30: no group carries a day or time
+ * until a block the coach opens shows its own).
+ */
+export function cardHasTimes(card: GroupCard): boolean {
+  if (card.block) return card.block.weekly.length > 0;
+  return card.group.day !== null && card.group.start !== null && card.group.end !== null;
+}
+
+/**
+ * "Saturdays" · "Saturdays and Wednesdays": the days across the cards, in
+ * the order they first come, once every card has its days; "" while any
+ * card's are not set, so a line above the cards never names days for groups
+ * that have none.
+ */
 export function cardsDaysLabel(cards: readonly GroupCard[]): string {
+  if (cards.length === 0 || !cards.every(cardHasTimes)) return "";
   return joinDays([...new Set(cards.flatMap(cardDays))]);
 }
 
 /**
  * "Three groups on Saturdays" · "Four groups on Saturdays and Wednesdays":
  * the groups the cards show, counted once each (two blocks of one group are
- * one group with two date options), on the days their classes run.
+ * one group with two date options), on the days their classes run; "Three
+ * groups" while any card's days are not set.
  */
 export function cardsHeading(cards: readonly GroupCard[]): string {
   const groups = new Set(cards.map((c) => c.group.name)).size;
@@ -577,7 +613,7 @@ function cardPriceFacts(card: GroupCard): { totalCents: number; classes: number 
     return totalCents > 0 && classes > 0 ? { totalCents, classes } : null;
   }
   // A planned group reads the setting's price, one class a week (GROUP_PRICE).
-  if (card.group.day !== null && card.group.price === GROUP_PRICE) {
+  if (!isArrangedGroup(card.group) && card.group.price === GROUP_PRICE) {
     return { totalCents: COHORT_TOTAL_CENTS, classes: COHORT_WEEKS };
   }
   return null;
@@ -611,9 +647,17 @@ export function cardsNextStart(cards: readonly GroupCard[]): string | null {
  * "{Length}-week cohorts · Saturdays 12–1pm, 1–2pm and 2–3pm": a program's
  * schedule line, from its cards: each day their classes run on, in the order
  * it first comes, with that day's classes, earliest first, in the cards' own
- * time style (formatClassHours). The cohort length is the setting's.
+ * time style (formatClassHours). The cohort length is the setting's. While
+ * no card has its days and times (owner, 2026-11-30) the line says so,
+ * "{Length}-week cohorts · Days and times to be announced"; while only some
+ * do, it is the length alone, since a partial list would read as the whole
+ * schedule and each card says its own.
  */
 export function cardsScheduleLine(cards: readonly GroupCard[]): string {
+  const lead = `${COHORT_LENGTH_ADJ} cohorts`;
+  const length = `${lead.charAt(0).toUpperCase()}${lead.slice(1)}`;
+  if (!cards.some(cardHasTimes)) return `${length} · ${TIMES_TO_BE_ANNOUNCED}`;
+  if (!cards.every(cardHasTimes)) return length;
   const classesByDay = new Map<string, Map<string, string>>();
   for (const card of cards) {
     const classes = card.block
@@ -627,12 +671,11 @@ export function cardsScheduleLine(cards: readonly GroupCard[]): string {
       classesByDay.set(day, times);
     }
   }
-  const lead = `${COHORT_LENGTH_ADJ} cohorts`;
   const days = [...classesByDay].map(([day, times]) => {
     const ordered = [...times].sort(([a], [b]) => a.localeCompare(b)).map(([, hours]) => hours);
     return `${day} ${joinDays(ordered)}`;
   });
-  return [`${lead.charAt(0).toUpperCase()}${lead.slice(1)}`, ...days].join(" · ");
+  return [length, ...days].join(" · ");
 }
 
 /** The level tags the cards carry, one per distinct level in ladder order (null: one takes any level). */
@@ -642,13 +685,39 @@ export function cardsLevelTags(cards: readonly GroupCard[]): TierId[] | null {
 
 /**
  * The line beside a program's title on /programs, from its cards: the days
- * their classes run on, then who ("Saturdays and Wednesdays · ages 7–17");
- * for a program with no fixed class, who and its level ("Any age · any level").
+ * their classes run on, then who ("Saturdays and Wednesdays · ages 7–17"),
+ * once every card has its days; the ages alone while any card's are not set
+ * ("Ages 7–17": each card under it says so); for a program with no fixed
+ * class, who and its level ("Any age · any level").
  */
 export function cardsProgramLine(cards: readonly GroupCard[]): string {
   const groups = cards.map((c) => c.group);
-  const days = cardsDaysLabel(cards.filter((c) => c.group.day !== null));
+  const days = cardsDaysLabel(cards.filter((c) => !isArrangedGroup(c.group)));
   if (!days) return programHeadingLine(groups);
   const who = programWhoLabel(groups);
   return `${days} · ${who.charAt(0).toLowerCase()}${who.slice(1)}`;
+}
+
+// ─── Where the cards train (owner, 2026-11-30) ──────────────────────────────
+// Only a group the coach opens shows a place: a card's place is its open
+// block's (its location note), and a planned group has none yet. Nothing
+// here falls back to a club.
+
+/** Where a card's group trains: its open block's place; none yet for a planned group. */
+export function cardPlace(card: GroupCard): BlockPlace {
+  return card.block ? card.block.place : PLACE_UNSET;
+}
+
+/**
+ * The places the cards train at, each once, in the order they first come;
+ * "none yet" counts as one place, so a page can say some groups have none.
+ */
+export function cardsPlaces(cards: readonly GroupCard[]): BlockPlace[] {
+  const seen = new Map<string, BlockPlace>();
+  for (const card of cards) {
+    const place = cardPlace(card);
+    const key = placeKey(place);
+    if (!seen.has(key)) seen.set(key, place);
+  }
+  return [...seen.values()];
 }

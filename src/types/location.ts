@@ -1,8 +1,8 @@
 /**
- * Where our groups train (owner, 2026-10-12: "Right now we are only at
- * Newtonbrook Tennis Club in North York"; "People need to choose location
- * first"). A location is first-class data: every group belongs to one, the
- * /programs catalog starts with the choice, and enrollment names it first.
+ * A club we know by name (owner, 2026-10-12), so a block's location note
+ * that names it shows the club with its map link. Since the owner's word of
+ * 2026-11-30 no group trains at a club by default: a place comes only from
+ * a block the coach opens (src/content/locations.ts placeForCohort).
  *
  * Only what the owner gave is held: the club's name and its area. No street
  * address, hours or court counts until the owner provides them; the map link

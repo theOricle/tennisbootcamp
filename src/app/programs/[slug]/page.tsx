@@ -18,10 +18,12 @@ import { formatStartDate } from "@/lib/cohorts";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readSeatSnapshot } from "@/lib/groupSeats";
 import {
+  cardHasTimes,
   cardsDaysLabel,
   cardsHeading,
   cardsLevelTags,
   cardsNextStart,
+  cardsPlaces,
   cardsPrice,
   cardsScheduleLine,
   groupCards,
@@ -30,9 +32,15 @@ import {
 import { seatsFromSnapshot } from "@/lib/seatCount";
 import { readHeldDetail } from "@/lib/seatHoldsDb";
 import { GROUPS_ANCHOR, JOIN_CTA_LABEL } from "@/lib/mainAction";
-import { locationsForProgram } from "@/lib/locationCatalog";
-import { LocationLine } from "@/components/locations/LocationLine";
-import { agesChipLabel, programLevelRange, programLevelTags } from "@/lib/programCatalog";
+import { PLACE_UNSET, placeKey } from "@/content/locations";
+import { PlaceLine } from "@/components/locations/LocationLine";
+import {
+  TIMES_TO_BE_ANNOUNCED,
+  agesChipLabel,
+  isArrangedGroup,
+  programLevelRange,
+  programLevelTags,
+} from "@/lib/programCatalog";
 import { TIER_COUNT_WORD, TIER_LADDER_SPAN, tierById } from "@/lib/tiers";
 import { LevelTag, TierLine } from "@/components/tiers";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
@@ -47,16 +55,19 @@ import { ProgramViewerPanel, ViewerSwap } from "@/components/programs/ProgramVie
  * are the cards' below (fix round, #85), every card's, with dates or without:
  * one price when they share it, "from" the lowest when they differ, each with
  * its class count as the cards name it; always the whole price (owner,
- * 2026-11-17: never a per-session figure). A program with no fixed class states its terms in the panel.
- * Each fact is joined with no-break spaces, so a line wraps only between
- * facts.
+ * 2026-11-17: never a per-session figure). While no card has its days and
+ * times (owner, 2026-11-30) the days read "Days and times to be announced";
+ * while only some do, the price stands alone, since a partial list would
+ * read as every group's. A program with no fixed class states its terms in
+ * the panel. Each fact is joined with no-break spaces, so a line wraps only
+ * between facts.
  */
 const NBSP = " ";
 
 function summaryFacts(program: Program, cards: readonly GroupCard[]): string[] {
-  const days = cardsDaysLabel(cards);
-  if (program.comingSoon || !days) return [];
-  return [days, ...(program.priceSummary ? [cardsPrice(cards, program.priceSummary)] : [])];
+  if (program.comingSoon || cards.length === 0) return [];
+  const days = cardsDaysLabel(cards) || (cards.some(cardHasTimes) ? "" : TIMES_TO_BE_ANNOUNCED);
+  return [...(days ? [days] : []), ...(program.priceSummary ? [cardsPrice(cards, program.priceSummary)] : [])];
 }
 
 // Incremental static regeneration (audit M39): the page is served from the
@@ -115,21 +126,33 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // Each open block's own card carries Join, to its sign-up page (owner,
   // 2026-11-19); the panel's main button scrolls to the cards.
   const quizHref = `/intake?program=${program.slug}`;
-  // Null for a program with no stated price: no Course markup.
-  const courseLd = courseJsonLd(program);
   const groups = groupsForProgram(program.slug);
   // One card per open block of this program, with its dates, class days,
-  // price and seats left, and one per planned group with none ("Dates coming
-  // soon"; owner, 2026-11-19 and 2026-11-20; src/lib/groupBlocks.ts). Every
-  // heading, count, day list and "next starts" line on the page reads these
-  // cards, never the planned lineup alone (fix round, #85).
-  const cards = groupCards(groups, openCohorts, seatCounts).filter((c) => c.group.status !== "arranged");
-  const summary = summaryFacts(program, cards);
-  // The first class of the earliest open block the cards show.
-  const nextStart = cardsNextStart(cards);
+  // place, price and seats left, and one per planned group with none ("Dates
+  // coming soon"; owner, 2026-11-19 and 2026-11-20; src/lib/groupBlocks.ts).
+  // Every heading, count, day list, place and "next starts" line on the page
+  // reads these cards, never the planned lineup alone (fix round, #85),
+  // which sets no place, day or time (owner, 2026-11-30).
+  const cards = groupCards(groups, openCohorts, seatCounts).filter((c) => !isArrangedGroup(c.group));
+  // Where the program's groups train: each place its open blocks name, once,
+  // and "Location to be announced" for the groups with none; a program with
+  // no fixed class has none set either.
+  const places = cards.length > 0 ? cardsPlaces(cards) : [PLACE_UNSET];
   // The schedule line in the panel: the cards' days and starts; a program
   // with no fixed class keeps its own line ("By arrangement").
   const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;
+  // Null for a program with no stated price: no Course markup. It names a
+  // club only where an open block of the program trains at one, and its
+  // search description is the schedule line above, so it names the class
+  // days and times once the blocks set them.
+  const courseLd = courseJsonLd(
+    program,
+    places.flatMap((place) => (place.kind === "club" ? [place.location] : [])),
+    scheduleLine
+  );
+  const summary = summaryFacts(program, cards);
+  // The first class of the earliest open block the cards show.
+  const nextStart = cardsNextStart(cards);
   // The panel's price sentence: the cards' price (one, or "From" the lowest,
   // with its class count), then the $20 mechanic in full; the program's own
   // line with no fixed class.
@@ -150,14 +173,12 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // A program with fixed classes lists them as group cards (owner,
   // 2026-10-12); one with no fixed class (private lessons) states its terms
   // in the panel instead, so the page never shows the same card twice.
-  const scheduledGroups = groups.filter((g) => g.day !== null);
+  const scheduledGroups = groups.filter((g) => !isArrangedGroup(g));
   // The page's own group list, which the main button scrolls to.
   const groupListHref = scheduledGroups.length > 0 ? `#${GROUPS_ANCHOR}` : undefined;
-  // Where the program's groups train (owner, 2026-10-12): one club today.
-  const programLocations = locationsForProgram(program.slug);
   const arranged = scheduledGroups.length === 0 && !program.comingSoon;
   // "Three groups on Saturdays": counted from the cards shown, on the days
-  // their classes run.
+  // their classes run; "Three groups" while any card's days are not set.
   const groupsHeading = cards.length > 0 ? cardsHeading(cards) : "Groups";
 
   return (
@@ -239,9 +260,11 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               ))}
             </div>
 
-            {/* Where it trains, with the map link (owner, 2026-10-12). */}
-            {programLocations.map((l) => (
-              <LocationLine key={l.id} location={l} mapLink className="mt-4" />
+            {/* Where it trains (owner, 2026-10-12): each place its open
+                blocks name, a club with its map link; "Location to be
+                announced" while a group has none (owner, 2026-11-30). */}
+            {places.map((place) => (
+              <PlaceLine key={placeKey(place) || "unset"} place={place} mapLink className="mt-4" />
             ))}
 
             <p className="mt-5 text-sm leading-relaxed text-white/75">
@@ -452,8 +475,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   Upcoming cohorts
                 </h2>
                 {/* The groups above are real and open to join; the dated
-                    cohorts are not public yet (fall 2026 runs with the
-                    coach's private students). The line says only that:
+                    cohorts are not public yet. The line says only that:
                     "Groups are forming." left it, because the closing one
                     block below reads "Groups are open to join." */}
                 <p className="mt-3 max-w-lg text-sm leading-relaxed text-white/60">

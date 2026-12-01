@@ -213,10 +213,13 @@ export function dobAgeError(
   return `This group takes ages ${groupAgesLabel(group)}, so a player who is ${age} needs a different group. See the groups for their age below.`;
 }
 
-/** The catalog filtered to a band, where the right group is. */
-export function rightGroupHref(band: AgeBand | null | undefined, locationId: string | null | undefined): string {
+/**
+ * The catalog filtered to a band, where the right group is. No location: a
+ * planned group has no place yet (owner, 2026-11-30), so a club filter would
+ * hide the very groups the player may need.
+ */
+export function rightGroupHref(band: AgeBand | null | undefined): string {
   const params = new URLSearchParams();
-  if (locationId) params.set("location", locationId);
   if (band && isAgeBand(band)) params.set("age", AGE_BAND_QUERIES[band].value);
   const qs = params.toString();
   return qs ? `/programs?${qs}` : "/programs";

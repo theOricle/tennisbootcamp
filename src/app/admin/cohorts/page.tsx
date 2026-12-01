@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { adminRefusedRedirect, getAdminUser } from "@/lib/adminAuth";
+import { seasonEndFrom } from "@/lib/seasonEnd";
 import { AdminCohortsClient } from "./AdminCohortsClient";
 
 export const metadata: Metadata = {
@@ -16,7 +17,9 @@ export default async function AdminCohortsPage() {
   const admin = await getAdminUser();
   if (!admin) redirect(await adminRefusedRedirect("/admin/cohorts"));
 
-  const seasonEndDate = process.env.SEASON_END_DATE || "2026-11-15";
+  // The season's end, only as the owner sets it: no default (the fall's Nov
+  // 15 is gone, owner 2026-11-30), so with none set the form warns of none.
+  const seasonEndDate = seasonEndFrom(process.env.SEASON_END_DATE);
 
   return (
     <main className="min-h-screen bg-[#061427] text-white">

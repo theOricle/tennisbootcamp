@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Cohort } from "@/types/cohort";
 import { COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
-import { scheduledEndDate, addDaysISO } from "@/lib/makeup";
 import { blockScheduleParts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
+import { seasonEndWarning } from "@/lib/seasonEnd";
 import { TierLine, TierRangeBadges } from "@/components/tiers";
 import { LEVEL_OPTIONS, formatLevelBand, formatTierSpan } from "@/lib/tiers";
 import { AvailabilityMatrix } from "@/components/admin/AvailabilityMatrix";
@@ -17,9 +17,20 @@ import { COHORT_STATUS_LABELS, programTitleFor, statusLabel } from "@/lib/adminL
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { loadCohortList, type LoadProblem } from "@/lib/adminLoad";
 import { YOUTH_LEVELS_LINE, asksBothLevels, youthLevelsRefusal } from "@/lib/youthLevels";
+import { PLACE_TO_BE_ANNOUNCED } from "@/content/locations";
 import type { SessionSlot } from "@/types/cohort";
 
 type AdminCohort = Cohort & { paidCount: number };
+
+/**
+ * The location note sets the place players and parents see (owner,
+ * 2026-11-30; backlog #111, fix round): the hint asks for a club or place
+ * (short enough to show whole in a phone-width field; "Newtonbrook" alone
+ * names the club, locationForCohort), and the helper says where it shows
+ * and what the card reads with none.
+ */
+const LOCATION_PLACEHOLDER = "Club or place, e.g. Newtonbrook";
+const LOCATION_HELP = `Players and parents see this on the group's card, its sign-up page and their invitation. If you leave it empty, the card reads "${PLACE_TO_BE_ANNOUNCED}".`;
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
@@ -114,7 +125,8 @@ function CreateCohortForm({
   poolLoading,
   onCreated,
 }: {
-  seasonEndDate: string;
+  /** The season's end as the owner set it, or null: no season end, no warning. */
+  seasonEndDate: string | null;
   pool: MatrixPlayer[];
   poolLoading: boolean;
   onCreated: () => void;
@@ -144,16 +156,12 @@ function CreateCohortForm({
   const [error, setError] = useState<string | null>(null);
 
   // Season-end guard: warn (never block) when the schedule plus its make-up
-  // headroom would run past the outdoor season.
-  const seasonWarning = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || slots.length === 0) return null;
-    const end = scheduledEndDate(startDate, weeks, slots as SessionSlot[]);
-    const withMakeups = addDaysISO(end, makeupMaxWeeks * 7);
-    if (withMakeups > seasonEndDate) {
-      return `Make-ups could run past the outdoor season (${fmtDate(withMakeups)} vs. season end ${fmtDate(seasonEndDate)}) — consider an earlier start.`;
-    }
-    return null;
-  }, [startDate, weeks, slots, makeupMaxWeeks, seasonEndDate]);
+  // headroom would run past the season's end, and only when one is set
+  // (src/lib/seasonEnd.ts; owner, 2026-11-30: any season, no fall default).
+  const seasonWarning = useMemo(
+    () => seasonEndWarning({ startDate, weeks, slots: slots as SessionSlot[], makeupMaxWeeks, seasonEndDate }),
+    [startDate, weeks, slots, makeupMaxWeeks, seasonEndDate]
+  );
 
   // The per-class figure the block's sign-up page will show (backlog #86),
   // read from the form as typed. Display only: nothing here is sent.
@@ -351,9 +359,13 @@ function CreateCohortForm({
           type="text"
           value={locationLabel}
           onChange={(e) => setLocationLabel(e.target.value)}
-          placeholder="Court / meeting details"
+          placeholder={LOCATION_PLACEHOLDER}
+          aria-describedby="new-cohort-location-help"
           className={inputClass}
         />
+        <p id="new-cohort-location-help" className="mt-1 text-xs text-white/60">
+          {LOCATION_HELP}
+        </p>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>
@@ -561,7 +573,7 @@ export function CohortListStatus({
   return null;
 }
 
-export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string }) {
+export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string | null }) {
   const [cohorts, setCohorts] = useState<AdminCohort[]>([]);
   const [loading, setLoading] = useState(true);
   // Whether a read has ever answered: only then can the list be called empty.

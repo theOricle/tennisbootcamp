@@ -39,8 +39,9 @@ export default async function ProgramsPage() {
   return (
     <main>
       {/* The page (owner-approved design, 2026-11-17): a header band with the
-          title, one lead, the three dropdowns (location first; owner
-          2026-10-12), the five levels as a strip and the quiz as a side
+          title, one lead, the dropdowns (location first, owner 2026-10-12,
+          once an open block names a club, owner 2026-11-30), the five
+          levels as a strip and the quiz as a side
           line; every group under its program; then what is good to know,
           said once. The band and the groups are the catalog's, since the
           dropdowns filter the groups; the title, the lead and the strip are

@@ -74,7 +74,7 @@ import AboutPage from "../app/about/page";
 import "./stub-static-images";
 import HomePage from "../app/page";
 import { COOLING_OFF_DAYS } from "../content/policies";
-import { groupStatus } from "../lib/programCatalog";
+import { TIMES_TO_BE_ANNOUNCED, groupStatus } from "../lib/programCatalog";
 import { blockFacts } from "../lib/groupBlocks";
 import type { Cohort } from "../types/cohort";
 import { TIER_COUNT, TIER_COUNT_WORD, TIERS } from "../lib/tiers";
@@ -115,7 +115,9 @@ const render = (el: React.ReactElement) => renderToStaticMarkup(el);
 const group = (id: string) => programGroups.find((g) => g.id === id)!;
 const youth = listedPrograms.find((p) => p.slug === "youth-programs")!;
 const adults = listedPrograms.find((p) => p.slug === "bootcamps")!;
-const scheduled = programGroups.filter((g) => g.day !== null);
+// Re-pinned for backlog #111: the bootcamp groups, which carry no day now
+// (owner, 2026-11-30); it read the groups with a day.
+const scheduled = programGroups.filter((g) => g.status !== "arranged");
 
 // ── The decided strings ─────────────────────────────────────────────────────
 console.log("The joining-flow strings (owner, 2026-10-12)");
@@ -252,7 +254,7 @@ check("/programs: the quiz is a side line under the dropdowns, never a lime butt
 check("/programs: the lead says what every group is and how long a cohort runs, from the constant, with no class length and no classes a week", /Every group is a bootcamp: tennis and fitness in every class, in \{COHORT_LENGTH_ADJ\} cohorts\.\{" "\}\s+\{anyOpen \? "Pick your group and enroll\." : PROGRAMS_NO_DATES_LINE\}/.test(programsPage) && !/minute|a week|SESSION_MINUTES/.test(programsPage.replace(/\{\/\*[\s\S]*?\*\/\}|\/\/[^\n]*/g, "")));
 const detail = read("src/app/programs/[slug]/page.tsx");
 // Re-pinned for backlog #85 (fix round): the section shows with its cards, read from the open blocks and the lineup.
-check("detail: Good to know after the groups, only for a program with fixed classes", /cards\.length > 0 && \(\s*<>\s*<section aria-labelledby=\{GROUPS_ANCHOR\}/.test(detail) && detail.includes('.filter((c) => c.group.status !== "arranged")') && at(detail, "aria-labelledby={GROUPS_ANCHOR}") < at(detail, "<GoodToKnow") && !detail.includes("<HowJoiningWorks"));
+check("detail: Good to know after the groups, only for a program with fixed classes", /cards\.length > 0 && \(\s*<>\s*<section aria-labelledby=\{GROUPS_ANCHOR\}/.test(detail) && detail.includes(".filter((c) => !isArrangedGroup(c.group))") && at(detail, "aria-labelledby={GROUPS_ANCHOR}") < at(detail, "<GoodToKnow") && !detail.includes("<HowJoiningWorks"));
 check("detail: it lists High Performance only where it trains, and the side line links the program's quiz", detail.includes('approvalGroup={scheduledGroups.find((g) => g.joining === "approval")?.name}') && detail.includes('<QuizSideLine source="program-detail" quizHref={quizHref}'));
 // Second fix round, 2026-11-17: the levels block said the old way in, beside "Pick your group and join"; it now says what About says. Private Lessons keeps its own line.
 check(
@@ -507,7 +509,9 @@ check("the render is the real page: the hero, the band, the programs, the steps,
 check("the Tennis and Fitness graphic is not on the home page", !homePage.includes(">Tennis</h3>") && !homePage.includes(">Fitness</h3>") && !homeSrc.includes("BootcampClass"));
 check("the line under Our Programs is gone, and nothing replaced it: the cards follow the heading", /<h2 id="programs-grid-title"[^>]*>Our Programs<\/h2><div class="mt-\[18px\] md:mt-6"><ul role="list"/.test(homePage));
 check("no general class length and no classes a week on the home page", !/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i.test(homeText), homeText.match(/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i)?.[0]);
-check("the home cards keep title, who and when, and the link: three cards, each one link, no price line", ["Ages 7–17 · Saturdays", "16 and up · Sundays", "Any age · By arrangement"].every((line) => homePage.includes(`>${line}</p>`)) && count(homePage, ">See groups") === 2 && count(homePage, ">See details") === 1);
+// Re-pinned for backlog #111 (owner, 2026-11-30): the when reads the days and
+// times to be announced; it read "Ages 7–17 · Saturdays" and "16 and up · Sundays".
+check("the home cards keep title, who and when, and the link: three cards, each one link, no price line", [`Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}`, `16 and up · ${TIMES_TO_BE_ANNOUNCED}`, "Any age · By arrangement"].every((line) => homePage.includes(`>${line}</p>`)) && count(homePage, ">See groups") === 2 && count(homePage, ">See details") === 1);
 // Backlog #71 (owner, 2026-11-18): the same group for the whole cohort left
 // the home page only; the program pages' lists and About keep it (below).
 check("the home page reads Five levels to climb and no longer One group for the whole cohort", homeText.includes("Five levels to climb") && !/One group for all/i.test(homeText) && !homeText.includes(`for all ${COHORT_LENGTH}`));
@@ -551,10 +555,13 @@ for (const p of [youth, adults]) {
   // Re-pinned for backlog #85 (fix round): the groups went with their day
   // and times ("Three groups run back to back on Saturdays: … at 12:00"),
   // since the cards below show each open group's own dates and days.
+  // Re-pinned for backlog #111 (fix round): "Each group below shows its dates
+  // and class times." gained "once our coaches set them", so it stays true
+  // above a card that reads "Dates coming soon".
   check(
     `${p.id}: the long description opens on how a class runs, then the cohort, then its groups by ${p === youth ? "age and level" : "level"}, with no day, and still ends on the week-one line`,
     p.longDescription.startsWith(`${CLASS_LINE} Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. The groups go by `) &&
-      p.longDescription.includes("Each group below shows its dates and class times. ") &&
+      p.longDescription.includes("Each group below shows its dates and class times once our coaches set them. ") &&
       !p.longDescription.includes(days) &&
       p.longDescription.endsWith(PLACEMENT_LINE),
     p.longDescription
@@ -584,7 +591,10 @@ for (const p of [youth, adults]) {
     list.join(" | ")
   );
   // Re-pinned for backlog #70: the line read "Once a week · … minutes · …-week cohorts · Saturdays 12:00, 1:00 and 2:00".
-  check(`${p.id}: the schedule line is the cohort length, then its groups' own day and starts`, p.schedule === `${COHORTS_LEAD} · ${days} ${p === youth ? "12:00, 1:00 and 2:00" : "4:00, 5:00 and 6:00"}`, p.schedule);
+  // Re-pinned for backlog #111 (owner, 2026-11-30): the groups carry no day
+  // or start, so the line says they are to be announced; it read
+  // "… · Saturdays 12:00, 1:00 and 2:00" and "… · Sundays 4:00, 5:00 and 6:00".
+  check(`${p.id}: the schedule line is the cohort length, then the days and times to be announced`, p.schedule === `${COHORTS_LEAD} · ${TIMES_TO_BE_ANNOUNCED}`, p.schedule);
   const words = [p.description, p.longDescription, p.metaDescription ?? "", p.schedule ?? "", p.priceLine ?? "", p.priceSummary ?? "", p.levelNote ?? "", ...list].join(" ");
   check(`${p.id}: no share of the class, no circuit, no separate fitness session, nothing said the old way`, !OLD_WAY.test(words), words.match(OLD_WAY)?.[0]);
   check(`${p.id}: no old fitness aim in any of its words: no speed, no mobility (backlog #74)`, !/\b(speed|mobility)\b/i.test(words), words.match(/.{0,30}\b(speed|mobility)\b.{0,10}/i)?.[0]);
@@ -625,7 +635,8 @@ check(
     entry("private-lessons").description === "One-to-one coaching for any age and level, at a time arranged with you." &&
     !(entry("private-lessons").longDescription + entry("private-lessons").metaDescription).includes(CLASS_IDEA) &&
     entry("high-performance").unlisted === true &&
-    entry("high-performance").description === "The competitive track, now a Saturday group inside Youth Bootcamps." &&
+    // Re-pinned for backlog #111: "now a Saturday group" named a day no group has.
+    entry("high-performance").description === "The competitive track, now a group inside Youth Bootcamps." &&
     entry("high-performance").longDescription === entry("high-performance").description &&
     entry("group-lessons").unlisted === true &&
     entry("group-lessons").type === "Group Lessons" &&
@@ -633,7 +644,9 @@ check(
 );
 check(
   "one label for every scheduled program, Group bootcamp, and the type allows no other",
-  programs.filter((p) => p.timetable?.length || p.id === "high-performance").every((p) => p.type === "Group bootcamp") &&
+  // Re-pinned for backlog #111: a scheduled program is one with an enrollment status (its timetable is empty now).
+  programs.filter((p) => p.enrollmentStatus || p.id === "high-performance").length === 3 &&
+    programs.filter((p) => p.enrollmentStatus || p.id === "high-performance").every((p) => p.type === "Group bootcamp") &&
     read("src/types/program.ts").includes('export type ProgramType = "Group bootcamp" | "One-to-one coaching" | "Group Lessons";')
 );
 check(
