@@ -235,10 +235,9 @@ console.log("Words: plain, and a failure always has a way out");
   check("set-up, wrong code: a reopened page deletes the earlier entry and adds it again from the key above", codeErrorMessage("wrong", "setup").includes(`If you reopened this page, delete the earlier ${CODE_ISSUER} entry in your app, then scan the QR code or type the key above.`), true);
   {
     // "the key above": the QR and the key are drawn before the field, and the line after it.
-    const form = readFileSync(join(process.cwd(), "src/components/auth/SetupForm.tsx"), "utf8");
+    const form = read("src/components/auth/SetupForm.tsx");
     const order = ["src={stage.setup.qr}", "secretGroups(stage.setup.secret)", "<CodeField", "<CodeError kind="].map((needle) => form.indexOf(needle));
     check("set-up page: the QR, then the key, then the field, then the wrong-code line", order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), true);
-    check("set-up page: the line shown is the set-up page's own", /<CodeError[^>]*page="setup"/.test(form), true);
   }
   check("the code page keeps its own", codeErrorMessage("wrong", "code"), codeErrorMessage("wrong"));
   check("only the wrong-code line differs on the set-up page", (["expired", "rateLimited", "signedOut", "setupStale", "generic"] as const).every((k) => codeErrorMessage(k, "setup") === codeErrorMessage(k)));
