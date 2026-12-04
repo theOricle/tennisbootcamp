@@ -167,11 +167,12 @@ export const CODE_COPY = {
 
   incomplete: "Enter the 6 digits from your app.",
   wrong: "That code didn't match. Enter the newest code from your app, or email info@tennisbootcamp.ca.",
-  // The set-up page's own line: opening the page again (a reload, a second
-  // tab) makes a new QR, and an entry scanned from the earlier one never
-  // matches.
+  // The set-up page's own line. A mistype comes first: enter the newest code.
+  // Then the page's own case: opening it again (a reload, a second tab) makes
+  // a new QR and key, and an entry added from the earlier ones never matches.
+  // "Above" holds because the QR and the key sit over the field (pinned).
   setupWrong:
-    "That code didn't match. If you opened this page again, delete the earlier Tennis Bootcamp entry in your app and scan this code, or email info@tennisbootcamp.ca.",
+    "That code didn't match. Enter the newest code from your app. If you opened this page again, delete the earlier Tennis Bootcamp entry in your app, then scan the QR code above or type the key again. If it still doesn't match, email info@tennisbootcamp.ca.",
   expired: "That code expired. Enter the newest code from your app, or email info@tennisbootcamp.ca.",
   rateLimited: "Too many tries in a row. Wait a minute, then try again, or email info@tennisbootcamp.ca.",
   signedOut: "Your sign-in timed out. Sign in again, or email info@tennisbootcamp.ca.",
