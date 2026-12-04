@@ -2426,6 +2426,10 @@ export async function updateCohort(
   // before anything is written, and only when the request sends one of them:
   // a field sent with its stored value is no change, and every other field
   // saves whatever the seats are (editRefusal, src/lib/cohortOpening.ts).
+  // The seats are read once, here, live holds among them. A family that
+  // reaches payment in the instant between this read and the write below
+  // keeps the edit as saved: that one instant is accepted (fix round 96b),
+  // where Back to draft and the payment routes each look a second time.
   if (LOCKED_FIELDS.some((field) => input[field] != null)) {
     const refused = await editRefusal({
       cohort: await getCohortById(id),

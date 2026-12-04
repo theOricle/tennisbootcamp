@@ -8,17 +8,27 @@
 //      or by e-transfer, stops Back to draft, locks the dates and class
 //      times, and reopens a cancelled cohort open. The real moveCohortOpening,
 //      updateCohort and reopenCohort run on a database held in memory
-//      (./stub-seat-db), with the hold taken by the real claim.
+//      (./stub-seat-db), with the hold taken by the real claim;
+//   3. Back to draft and a payment can't pass each other: the payment routes
+//      read the cohort again after their claim (closedSinceHold) and Back to
+//      draft reads the seats again after its write. Each order the two can
+//      fall in is run with the real functions, one placed between the
+//      other's steps; whichever goes second sees the other, both may refuse,
+//      and no order leaves a held seat on a draft. A cohort that can't be
+//      put back is reported as the draft it is.
 // No network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
-import { rowsOf, setMigrated, setReadFailure, setTables } from "./stub-seat-db";
+import { rowsOf, setAfterQuery, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EDIT_ERRORS, OPENING_ERRORS, REOPEN_ERRORS, seatHeldOrPaid, type SeatRecords } from "../lib/cohortOpening";
 import { moveCohortOpening, reopenCohort, updateCohort } from "../lib/cohortActions";
 import { holdSeatsForPayment, seatKeys, type SeatHoldKind } from "../lib/seatHolds";
-import { countLiveSeatHolds, seatHoldStore } from "../lib/seatHoldsDb";
+import { countLiveSeatHolds, giveBackSeatHolds, releaseSeatHolds, seatHoldStore } from "../lib/seatHoldsDb";
+import { closedSinceHold } from "../lib/enrollGate";
+import { getCohortById } from "../lib/cohortsDb";
+import type { Cohort, CohortDbStatus } from "../types/cohort";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -40,7 +50,7 @@ async function quiet<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-const SUNDAY = { day: "Sun", start: "16:00", end: "17:00" };
+const SUNDAY = { day: "Sun" as const, start: "16:00", end: "17:00" };
 const TIMEOUT = { code: "57014", message: "canceling statement due to statement timeout" };
 const NONE: SeatRecords = { inviteStatuses: [], enrollmentStatuses: [], sheetPaidRows: 0 };
 const inMinutes = (n: number) => new Date(Date.now() + n * 60 * 1000);
@@ -176,6 +186,191 @@ async function main() {
     const seats = actions.slice(seatsAt, actions.indexOf("\n}\n", seatsAt));
     check("the seat records read the live holds, and give none at all when they can't be read", seats.includes("const liveHolds = await countLiveSeatHolds(cohort.id);\n  if (liveHolds === null) return null;") && seats.includes("    liveHolds,\n"));
     check("…one reader serves Back to draft, the edit lock and reopen", (actions.match(/readSeatRecords: cohortSeatRecords,/g) ?? []).length === 3);
+  }
+
+  // ─── 3. Back to draft and a payment can't pass each other ──────────────────
+  console.log("3. Back to draft and a payment, at the same moment: whichever goes second sees the other");
+  {
+    // The payment routes' second look, on its own.
+    const at = (dbStatus: CohortDbStatus | undefined, over: Partial<Cohort> = {}): Cohort => ({
+      id: "c", programId: "bootcamps", locationId: "", label: "Winter A", startDate: "2099-01-04", endDate: "", weeks: 6,
+      sessions: [SUNDAY], capacityMin: 3, capacityMax: 6, priceCents: 21000, currency: "CAD", status: "upcoming", visibility: "public", dbStatus, ...over,
+    });
+    const look = async (readCohort: () => Promise<Cohort | null | undefined>, when?: string) => {
+      const done = { gaveBack: 0, ticket: 0 };
+      const refusal = await closedSinceHold({ cohortId: "c", readCohort, giveBack: async () => void done.gaveBack++, releaseTicket: async () => void done.ticket++, when });
+      return { refusal, ...done };
+    };
+    for (const status of ["inviting", "confirmed"] as const) {
+      const open = await look(async () => at(status));
+      check(`the second look: a cohort still ${status} takes the payment, and nothing is given back`, open.refusal === null && open.gaveBack === 0 && open.ticket === 0, open);
+    }
+    const CLOSED: [string, () => Promise<Cohort | null | undefined>, string?][] = [
+      ["a draft", async () => at("draft")],
+      ["a cancelled cohort", async () => at("cancelled")],
+      ["a running cohort", async () => at("running")],
+      ["a completed cohort", async () => at("completed")],
+      ["a cohort whose first class has started", async () => at("inviting", { startDate: "2026-12-06" }), "2026-12-06T16:30"],
+      ["a cohort that isn't there", async () => undefined],
+      ["a cohort that can't be read", async () => Promise.reject(new Error("unreachable"))],
+    ];
+    for (const [name, readCohort, when] of CLOSED) {
+      const closed = await look(readCohort, when);
+      check(`…${name}: refused as the gate refuses a closed cohort, the holds and the try given back once`, closed.refusal?.status === 404 && closed.refusal.error === "Cohort not found." && closed.gaveBack === 1 && closed.ticket === 1, closed);
+    }
+
+    /** One family's payment request, in the routes' own steps: the claim, then the second look. */
+    type Payer = { ids: string[]; refusal: { error: string; status: number } | null; ticketBack: boolean; held: boolean };
+    const payer = (): Payer => ({ ids: [], refusal: null, ticketBack: false, held: false });
+    const claim = async (p: Payer, kind: SeatHoldKind) => {
+      const hold = await claimSeat(kind);
+      p.held = hold.status === "held";
+      if (hold.status === "held") p.ids = hold.seats.map((s) => s.id);
+    };
+    const secondLook = async (p: Payer, kind: SeatHoldKind) => {
+      p.refusal = await closedSinceHold({
+        cohortId: "c",
+        readCohort: getCohortById,
+        // As each route gives back: the card route releases, the e-transfer
+        // route gives back holds it took new (none was renewed here).
+        giveBack: () => (kind === "card" ? releaseSeatHolds(p.ids) : giveBackSeatHolds(p.ids, [])),
+        releaseTicket: async () => void (p.ticketBack = true),
+      });
+    };
+    /** Place steps inside Back to draft: each runs once, right after the query it names. */
+    type Moment = "seats read" | "written to draft" | "seats read again";
+    function during(steps: Partial<Record<Moment, () => Promise<void> | void>>) {
+      let holdReads = 0;
+      let busy = false;
+      setAfterQuery(async (table, op, payload) => {
+        if (busy) return;
+        let moment: Moment | null = null;
+        if (table === "seat_holds" && op === "select") moment = ++holdReads === 1 ? "seats read" : holdReads === 2 ? "seats read again" : null;
+        if (table === "cohorts" && op === "update" && (payload as Record<string, unknown>)?.status === "draft") moment = "written to draft";
+        const step = moment ? steps[moment] : undefined;
+        if (!step) return;
+        busy = true;
+        try {
+          await step();
+        } finally {
+          busy = false;
+        }
+      });
+    }
+    const backToDraft = async () => {
+      const result = await quiet(() => moveCohortOpening("c", "back_to_draft"));
+      setAfterQuery(null);
+      return result;
+    };
+    const stranded = () => cohortNow().status === "draft" && liveHolds().length > 0;
+
+    for (const kind of ["card", "etransfer"] as const) {
+      // The payment first: its claim and its second look both land between
+      // Back to draft's read of the seats and its write.
+      seed();
+      let p = payer();
+      during({ "seats read": async () => { await claim(p, kind); await secondLook(p, kind); } });
+      let back = await backToDraft();
+      check(`${kind}, the payment first: it goes on (the cohort still read open at its second look)`, p.held && p.refusal === null && !p.ticketBack, p);
+      check("…Back to draft sees the hold after its write, puts the cohort back to open, and is refused with the held-seat line", !back.ok && back.error === OPENING_ERRORS.seatTaken && cohortNow().status === "inviting" && liveHolds().length === 1, back);
+
+      // Back to draft first: its write lands before the payment's claim.
+      seed();
+      p = payer();
+      during({ "written to draft": async () => { await claim(p, kind); await secondLook(p, kind); } });
+      back = await backToDraft();
+      check(`${kind}, Back to draft first: the payment's second look finds a draft and refuses as the gate does`, p.held && p.refusal?.status === 404 && p.refusal.error === "Cohort not found.", p);
+      check("…its holds and its try are given back, before any row, coupon or session", liveHolds().length === 0 && rowsOf("seat_holds").every((h) => h.status === "released") && p.ticketBack && rowsOf("cohort_invites").length === 0 && rowsOf("enrollments").length === 0);
+      check("…and the move stands: a draft with no seat on it", back.ok && back.status === "draft" && cohortNow().status === "draft" && !stranded(), back);
+
+      // Interleaved: the claim before the write, the second look after it.
+      seed();
+      p = payer();
+      during({ "seats read": () => claim(p, kind), "written to draft": () => secondLook(p, kind) });
+      back = await backToDraft();
+      check(`${kind}, the claim before the write and the second look after it: the payment is refused and gives back, the draft stands empty`, p.refusal?.status === 404 && back.ok && cohortNow().status === "draft" && liveHolds().length === 0 && !stranded(), { p, back });
+
+      // Interleaved the other way: Back to draft's second read comes before the payment's second look.
+      seed();
+      p = payer();
+      during({ "seats read": () => claim(p, kind) });
+      back = await backToDraft();
+      await secondLook(p, kind);
+      check(`${kind}, the claim before the write, Back to draft's second read first: the cohort is put back and the payment goes on`, !back.ok && back.error === OPENING_ERRORS.seatTaken && p.refusal === null && cohortNow().status === "inviting" && liveHolds().length === 1, { p, back });
+
+      // Both look while the other's step stands: both refuse, nothing is stranded.
+      seed();
+      p = payer();
+      during({ "seats read": () => claim(p, kind), "seats read again": () => secondLook(p, kind) });
+      back = await backToDraft();
+      check(`${kind}, each looks while the other's step stands: both refuse, which is fine`, !back.ok && back.error === OPENING_ERRORS.seatTaken && p.refusal?.status === 404, { p, back });
+      check("…the cohort is open again with no hold left on it: no seat on a draft", cohortNow().status === "inviting" && liveHolds().length === 0 && !stranded());
+    }
+
+    // The putting back.
+    const PUT_BACK_FAILS = (table: string, op: string, payload: unknown) =>
+      table === "cohorts" && op === "update" && (payload as Record<string, unknown>)?.status === "inviting" ? { code: "57014", message: "canceling statement due to statement timeout" } : null;
+
+    seed();
+    let p = payer();
+    during({ "seats read": () => claim(p, "card") });
+    setWriteFailure(PUT_BACK_FAILS);
+    let back = await backToDraft();
+    setWriteFailure(null);
+    check("the cohort can't be put back: the coach is told it is a draft now and to open it again, never that the move went through", !back.ok && back.error === OPENING_ERRORS.seatTakenStillDraft && cohortNow().status === "draft", back);
+    check("…the line", OPENING_ERRORS.seatTakenStillDraft === "A player took a seat while this cohort went back to draft. It's a draft now, so open it again.");
+
+    seed();
+    during({ "written to draft": () => setReadFailure((table) => (table === "seat_holds" ? TIMEOUT : null)) });
+    back = await backToDraft();
+    setReadFailure(null);
+    check("the seats can't be read again after the write: the cohort is put back to open, and the line says to try again", !back.ok && back.error === OPENING_ERRORS.seatsUnread && cohortNow().status === "inviting", back);
+
+    seed();
+    during({ "written to draft": () => setReadFailure((table) => (table === "seat_holds" ? TIMEOUT : null)) });
+    setWriteFailure(PUT_BACK_FAILS);
+    back = await backToDraft();
+    setReadFailure(null);
+    setWriteFailure(null);
+    check("…and when it can't be put back either: the coach is told it is a draft now", !back.ok && back.error === OPENING_ERRORS.seatsUnreadStillDraft && cohortNow().status === "draft", back);
+    check("…the line", OPENING_ERRORS.seatsUnreadStillDraft === "Couldn't check the seats, and this cohort is a draft now. Open it again, then try once more.");
+    check("…neither line has a dash, an exclamation mark or filler", [OPENING_ERRORS.seatTakenStillDraft, OPENING_ERRORS.seatsUnreadStillDraft].every((l) => !/[!—–]|really|actually|\bjust\b/i.test(l)));
+
+    // An invitation opened the draft before it could be put back: it is open, and the page's own line says to refresh.
+    seed();
+    p = payer();
+    during({ "seats read": () => claim(p, "card"), "seats read again": () => void (rowsOf("cohorts")[0].status = "inviting") });
+    back = await backToDraft();
+    check("a cohort something else opened before the putting back: the changed-state line, and it is open with its hold", !back.ok && back.error === OPENING_ERRORS.changed && cohortNow().status === "inviting" && liveHolds().length === 1, back);
+
+    // No hold in the instant: the move goes through as before.
+    seed();
+    during({});
+    back = await backToDraft();
+    check("nobody paying: Back to draft goes through as before", back.ok && back.status === "draft" && cohortNow().status === "draft", back);
+
+    // The wiring: each route looks again right after its claim, before anything is created.
+    const checkout = read("src/app/api/checkout/route.ts");
+    const heldAt = checkout.indexOf('if (hold.status === "held") {');
+    const lookAt = checkout.indexOf("await closedSinceHold({");
+    check(
+      "the card route: the second look follows the claim, before any enrollment row, coupon or Stripe session",
+      heldAt > 0 && lookAt > heldAt && lookAt < checkout.indexOf("await saveEnrollmentToSupabase({") && lookAt < checkout.indexOf("await createCheckoutSession({") &&
+        checkout.slice(lookAt, lookAt + 500).includes("readCohort: getCohortById,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await releaseSeatHolds(taken);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        checkout.slice(lookAt, lookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
+    );
+    const etransfer = read("src/app/api/enroll/etransfer/route.ts");
+    const eHeldAt = etransfer.indexOf('if (hold.status === "held") {');
+    const eLookAt = etransfer.indexOf("await closedSinceHold({");
+    check(
+      "the e-transfer route: the second look follows the claim, before any invite row, email or Sheet write",
+      eHeldAt > 0 && eLookAt > eHeldAt && eLookAt < etransfer.indexOf("await recordEtransferIntent({") && eLookAt < etransfer.indexOf("await saveEnrollmentToSupabase({") && eLookAt < etransfer.indexOf("await setEnrollmentStatusByEmail({") &&
+        etransfer.slice(eLookAt, eLookAt + 500).includes("readCohort: getCohortById,") && etransfer.slice(eLookAt, eLookAt + 500).includes("const taken = unrecordedHoldIds;\n            unrecordedHoldIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && etransfer.slice(eLookAt, eLookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        etransfer.slice(eLookAt, eLookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
+    );
+    const actions = read("src/lib/cohortActions.ts");
+    const editAt = actions.indexOf("export async function updateCohort(");
+    check("the edit guard says where it stands: one read, and an edit in that same instant is accepted", actions.slice(editAt, editAt + 1400).includes("that one instant is accepted (fix round 96b)"));
   }
 
   console.log(failed === 0 ? "\nAll cohort-status fix-round checks passed." : `\n${failed} check(s) failed.`);

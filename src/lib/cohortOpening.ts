@@ -105,6 +105,12 @@ export const OPENING_ERRORS = {
   notOpen: "Only an open cohort can go back to draft.",
   seatTaken: "A player holds or has paid for a seat, so it can't go back to draft.",
   seatsUnread: "Couldn't check the seats. Try again.",
+  // Back to draft looks at the seats again after its write (fix round 96b).
+  // These two are for the rare case where a seat turned up, or the look
+  // failed, and the cohort could not be put back to open: it is a draft, and
+  // the coach is told so and what to do.
+  seatTakenStillDraft: "A player took a seat while this cohort went back to draft. It's a draft now, so open it again.",
+  seatsUnreadStillDraft: "Couldn't check the seats, and this cohort is a draft now. Open it again, then try once more.",
   // The line every other status change on the page gives when it loses the race.
   changed: "That cohort changed state — refresh and try again.",
   unknown: "Unknown action.",
@@ -187,6 +193,17 @@ export type OpeningResult = { ok: true; status: "inviting" | "draft" } | { ok: f
  * and for back_to_draft its seat records; decide; then one compare-and-set on
  * the status the decision allowed the move from, and the public pages
  * refresh. A refusal writes nothing.
+ *
+ * Back to draft then looks at the seats once more (fix round 96b). A family
+ * may have reached payment between the read above and the write: their hold
+ * did not exist when the seats were read. The payment routes read the cohort
+ * again after their claim (closedSinceHold, src/lib/enrollGate.ts) and this
+ * reads the seats again after its write, so whichever goes second sees the
+ * other. A seat that turned up, or a look that failed, puts the cohort back
+ * to the status it left (a compare-and-set from draft) and the move is
+ * refused; both sides may refuse, and neither leaves a seat on a draft. A
+ * cohort that could not be put back is reported as the draft it is, never as
+ * a move that went through.
  */
 export async function runOpeningMove(
   store: OpeningStore,
@@ -204,6 +221,25 @@ export async function runOpeningMove(
   const flip = await store.setStatusIf(input.cohortId, decision.from, decision.to);
   if (flip.error) return { ok: false, error: flip.error };
   if (!flip.moved) return { ok: false, error: OPENING_ERRORS.changed };
+  if (decision.to === "draft") {
+    const after = await store.readSeatRecords({ ...(cohort as Cohort), dbStatus: "draft" }).catch(() => null);
+    if (!after || seatHeldOrPaid(after)) {
+      const back = await store.setStatusIf(input.cohortId, "draft", decision.from);
+      // The pages refresh either way: one built while the cohort read draft is stale.
+      store.revalidate();
+      if (back.error) {
+        console.error(`Back to draft: cohort ${input.cohortId} could not be put back to ${decision.from}:`, back.error);
+        return { ok: false, error: after ? OPENING_ERRORS.seatTakenStillDraft : OPENING_ERRORS.seatsUnreadStillDraft };
+      }
+      if (!back.moved) {
+        // Something else moved it off draft meanwhile (an invitation opens a draft).
+        console.error(`Back to draft: cohort ${input.cohortId} left draft before it could be put back.`);
+        return { ok: false, error: OPENING_ERRORS.changed };
+      }
+      if (!after) console.error(`Back to draft: the seats of cohort ${input.cohortId} could not be read again; it was put back to ${decision.from}.`);
+      return { ok: false, error: after ? OPENING_ERRORS.seatTaken : OPENING_ERRORS.seatsUnread };
+    }
+  }
   store.revalidate();
   return { ok: true, status: decision.to };
 }

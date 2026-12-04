@@ -11,6 +11,7 @@ import {
   approvalRefusal,
   cardRailRefusal,
   checkoutCreditParticipants,
+  closedSinceHold,
   contactEmailRefusal,
   gateRefusal,
   priceRefusal,
@@ -376,6 +377,24 @@ export async function POST(req: NextRequest) {
       }
       if (hold.status === "held") {
         heldSeatIds = hold.seats.map((seat) => seat.id);
+        // The cohort, read again now the seat is held (fix round 96b): a
+        // Back to draft that landed since the gate read it is seen here, and
+        // one that lands after this sees the hold. Closed: the holds and the
+        // try go back, and the answer is the gate's own for a closed cohort,
+        // before any row, coupon or Stripe session exists.
+        const closed = await closedSinceHold({
+          cohortId: cohort.id,
+          readCohort: getCohortById,
+          giveBack: async () => {
+            const taken = heldSeatIds;
+            heldSeatIds = [];
+            await releaseSeatHolds(taken);
+          },
+          releaseTicket: () => ticket.release(),
+        });
+        if (closed) {
+          return NextResponse.json({ error: closed.error }, { status: closed.status });
+        }
         // The first player's hold stands for the invitation from this
         // moment: the claim itself ties the two (backlog #108), so the spot
         // is counted once while they pay, with no second write to wait on
