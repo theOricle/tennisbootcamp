@@ -274,3 +274,91 @@ export async function runReopen(store: ReopenStore, cohortId: string): Promise<R
   store.revalidate();
   return { ok: true, status };
 }
+
+// ─── Edits while a seat is held or paid (backlog #96) ─────────────────────────
+
+/**
+ * What a player who holds or paid for a seat was shown, and so what the
+ * admin's update no longer changes under them: whether the site lists the
+ * cohort, its dates and its class days and times.
+ */
+export const LOCKED_FIELDS = ["visibility", "startDate", "weeks", "sessions"] as const;
+export type LockedField = (typeof LOCKED_FIELDS)[number];
+
+/** Each locked field as the refusal names it. */
+export const LOCKED_FIELD_NAMES: Record<LockedField, string> = {
+  visibility: "the visibility",
+  startDate: "the start date",
+  weeks: "the number of weeks",
+  sessions: "the class days and times",
+};
+
+/** The locked fields an update may carry. A field left out, or null, is not sent. */
+export type LockedEdit = {
+  visibility?: string | null;
+  startDate?: string | null;
+  weeks?: number | string | null;
+  sessions?: readonly { day?: unknown; start?: unknown; end?: unknown }[] | null;
+};
+
+/** One class slot as a comparable word: its day and its times to the minute. */
+function slotKey(slot: { day?: unknown; start?: unknown; end?: unknown }): string {
+  const time = (t: unknown) => String(t ?? "").trim().slice(0, 5);
+  return `${String(slot?.day ?? "").trim()}|${time(slot?.start)}|${time(slot?.end)}`;
+}
+
+/**
+ * The locked fields this edit would change, in LOCKED_FIELDS order. A field
+ * sent with its stored value is no change (the edit form may send every
+ * field); the class slots are compared as a set, whatever their order.
+ */
+export function lockedChanges(stored: Cohort, edit: LockedEdit): LockedField[] {
+  const changed: LockedField[] = [];
+  if (edit.visibility != null && String(edit.visibility) !== (stored.visibility ?? "")) changed.push("visibility");
+  if (edit.startDate != null && String(edit.startDate).trim().slice(0, 10) !== stored.startDate.slice(0, 10)) {
+    changed.push("startDate");
+  }
+  if (edit.weeks != null && Number(edit.weeks) !== stored.weeks) changed.push("weeks");
+  if (edit.sessions != null) {
+    const sent = Array.isArray(edit.sessions) ? edit.sessions.map(slotKey).sort() : null;
+    const kept = stored.sessions.map(slotKey).sort();
+    if (!sent || sent.join(",") !== kept.join(",")) changed.push("sessions");
+  }
+  return changed;
+}
+
+/** "a", "a and b", "a, b and c". */
+function listed(names: readonly string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** What a refused edit says, shown where the cohort page shows a save that failed. */
+export const EDIT_ERRORS = {
+  notFound: OPENING_ERRORS.notFound,
+  seatsUnread: "Couldn't check the seats, so nothing was saved. Try again.",
+  locked: (fields: readonly LockedField[]) =>
+    `A player holds or has paid for a seat, so ${listed(fields.map((f) => LOCKED_FIELD_NAMES[f]))} can't change. Nothing was saved. Undo that change and save again.`,
+} as const;
+
+/**
+ * May this edit be saved? Null when it may; else the one line that refuses
+ * it, and the caller writes nothing. An edit that changes no locked field is
+ * never refused and reads no seat records, so a label or a location note
+ * saves whatever the seats are. One that does is refused while any seat is
+ * held or paid, and when the seat records can't be read.
+ */
+export async function editRefusal(input: {
+  cohort: Cohort | null | undefined;
+  edit: LockedEdit;
+  readSeatRecords: (cohort: Cohort) => Promise<SeatRecords | null>;
+}): Promise<string | null> {
+  const sent = LOCKED_FIELDS.some((f) => input.edit[f] != null);
+  if (!sent) return null;
+  if (!input.cohort) return EDIT_ERRORS.notFound;
+  const changed = lockedChanges(input.cohort, input.edit);
+  if (changed.length === 0) return null;
+  const records = await input.readSeatRecords(input.cohort).catch(() => null);
+  if (!records) return EDIT_ERRORS.seatsUnread;
+  return seatHeldOrPaid(records) ? EDIT_ERRORS.locked(changed) : null;
+}

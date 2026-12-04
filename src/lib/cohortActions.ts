@@ -84,6 +84,8 @@ import {
 } from "@/lib/stripeOutcome";
 import { cardPaymentIsLive } from "@/lib/payments";
 import {
+  LOCKED_FIELDS,
+  editRefusal,
   runOpeningMove,
   runReopen,
   type OpeningResult,
@@ -2404,6 +2406,19 @@ export async function updateCohort(
   id: string,
   input: Partial<CohortInput> & { status?: string }
 ): Promise<{ ok: boolean; error?: string }> {
+  // While a seat is held or paid, the cohort's visibility, dates and class
+  // days and times don't change under the player (backlog #96). Checked
+  // before anything is written, and only when the request sends one of them:
+  // a field sent with its stored value is no change, and every other field
+  // saves whatever the seats are (editRefusal, src/lib/cohortOpening.ts).
+  if (LOCKED_FIELDS.some((field) => input[field] != null)) {
+    const refused = await editRefusal({
+      cohort: await getCohortById(id),
+      edit: input,
+      readSeatRecords: cohortSeatRecords,
+    });
+    if (refused) return { ok: false, error: refused };
+  }
   const supabase = createServiceClient();
   const patch: Record<string, unknown> = {};
   if (input.programId != null) patch.program_id = input.programId;

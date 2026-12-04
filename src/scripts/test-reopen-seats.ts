@@ -270,7 +270,7 @@ async function main() {
     const body = actions.slice(at, actions.indexOf("\n}\n", at));
     check("reopenCohort goes through runReopen, on the cohort read by id and cohortSeatRecords", at > 0 && body.includes("return runReopen(") && body.includes("readCohort: getCohortById,") && body.includes("readSeatRecords: cohortSeatRecords,"));
     check("…counts paid seats as the minimum-to-run does, and emails nobody", body.includes("paidSeats: paidSeatsIn,") && !/Email\(/.test(body));
-    check("…and the same records serve Back to draft", (actions.match(/readSeatRecords: cohortSeatRecords,/g) ?? []).length === 2);
+    check("…and the same records serve Back to draft", actions.slice(actions.indexOf("export async function moveCohortOpening("), actions.indexOf("async function cohortSeatRecords(")).includes("readSeatRecords: cohortSeatRecords,"));
     const route = read("src/app/api/admin/cohorts/[id]/route.ts");
     check("the route still answers a refused reopen with its line and a 400", route.includes('if (action === "reopen") {\n      const result = await reopenCohort(id);\n      if (!result.ok) {\n        return NextResponse.json({ error: result.error }, { status: 400 });'));
   }
