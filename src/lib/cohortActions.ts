@@ -36,6 +36,7 @@ import {
   type PaidInvite,
 } from "@/lib/paidSeats";
 import {
+  countLiveSeatHolds,
   markInviteHoldPaid,
   readHeldDetail,
   readReservedCredits,
@@ -2325,10 +2326,11 @@ export async function moveCohortOpening(cohortId: string, move: string): Promise
 /**
  * Every seat record the enrollment path writes for one cohort (SeatRecords,
  * src/lib/cohortOpening.ts): the statuses of its invites and of its
- * enrollment rows, and its paid rows on the Sheet. Null when one of them
- * could not be read, so the guard refuses instead of guessing. A Sheet that
- * isn't set up (local development) counts no rows, as the sign-up page's
- * seat count does.
+ * enrollment rows, its paid rows on the Sheet, and its live seat holds (a
+ * family paying right now, invited or not: fix round 96b). Null when one of
+ * them could not be read, so the guard refuses instead of guessing. A Sheet
+ * that isn't set up (local development) counts no rows, and a database with
+ * no seat_holds table counts no holds, as the sign-up page's seat count does.
  */
 async function cohortSeatRecords(cohort: Cohort): Promise<SeatRecords | null> {
   const supabase = createServiceClient();
@@ -2344,11 +2346,14 @@ async function cohortSeatRecords(cohort: Cohort): Promise<SeatRecords | null> {
   if (sheet.status === "error") return null;
   const sheetPaidRows = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) : null;
   if (sheet.status === "ok" && sheetPaidRows === null) return null;
+  const liveHolds = await countLiveSeatHolds(cohort.id);
+  if (liveHolds === null) return null;
   const statuses = (rows: unknown) => ((rows ?? []) as { status: string | null }[]).map((r) => r.status);
   return {
     inviteStatuses: statuses(invites.data),
     enrollmentStatuses: statuses(enrollments.data),
     sheetPaidRows,
+    liveHolds,
   };
 }
 

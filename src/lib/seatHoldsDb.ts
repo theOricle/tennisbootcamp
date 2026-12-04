@@ -2,6 +2,7 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import {
   heldSeats,
+  holdIsLive,
   notSetUp,
   invitedSpots,
   type HeldSeats,
@@ -51,6 +52,38 @@ export async function readSeatHolds(cohortIds: readonly string[]): Promise<SeatH
     return (data as SeatHold[] | null) ?? [];
   } catch (err) {
     console.error("Seat holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/**
+ * How many live holds one cohort has (fix round 96b): held and not run out,
+ * a card payment's or an e-transfer's, tied to an invitation or not. A family
+ * paying with no invitation leaves this and no other record until the payment
+ * lands, so the admin's seat records count it (cohortSeatRecords).
+ *
+ * Unlike readSeatHolds, it tells a database with no seat_holds table from a
+ * read that failed: no table (migration 0014 not run), or no database at
+ * all, is 0, as the sign-up page counts no holds there; a failed read is
+ * null, and the caller refuses instead of guessing.
+ */
+export async function countLiveSeatHolds(cohortId: string): Promise<number | null> {
+  if (!configured()) return 0;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("status, expires_at")
+      .eq("cohort_id", cohortId)
+      .eq("status", "held");
+    if (error) {
+      if (notSetUp(error)) return 0;
+      console.error("Live seat holds read failed:", error.code ?? "unknown");
+      return null;
+    }
+    const now = new Date();
+    return ((data as Pick<SeatHold, "status" | "expires_at">[] | null) ?? []).filter((h) => holdIsLive(h, now)).length;
+  } catch (err) {
+    console.error("Live seat holds read failed:", err instanceof Error ? err.name : typeof err);
     return null;
   }
 }

@@ -35,7 +35,11 @@ export type OpeningMove = (typeof OPENING_MOVES)[number];
  *     cohort with no invitation settles onto no invite, so this row is its
  *     record;
  *   - its rows on the Sheet's enrollments tab marked `paid`: the record the
- *     sign-up page's seat count reads (seatsFromSnapshot, src/lib/seatCount.ts).
+ *     sign-up page's seat count reads (seatsFromSnapshot, src/lib/seatCount.ts);
+ *   - its live seat holds (seat_holds, migration 0014): a family paying right
+ *     now, by card or by e-transfer. A walk-in with no invitation leaves no
+ *     invite and no paid row until the payment lands, so the hold is the only
+ *     record of the seat while they pay (fix round 96b).
  * As the seat count reads them, none of these holds a seat: a test payment
  * (test_paid), a refund or a dispute, an expired or declined invite, or a
  * checkout that was never paid (pending).
@@ -50,6 +54,12 @@ export type SeatRecords = {
    * (local development), where the sign-up page skips its seat count too.
    */
   sheetPaidRows: number | null;
+  /**
+   * The cohort's live seat holds: held and not run out, either kind. Left
+   * out it counts none: the cohort page cannot read them and judges on the
+   * rest, and the API reads them before it moves anything.
+   */
+  liveHolds?: number;
 };
 
 /** The invite statuses that hold a seat: a live hold, or paid. */
@@ -62,7 +72,8 @@ export function seatHeldOrPaid(records: SeatRecords): boolean {
   return (
     records.inviteStatuses.some((s) => SEAT_INVITE_STATUSES.includes(s ?? "")) ||
     records.enrollmentStatuses.some((s) => SEAT_ENROLLMENT_STATUSES.includes(s ?? "")) ||
-    (records.sheetPaidRows ?? 0) > 0
+    (records.sheetPaidRows ?? 0) > 0 ||
+    (records.liveHolds ?? 0) > 0
   );
 }
 
