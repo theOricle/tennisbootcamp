@@ -229,12 +229,12 @@ console.log("Words: plain, and a failure always has a way out");
   check("set-up failure offers info@", CODE_COPY.setupFailed.includes("info@tennisbootcamp.ca"));
   check("wrong code: what is wrong and the way out", codeErrorMessage("wrong"), "That code didn't match. Enter the newest code from your app, or email info@tennisbootcamp.ca.");
   check("expired code: what is wrong and the way out", codeErrorMessage("expired"), "That code expired. Enter the newest code from your app, or email info@tennisbootcamp.ca.");
-  check("the set-up page has its own wrong-code line", codeErrorMessage("wrong", "setup"), "That code didn't match. Enter the newest code from your app. If you opened this page again, delete the earlier Tennis Bootcamp entry in your app, then scan the QR code above or type the key again. If it still doesn't match, email info@tennisbootcamp.ca.");
+  check("the set-up page has its own wrong-code line", codeErrorMessage("wrong", "setup"), "That code didn't match. Enter the newest code from your app. If you reopened this page, delete the earlier Tennis Bootcamp entry in your app, then scan the QR code or type the key above. Still no match? Email info@tennisbootcamp.ca.");
   // Backlog #93: a mistype is told what to do first; a reopened page keeps its advice.
   check("set-up, wrong code: a mistype is told to enter the newest code, first", codeErrorMessage("wrong", "setup").startsWith("That code didn't match. Enter the newest code from your app. "), true);
-  check("set-up, wrong code: a reopened page deletes the earlier entry and adds it again", codeErrorMessage("wrong", "setup").includes(`If you opened this page again, delete the earlier ${CODE_ISSUER} entry in your app, then scan the QR code above or type the key again.`), true);
+  check("set-up, wrong code: a reopened page deletes the earlier entry and adds it again from the key above", codeErrorMessage("wrong", "setup").includes(`If you reopened this page, delete the earlier ${CODE_ISSUER} entry in your app, then scan the QR code or type the key above.`), true);
   {
-    // "the QR code above": the QR and the key are drawn before the field, and the line after it.
+    // "the key above": the QR and the key are drawn before the field, and the line after it.
     const form = readFileSync(join(process.cwd(), "src/components/auth/SetupForm.tsx"), "utf8");
     const order = ["src={stage.setup.qr}", "secretGroups(stage.setup.secret)", "<CodeField", "<CodeError kind="].map((needle) => form.indexOf(needle));
     check("set-up page: the QR, then the key, then the field, then the wrong-code line", order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), true);
