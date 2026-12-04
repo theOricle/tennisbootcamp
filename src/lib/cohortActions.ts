@@ -83,7 +83,13 @@ import {
   paidInviteHit,
 } from "@/lib/stripeOutcome";
 import { cardPaymentIsLive } from "@/lib/payments";
-import { runOpeningMove, type OpeningResult, type SeatRecords } from "@/lib/cohortOpening";
+import {
+  runOpeningMove,
+  runReopen,
+  type OpeningResult,
+  type ReopenResult,
+  type SeatRecords,
+} from "@/lib/cohortOpening";
 import { paidSeatRows, readEnrollmentSheet } from "@/lib/seatCount";
 
 // Server-side cohort operations (Phase 3): invite flow with expiring holds,
@@ -2230,40 +2236,48 @@ export async function cancelSession(
 /**
  * Undo "Cancel cohort" (audit M30). The status a cancelled cohort returns to
  * is read from what it holds, so nothing has to remember it and no email goes
- * out: confirmed when its paid invites already meet the minimum (sessions
- * are generated if missing; members were emailed when it first confirmed),
- * inviting when anyone was invited, else draft. A cohort whose start date has
- * passed comes back the same way; the coach marks it running after.
+ * out: confirmed when its paid seats already meet the minimum (sessions are
+ * generated if missing; members were emailed when it first confirmed), open
+ * when anyone was invited or any seat is held or paid, else draft. The seats
+ * are the Back-to-draft guard's records (cohortSeatRecords, backlog #96): a
+ * card payment with no invitation leaves an enrollment row and no invite, and
+ * a draft would hide the cohort from the player who paid. Records that can't
+ * be read refuse the reopen and write nothing. The rules and their order live
+ * in src/lib/cohortOpening.ts (runReopen); these are the reads and the write.
+ * A cohort whose start date has passed comes back the same way; the coach
+ * marks it running after.
  */
-export async function reopenCohort(
-  cohortId: string
-): Promise<{ ok: boolean; status?: string; error?: string }> {
-  const cohort = await getCohortById(cohortId);
-  if (!cohort || !cohort.dbStatus) return { ok: false, error: "Cohort not found." };
-  if (cohort.dbStatus !== "cancelled") return { ok: false, error: "Only a cancelled cohort can be reopened." };
+export async function reopenCohort(cohortId: string): Promise<ReopenResult> {
+  return runReopen(
+    {
+      readCohort: getCohortById,
+      readSeatRecords: cohortSeatRecords,
+      // Paid seats, invited or not (backlog #87), as the minimum-to-run counts them.
+      paidSeats: paidSeatsIn,
+      setStatusIf: setCohortStatusIf,
+      ensureSessions: ensureCohortSessions,
+      revalidate: revalidateCohortPages,
+    },
+    cohortId
+  );
+}
+
+/** Compare-and-set: the cohort moves from `from` to `to` only while it still reads `from`. */
+async function setCohortStatusIf(
+  id: string,
+  from: string,
+  to: string
+): Promise<{ moved: boolean; error?: string }> {
   const supabase = createServiceClient();
-  // Paid seats, invited or not (backlog #87), as the minimum-to-run counts them.
-  const [paid, { count: invited }] = await Promise.all([
-    paidSeatsIn(cohortId),
-    supabase
-      .from("cohort_invites")
-      .select("id", { count: "exact", head: true })
-      .eq("cohort_id", cohortId),
-  ]);
-  const status =
-    paid >= cohort.capacityMin ? "confirmed" : (invited ?? 0) > 0 ? "inviting" : "draft";
   const { data: flipped, error } = await supabase
     .from("cohorts")
-    .update({ status })
-    .eq("id", cohortId)
-    .eq("status", "cancelled")
+    .update({ status: to })
+    .eq("id", id)
+    .eq("status", from)
     .select("id")
     .maybeSingle();
-  if (error) return { ok: false, error: error.message };
-  if (!flipped) return { ok: false, error: "That cohort changed state — refresh and try again." };
-  if (status === "confirmed") await ensureCohortSessions(cohortId);
-  revalidateCohortPages();
-  return { ok: true, status };
+  if (error) return { moved: false, error: error.message };
+  return { moved: Boolean(flipped) };
 }
 
 /**

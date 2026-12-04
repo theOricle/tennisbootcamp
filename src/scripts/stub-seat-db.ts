@@ -63,6 +63,17 @@ export function setWriteFailure(next: WriteFailure | null): void {
   writeFailure = next;
 }
 
+/**
+ * Make chosen reads fail, as a database in trouble would (backlog #96): the
+ * test hands back an error for the table whose rows can't be read, or null
+ * to let the read through. `setReadFailure(null)` clears it.
+ */
+type ReadFailure = (table: string) => DbError | null;
+let readFailure: ReadFailure | null = null;
+export function setReadFailure(next: ReadFailure | null): void {
+  readFailure = next;
+}
+
 const UNIQUE = (name: string): DbError => ({
   code: "23505",
   message: `duplicate key value violates unique constraint "${name}"`,
@@ -138,6 +149,10 @@ function query(table: string) {
     const refused = refusal(table, payload ?? undefined);
     if (refused) return { data: null, error: refused, count: null };
     tables[table] ??= [];
+    if (op === "select" && readFailure) {
+      const failed = readFailure(table);
+      if (failed) return { data: null, error: failed, count: null };
+    }
     if (op !== "select" && writeFailure) {
       const failed = writeFailure(table, op, payload);
       if (failed) return { data: null, error: failed, count: null };

@@ -37,6 +37,7 @@ import {
   OPENING_ERRORS,
   OPENING_MOVES,
   PRIVATE_LINE,
+  REOPEN_ERRORS,
   SEAT_ENROLLMENT_STATUSES,
   SEAT_INVITE_STATUSES,
   decideOpening,
@@ -241,7 +242,7 @@ console.log("2. The rules: status × visibility × first class past or ahead × 
   ].every(Boolean));
   const NEW_LINES = [OPEN_LINE, PRIVATE_LINE, OPENING_ERRORS.notDraft, OPENING_ERRORS.started, OPENING_ERRORS.notOpen, OPENING_ERRORS.seatTaken, OPENING_ERRORS.seatsUnread, DIRECT_STATUS_ERROR];
   check("…and every new line says nothing the voice brief bans: no exclamation, no dash, no salesy word", NEW_LINES.every((l) => !/[!—–]|journey|seamless|unlock|really|actually|\bjust\b/i.test(l)));
-  check("…the lost race reads the line every other status change on the page reads", read("src/lib/cohortActions.ts").includes(`return { ok: false, error: "${OPENING_ERRORS.changed}" };`));
+  check("…the lost race reads the line every other status change on the page reads", REOPEN_ERRORS.changed === OPENING_ERRORS.changed && read("src/lib/cohortOpening.ts").includes("  changed: OPENING_ERRORS.changed,"));
 }
 
 // ── 3. The API's move ────────────────────────────────────────────────────────

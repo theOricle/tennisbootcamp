@@ -825,7 +825,7 @@ async function main() {
     check("the webhook settles the holds the checkout carried", hook.includes("const seatHoldIds = csv(session.metadata?.seatHoldIds);") && hook.includes("settleHolds: (ids, paid) => (paid ? markSeatHoldsPaid(ids) : releaseSeatHolds(ids)),") && hook.includes("holdIds: seatHoldIds,"));
     const actions = read("src/lib/cohortActions.ts");
     check("a seat marked paid refreshes the cohort pages even when the block does not confirm", order(actions, "if (params.confirm !== false) await maybeConfirmCohort(cohortId);", "if (seatMarkedPaid) revalidateCohortPages();") && hook.includes("await maybeConfirmCohort(cohortId);\n          revalidateCohortPages();"));
-    check("the minimum, and a reopened block, count paid seats", actions.includes("if ((await paidSeatsIn(cohortId)) < cohort.capacityMin) return;") && actions.includes("paid >= cohort.capacityMin ? \"confirmed\""));
+    check("the minimum, and a reopened block, count paid seats", actions.includes("if ((await paidSeatsIn(cohortId)) < cohort.capacityMin) return;") && actions.includes("paidSeats: paidSeatsIn,") && read("src/lib/cohortOpening.ts").includes("if (input.paidSeats >= input.capacityMin) return \"confirmed\";"));
     const groupSeats = read("src/lib/groupSeats.ts");
     const programPage = read("src/app/programs/[slug]/page.tsx");
     check("every card reads the held seats with the paid ones", groupSeats.includes("blockSeatsFromSnapshot(blocks, snapshot, await readHeldDetail(") && programPage.includes("heldSeats?.[c.id] ?? 0"));

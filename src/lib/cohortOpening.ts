@@ -211,3 +211,66 @@ export const DIRECT_STATUS_ERROR = "That status can't be set directly.";
 export function directStatusRefusal(status: string): string | null {
   return DIRECT_STATUSES.includes(status) ? null : DIRECT_STATUS_ERROR;
 }
+
+// ─── Reopen a cancelled cohort (backlog #96) ──────────────────────────────────
+
+/** What a refused reopen says, shown in the cohort page's status line. */
+export const REOPEN_ERRORS = {
+  notFound: OPENING_ERRORS.notFound,
+  notCancelled: "Only a cancelled cohort can be reopened.",
+  seatsUnread: "Couldn't check the seats, so this cohort is still cancelled. Try again.",
+  changed: OPENING_ERRORS.changed,
+} as const;
+
+export type ReopenStatus = "confirmed" | "inviting" | "draft";
+
+/**
+ * The status a cancelled cohort returns to, read from the seats it holds:
+ * confirmed when its paid seats meet the minimum; open when anyone was
+ * invited, or any seat is held or paid (a card payment with no invitation
+ * leaves an enrollment row and no invite, and a draft would hide the cohort
+ * from the player who paid); else draft.
+ */
+export function reopenStatus(input: {
+  paidSeats: number;
+  capacityMin: number;
+  records: SeatRecords;
+}): ReopenStatus {
+  if (input.paidSeats >= input.capacityMin) return "confirmed";
+  if (input.records.inviteStatuses.length > 0 || seatHeldOrPaid(input.records)) return "inviting";
+  return "draft";
+}
+
+/** What a reopen reads and writes, passed in so the tests can run it on a fake store. */
+export type ReopenStore = Pick<OpeningStore, "readCohort" | "readSeatRecords" | "setStatusIf" | "revalidate"> & {
+  /** The cohort's paid seats, as the minimum-to-run counts them. */
+  paidSeats: (cohortId: string) => Promise<number>;
+  /** Make the class dates of a cohort that comes back confirmed, if missing. */
+  ensureSessions: (cohortId: string) => Promise<void>;
+};
+
+export type ReopenResult = { ok: true; status: ReopenStatus } | { ok: false; error: string };
+
+/**
+ * "Reopen cohort": read the cohort and its seat records, pick the status
+ * (reopenStatus), then one compare-and-set from cancelled. Seat records that
+ * can't be read refuse the reopen, and nothing is written. Nobody is emailed.
+ */
+export async function runReopen(store: ReopenStore, cohortId: string): Promise<ReopenResult> {
+  const cohort = await store.readCohort(cohortId);
+  if (!cohort || !cohort.dbStatus) return { ok: false, error: REOPEN_ERRORS.notFound };
+  if (cohort.dbStatus !== "cancelled") return { ok: false, error: REOPEN_ERRORS.notCancelled };
+  const records = await store.readSeatRecords(cohort).catch(() => null);
+  if (!records) return { ok: false, error: REOPEN_ERRORS.seatsUnread };
+  const status = reopenStatus({
+    paidSeats: await store.paidSeats(cohortId),
+    capacityMin: cohort.capacityMin,
+    records,
+  });
+  const flip = await store.setStatusIf(cohortId, "cancelled", status);
+  if (flip.error) return { ok: false, error: flip.error };
+  if (!flip.moved) return { ok: false, error: REOPEN_ERRORS.changed };
+  if (status === "confirmed") await store.ensureSessions(cohortId);
+  store.revalidate();
+  return { ok: true, status };
+}
