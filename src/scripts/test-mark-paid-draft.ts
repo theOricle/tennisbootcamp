@@ -11,13 +11,15 @@
 //      row, $20, hold, class date or flag changes, and nobody is emailed;
 //      on every other status it marks the seat as before;
 //   3. the route: mark_paid answers the refusal with its line.
+// Fix round 96b, point 1: a cohort that can't be read is refused too, before
+// any write, with its own line (it was let through to the steps that follow).
 // No network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
-import { rowsOf, setFlagsMigrated, setMigrated, setTables } from "./stub-seat-db";
+import { rowsOf, setFlagsMigrated, setMigrated, setReadFailure, setTables } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MARK_PAID_DRAFT_ERROR, OPEN_BUTTON, PRIVATE_LINE, decideOpening, markPaidRefusal } from "../lib/cohortOpening";
+import { MARK_PAID_DRAFT_ERROR, MARK_PAID_UNREAD_ERROR, OPEN_BUTTON, PRIVATE_LINE, REOPEN_ERRORS, decideOpening, markPaidRefusal } from "../lib/cohortOpening";
 import { adminMarkInvitePaid } from "../lib/cohortActions";
 import type { Cohort, CohortDbStatus } from "../types/cohort";
 
@@ -112,7 +114,9 @@ async function main() {
   {
     const STATUSES: CohortDbStatus[] = ["draft", "inviting", "confirmed", "running", "completed", "cancelled"];
     check("a draft is refused; every other status is not", STATUSES.every((s) => (markPaidRefusal({ dbStatus: s }) !== null) === (s === "draft")));
-    check("a cohort that could not be read is left to the steps that follow, as before", markPaidRefusal(null) === null && markPaidRefusal(undefined) === null && markPaidRefusal({ dbStatus: undefined }) === null);
+    check("a cohort that could not be read is refused too, with its own line (96b-1)", [markPaidRefusal(null), markPaidRefusal(undefined), markPaidRefusal({ dbStatus: undefined })].every((line) => line === MARK_PAID_UNREAD_ERROR));
+    check("â€¦the line: what happened, what it left alone, what to do", MARK_PAID_UNREAD_ERROR === "Couldn't check the cohort, so nothing was marked paid. Try again.");
+    check("â€¦in the pattern of the reopen line, with no dash, exclamation or filler", /^Couldn't check the \w+, so .+\. Try again\.$/.test(MARK_PAID_UNREAD_ERROR) && /^Couldn't check the \w+, so .+\. Try again\.$/.test(REOPEN_ERRORS.seatsUnread) && !/[!â€”â€“]|really|actually|\bjust\b/i.test(MARK_PAID_UNREAD_ERROR));
     check("the line: what is true, then what to do", MARK_PAID_DRAFT_ERROR === "This cohort is a draft, so nothing was marked paid. Open it again first. A public cohort opens with “Open to the public”, a private one when you send an invitation.");
     check("…it names the page's own button", MARK_PAID_DRAFT_ERROR.includes(`“${OPEN_BUTTON}”`));
     check("…no dash, no exclamation, no filler", !/[!—–]|really|actually|\bjust\b/i.test(MARK_PAID_DRAFT_ERROR));
@@ -163,6 +167,30 @@ async function main() {
         );
       }
     }
+
+    // The cohort can't be read (96b-1): refused before any write, on every
+    // status it might have, and marked as before once the read is back.
+    for (const status of ["draft", "inviting", "confirmed"]) {
+      for (const inviteStatus of ["invited", "expired"]) {
+        setTables(fixture(status, inviteStatus));
+        const before = snapshot();
+        setReadFailure((table) => (table === "cohorts" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+        const { result, logged } = await quiet(() => adminMarkInvitePaid("et", "i-ana", "e-transfer received Dec 1"));
+        setReadFailure(null);
+        check(`the cohort can't be read (it is ${status}, the invite ${inviteStatus}): refused with its line`, !result.ok && result.error === MARK_PAID_UNREAD_ERROR, result);
+        check("â€¦nothing written: the invite, the sign-up row, the $20, holds, class dates and flags read as they did", snapshot() === before);
+        check("â€¦no receipt outcome, and nobody emailed", !("receipt" in result) && !/email|resend|receipt/i.test(logged), logged);
+      }
+    }
+    setTables(fixture("inviting", "invited"));
+    setReadFailure((table) => (table === "cohorts" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+    const unread = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    setReadFailure(null);
+    const retried = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    check("â€¦and the same click once the cohort reads again marks the seat", !unread.result.ok && retried.result.ok && rowsOf("cohort_invites")[0].status === "paid" && rowsOf("enrollments")[0].status === "paid", retried.result);
+    setTables({ ...fixture("inviting", "invited"), cohorts: [] });
+    const gone = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+    check("a cohort that isn't there is refused the same way, nothing marked", !gone.result.ok && gone.result.error === MARK_PAID_UNREAD_ERROR && rowsOf("cohort_invites")[0].status === "invited", gone.result);
 
     // A draft ends with no paid seat, whichever record is read.
     setTables(fixture("draft", "expired"));

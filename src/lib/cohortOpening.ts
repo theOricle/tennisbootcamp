@@ -372,7 +372,15 @@ export async function editRefusal(input: {
  */
 export const MARK_PAID_DRAFT_ERROR = `This cohort is a draft, so nothing was marked paid. Open it again first. A public cohort opens with “${OPEN_BUTTON}”, a private one when you send an invitation.`;
 
-/** Mark paid's refusal for this cohort, else null. Only a draft is refused. */
+/** Mark paid's line when the cohort, or its status, could not be read. */
+export const MARK_PAID_UNREAD_ERROR = "Couldn't check the cohort, so nothing was marked paid. Try again.";
+
+/**
+ * Mark paid's refusal for this cohort, else null. A draft is refused, and so
+ * is a cohort that could not be read: its status is not known, so it may be a
+ * draft, and nothing is marked on a guess.
+ */
 export function markPaidRefusal(cohort: Pick<Cohort, "dbStatus"> | null | undefined): string | null {
-  return cohort?.dbStatus === "draft" ? MARK_PAID_DRAFT_ERROR : null;
+  if (!cohort || !cohort.dbStatus) return MARK_PAID_UNREAD_ERROR;
+  return cohort.dbStatus === "draft" ? MARK_PAID_DRAFT_ERROR : null;
 }

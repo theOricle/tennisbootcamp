@@ -1127,6 +1127,8 @@ export async function adminMarkInvitePaid(
   // with the line that says how to open the cohort again. A hold that lapsed
   // no longer stops a cohort going back to draft, and its invite stays
   // payable, so without this a draft could end up holding a paid seat.
+  // A cohort that could not be read is refused the same way, with its own
+  // line: its status is unknown, and nothing is marked on a guess.
   const refused = markPaidRefusal(cohortBefore);
   if (refused) return { ok: false, error: refused };
   const result = await markInvitePaidAndMaybeConfirm({
