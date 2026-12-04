@@ -86,6 +86,7 @@ import { cardPaymentIsLive } from "@/lib/payments";
 import {
   LOCKED_FIELDS,
   editRefusal,
+  markPaidRefusal,
   runOpeningMove,
   runReopen,
   type OpeningResult,
@@ -1121,6 +1122,13 @@ export async function adminMarkInvitePaid(
   if (!invite) return { ok: false, error: "Invite not found." };
 
   const cohortBefore = await getCohortById(cohortId);
+  // A draft takes no payment (backlog #96): refused before anything is
+  // written (the invite, the sign-up rows, the Sheet, the $20, an email),
+  // with the line that says how to open the cohort again. A hold that lapsed
+  // no longer stops a cohort going back to draft, and its invite stays
+  // payable, so without this a draft could end up holding a paid seat.
+  const refused = markPaidRefusal(cohortBefore);
+  if (refused) return { ok: false, error: refused };
   const result = await markInvitePaidAndMaybeConfirm({
     cohortId,
     inviteId,

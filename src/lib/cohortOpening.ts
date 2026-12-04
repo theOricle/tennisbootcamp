@@ -362,3 +362,17 @@ export async function editRefusal(input: {
   if (!records) return EDIT_ERRORS.seatsUnread;
   return seatHeldOrPaid(records) ? EDIT_ERRORS.locked(changed) : null;
 }
+
+// ─── Mark paid on a draft (backlog #96) ───────────────────────────────────────
+
+/**
+ * The coach's "Mark paid" on a draft cohort: a draft is hidden from the site
+ * and holds no seat, so it takes no payment. True for a public draft and a
+ * private one.
+ */
+export const MARK_PAID_DRAFT_ERROR = `This cohort is a draft, so nothing was marked paid. Open it again first. A public cohort opens with “${OPEN_BUTTON}”, a private one when you send an invitation.`;
+
+/** Mark paid's refusal for this cohort, else null. Only a draft is refused. */
+export function markPaidRefusal(cohort: Pick<Cohort, "dbStatus"> | null | undefined): string | null {
+  return cohort?.dbStatus === "draft" ? MARK_PAID_DRAFT_ERROR : null;
+}
