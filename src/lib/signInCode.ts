@@ -240,11 +240,13 @@ export function secretGroups(secret: string | null | undefined): string[] {
 const SVG_DATA_PREFIX = "data:image/svg+xml;utf-8,";
 
 /**
- * What may stand before the drawing: an XML prolog, then comments. Supabase's
- * QR opens with both (`<?xml version="1.0"?>`, then a generator comment).
- * Anything else before `<svg` (a doctype, another element, text) is refused.
+ * What may stand before the drawing: an XML declaration, then comments.
+ * Supabase's QR opens with both (`<?xml version="1.0"?>`, then a generator
+ * comment). The declaration is `<?xml` followed by whitespace, so no other
+ * processing instruction passes as one (`<?xml-stylesheet …?>`). Anything
+ * else before `<svg` (a doctype, another element, text) is refused.
  */
-const SVG_DOCUMENT = /^(?:<\?xml[^<>]*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<svg[\s>]/;
+const SVG_DOCUMENT = /^(?:<\?xml\s[^<>]*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<svg[\s>]/;
 
 /**
  * Supabase hands the QR over as an SVG data URL with the markup unescaped.
