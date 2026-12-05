@@ -89,9 +89,11 @@ import {
   editRefusal,
   markPaidRefusal,
   runOpeningMove,
+  runDirectStatus,
   runReopen,
   storedSlots,
   storedStartDate,
+  type DirectStatusResult,
   type OpeningResult,
   type ReopenResult,
   type SeatRecords,
@@ -2293,6 +2295,20 @@ async function setCohortStatusIf(
     .maybeSingle();
   if (error) return { moved: false, error: error.message };
   return { moved: Boolean(flipped) };
+}
+
+/**
+ * Mark running, Mark completed and Cancel cohort (the admin API's
+ * set_status; fix round 96b): only from a status the cohort page offers the
+ * change on, written as a compare-and-set on the status it was read at. The
+ * rules live in src/lib/cohortOpening.ts (runDirectStatus); these are the
+ * read and the write. Nobody is emailed.
+ */
+export async function setCohortStatus(cohortId: string, status: string): Promise<DirectStatusResult> {
+  return runDirectStatus(
+    { readCohort: getCohortById, setStatusIf: setCohortStatusIf, revalidate: revalidateCohortPages },
+    { cohortId, status }
+  );
 }
 
 /**

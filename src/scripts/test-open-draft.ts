@@ -346,7 +346,8 @@ void (async () => {
     check(
       "set_status refuses every status it doesn't set before it writes",
       setStatus.includes("const refused = directStatusRefusal(status);") &&
-        setStatus.indexOf("directStatusRefusal(status)") < setStatus.indexOf("await updateCohort(id, { status })") &&
+        setStatus.indexOf("directStatusRefusal(status)") < setStatus.indexOf("await setCohortStatus(id, status)") &&
+        !setStatus.includes("updateCohort(") &&
         setStatus.includes("return NextResponse.json({ error: refused }, { status: 400 });")
     );
     check("…and sets running, completed and cancelled only, as before (sessions still made for running)", DIRECT_STATUSES.join() === "running,completed,cancelled" && setStatus.includes('if (["confirmed", "running"].includes(status)) {\n        await ensureCohortSessions(id);'));

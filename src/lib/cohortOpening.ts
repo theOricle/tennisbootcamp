@@ -259,6 +259,62 @@ export function directStatusRefusal(status: string): string | null {
   return DIRECT_STATUSES.includes(status) ? null : DIRECT_STATUS_ERROR;
 }
 
+/**
+ * The statuses each direct change may be made from: exactly what the cohort
+ * page offers (fix round 96b). Mark running on a confirmed cohort; Mark
+ * completed on a confirmed or running one; Cancel on any cohort not already
+ * cancelled or completed. Before, set_status checked the new status alone,
+ * so a direct request could mark an open cohort running or completed and
+ * take it off the site under the families in it.
+ */
+export const DIRECT_STATUS_FROM: Record<string, readonly string[]> = {
+  running: ["confirmed"],
+  completed: ["confirmed", "running"],
+  cancelled: ["draft", "inviting", "confirmed", "running"],
+};
+
+/** What a direct change from the wrong status says. The page never offers one, so its copy is stale. */
+export const DIRECT_MOVE_ERRORS: Record<string, string> = {
+  running: "Only a confirmed cohort can be marked running. Refresh the page.",
+  completed: "Only a confirmed or running cohort can be marked completed. Refresh the page.",
+  cancelled: "A cancelled or completed cohort can't be cancelled. Refresh the page.",
+};
+
+/** set_status's refusal for this change from this status, else null. */
+export function directMoveRefusal(from: string | null | undefined, to: string): string | null {
+  const refused = directStatusRefusal(to);
+  if (refused) return refused;
+  return DIRECT_STATUS_FROM[to].includes(from ?? "") ? null : DIRECT_MOVE_ERRORS[to];
+}
+
+/** What set_status reads and writes, passed in so the tests can run it on a fake store. */
+export type DirectStatusStore = Pick<OpeningStore, "readCohort" | "setStatusIf" | "revalidate">;
+export type DirectStatusResult = { ok: true; status: string } | { ok: false; error: string };
+
+/**
+ * The admin API's set_status: read the cohort, refuse a change the page
+ * would not offer from the status it reads, then one compare-and-set on that
+ * status, and the public pages refresh. A cohort that moved between the read
+ * and the write is refused with the page's own line for a lost race, which
+ * says to refresh. A refusal writes nothing.
+ */
+export async function runDirectStatus(
+  store: DirectStatusStore,
+  input: { cohortId: string; status: string }
+): Promise<DirectStatusResult> {
+  const unset = directStatusRefusal(input.status);
+  if (unset) return { ok: false, error: unset };
+  const cohort = await store.readCohort(input.cohortId);
+  if (!cohort || !cohort.dbStatus) return { ok: false, error: OPENING_ERRORS.notFound };
+  const refused = directMoveRefusal(cohort.dbStatus, input.status);
+  if (refused) return { ok: false, error: refused };
+  const flip = await store.setStatusIf(input.cohortId, cohort.dbStatus, input.status);
+  if (flip.error) return { ok: false, error: flip.error };
+  if (!flip.moved) return { ok: false, error: OPENING_ERRORS.changed };
+  store.revalidate();
+  return { ok: true, status: input.status };
+}
+
 // ─── Reopen a cancelled cohort (backlog #96) ──────────────────────────────────
 
 /** What a refused reopen says, shown in the cohort page's status line. */

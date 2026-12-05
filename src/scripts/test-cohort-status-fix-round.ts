@@ -18,15 +18,32 @@
 //      put back is reported as the draft it is;
 //   5. "no change" saves as no change: the start date is compared whole and
 //      the class slots trimmed, and both are stored trimmed, so what the
-//      edit guard compared is what the database holds, seat held or not.
+//      edit guard compared is what the database holds, seat held or not;
+//   6. a direct status change follows the page: Mark running only from
+//      confirmed, Mark completed only from confirmed or running, Cancel from
+//      any status but cancelled and completed, each a compare-and-set on the
+//      status it was read at. The real setCohortStatus runs every pair.
 // No network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
 import { rowsOf, setAfterQuery, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EDIT_ERRORS, OPENING_ERRORS, REOPEN_ERRORS, lockedChanges, seatHeldOrPaid, type SeatRecords } from "../lib/cohortOpening";
-import { moveCohortOpening, reopenCohort, updateCohort } from "../lib/cohortActions";
+import {
+  DIRECT_MOVE_ERRORS,
+  DIRECT_STATUS_ERROR,
+  DIRECT_STATUS_FROM,
+  EDIT_ERRORS,
+  OPENING_ERRORS,
+  REOPEN_ERRORS,
+  directMoveRefusal,
+  lockedChanges,
+  runDirectStatus,
+  seatHeldOrPaid,
+  type SeatRecords,
+} from "../lib/cohortOpening";
+import { moveCohortOpening, reopenCohort, setCohortStatus, updateCohort } from "../lib/cohortActions";
+import { isCohortPublic } from "../lib/cohortVisibility";
 import { holdSeatsForPayment, seatKeys, type SeatHoldKind } from "../lib/seatHolds";
 import { countLiveSeatHolds, giveBackSeatHolds, releaseSeatHolds, seatHoldStore } from "../lib/seatHoldsDb";
 import { closedSinceHold } from "../lib/enrollGate";
@@ -422,6 +439,116 @@ async function main() {
     const editAt = actions.indexOf("export async function updateCohort(");
     const body = actions.slice(editAt, actions.indexOf("\n}\n", editAt));
     check("updateCohort stores the date and the slots through the guard's own trimming, after the guard", body.includes("patch.start_date = storedStartDate(input.startDate);") && body.includes("patch.sessions = storedSlots(input.sessions);") && body.indexOf("await editRefusal({") < body.indexOf("storedStartDate("));
+  }
+
+  // ─── 6. A direct status change follows the page ────────────────────────────
+  console.log("6. set_status makes only the changes the cohort page offers, from the status it read");
+  {
+    const STATUSES: CohortDbStatus[] = ["draft", "inviting", "confirmed", "running", "completed", "cancelled"];
+    // What the page offers, written out: the buttons' own conditions.
+    const OFFERED: Record<string, CohortDbStatus[]> = {
+      running: ["confirmed"],
+      completed: ["confirmed", "running"],
+      cancelled: ["draft", "inviting", "confirmed", "running"],
+    };
+    const page = read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx");
+    check(
+      "the page's buttons: Mark running on confirmed, Mark completed on confirmed or running, Cancel on any but cancelled and completed",
+      /\{dbStatus === "confirmed" && \(\s*<button[^>]*?onClick=\{\(\) => void setStatus\("running"\)\}/.test(page) &&
+        /\{\["confirmed", "running"\]\.includes\(dbStatus\) && \(\s*<button[^>]*?onClick=\{\(\) => void setStatus\("completed"\)\}/.test(page) &&
+        page.includes('{dbStatus !== "cancelled" && dbStatus !== "completed" && !confirmingCancel && (') &&
+        page.includes('if (await setStatus("cancelled")) setConfirmingCancel(false);')
+    );
+    check("…and the API's table is the same", Object.keys(OFFERED).every((to) => DIRECT_STATUS_FROM[to].join() === OFFERED[to].join()) && Object.keys(DIRECT_STATUS_FROM).join() === "running,completed,cancelled");
+
+    const wrong: string[] = [];
+    for (const to of ["running", "completed", "cancelled"]) {
+      for (const from of STATUSES) {
+        seed({ status: from });
+        const before = JSON.stringify(cohortNow());
+        const result = await quiet(() => setCohortStatus("c", to));
+        const offered = OFFERED[to].includes(from);
+        const good = offered
+          ? result.ok && result.status === to && cohortNow().status === to
+          : !result.ok && result.error === DIRECT_MOVE_ERRORS[to] && JSON.stringify(cohortNow()) === before;
+        if (!good) wrong.push(`${from} → ${to}: ${JSON.stringify(result)}`);
+      }
+    }
+    check("every status to running, completed and cancelled, on the real setCohortStatus: made where the page offers it, else refused with its line and nothing written", wrong.length === 0, wrong);
+
+    for (const to of ["running", "completed"]) {
+      seed({ status: "inviting" });
+      const result = await quiet(() => setCohortStatus("c", to));
+      const shown = await quiet(() => getCohortById("c"));
+      check(`an open cohort can't be marked ${to} by a direct request: it stays open and on the site`, !result.ok && cohortNow().status === "inviting" && Boolean(shown) && isCohortPublic(shown as Cohort, "2026-12-10T10:00"), result);
+    }
+    for (const to of ["draft", "inviting", "confirmed"]) {
+      seed({ status: "confirmed" });
+      const result = await quiet(() => setCohortStatus("c", to));
+      check(`${to} still can't be set directly, as before`, !result.ok && result.error === DIRECT_STATUS_ERROR && cohortNow().status === "confirmed", result);
+    }
+    seed();
+    const missing = await quiet(() => setCohortStatus("nope", "cancelled"));
+    check("a cohort that isn't there: its line, nothing written", !missing.ok && missing.error === "Cohort not found." && cohortNow().status === "inviting", missing);
+
+    check("the lines: what the change needs, then the way out", DIRECT_MOVE_ERRORS.running === "Only a confirmed cohort can be marked running. Refresh the page." && DIRECT_MOVE_ERRORS.completed === "Only a confirmed or running cohort can be marked completed. Refresh the page." && DIRECT_MOVE_ERRORS.cancelled === "A cancelled or completed cohort can't be cancelled. Refresh the page.");
+    check("…each says to refresh, with no dash, exclamation mark or filler", Object.values(DIRECT_MOVE_ERRORS).every((l) => l.endsWith(" Refresh the page.") && !/[!—–]|really|actually|\bjust\b/i.test(l)));
+    check("…and the rule reads the same table", directMoveRefusal("confirmed", "running") === null && directMoveRefusal("inviting", "running") === DIRECT_MOVE_ERRORS.running && directMoveRefusal(undefined, "cancelled") === DIRECT_MOVE_ERRORS.cancelled && directMoveRefusal("confirmed", "draft") === DIRECT_STATUS_ERROR);
+
+    // The compare-and-set: the cohort moved between the read and the write.
+    const MOVED: [CohortDbStatus, string, CohortDbStatus][] = [
+      ["confirmed", "completed", "cancelled"],
+      ["confirmed", "running", "cancelled"],
+      ["inviting", "cancelled", "confirmed"],
+      ["running", "cancelled", "completed"],
+    ];
+    for (const [from, to, since] of MOVED) {
+      seed({ status: from });
+      let done = false;
+      setAfterQuery((table, op) => {
+        if (done || table !== "cohorts" || op !== "select") return;
+        done = true;
+        rowsOf("cohorts")[0].status = since;
+      });
+      const result = await quiet(() => setCohortStatus("c", to));
+      setAfterQuery(null);
+      check(`read as ${from}, ${since} by the time of the write: ${to} is refused with the line that says to refresh, and it stays ${since}`, !result.ok && result.error === OPENING_ERRORS.changed && /refresh/.test(result.error) && cohortNow().status === since, result);
+    }
+
+    // The move's order, on a fake store: nothing is written on a refusal.
+    const fake = (dbStatus: CohortDbStatus | undefined, opts: { error?: string } = {}) => {
+      const log = { writes: [] as [string, string, string][], refreshed: 0 };
+      const cohort = dbStatus === undefined ? undefined : ({ id: "c", dbStatus } as Cohort);
+      return {
+        log,
+        store: {
+          readCohort: async () => cohort,
+          setStatusIf: async (id: string, from: string, to: string) => {
+            log.writes.push([id, from, to]);
+            return opts.error ? { moved: false, error: opts.error } : { moved: true };
+          },
+          revalidate: () => void log.refreshed++,
+        },
+      };
+    };
+    const made = fake("confirmed");
+    const madeResult = await runDirectStatus(made.store, { cohortId: "c", status: "running" });
+    check("an allowed change is one compare-and-set from the status read, then the pages refresh", madeResult.ok && JSON.stringify(made.log.writes) === JSON.stringify([["c", "confirmed", "running"]]) && made.log.refreshed === 1);
+    const refusedMove = fake("inviting");
+    const refusedResult = await runDirectStatus(refusedMove.store, { cohortId: "c", status: "completed" });
+    check("a refused change writes nothing and refreshes nothing", !refusedResult.ok && refusedMove.log.writes.length === 0 && refusedMove.log.refreshed === 0);
+    const broken = fake("confirmed", { error: "permission denied" });
+    const brokenResult = await runDirectStatus(broken.store, { cohortId: "c", status: "running" });
+    check("a write the database refuses: its error, no refresh", !brokenResult.ok && brokenResult.error === "permission denied" && broken.log.refreshed === 0);
+
+    const route = read("src/app/api/admin/cohorts/[id]/route.ts");
+    const setStatus = route.slice(route.indexOf('if (action === "set_status") {'), route.indexOf('if (action === "reopen") {'));
+    check("the route's set_status writes through setCohortStatus alone and answers its refusal with a 400", setStatus.includes("const result = await setCohortStatus(id, status);\n      if (!result.ok) {\n        return NextResponse.json({ error: result.error }, { status: 400 });") && !setStatus.includes("updateCohort("));
+    check("…class dates are still made when a cohort is marked running", setStatus.includes('if (["confirmed", "running"].includes(status)) {\n        await ensureCohortSessions(id);'));
+    check("…and the page shows the refusal where it shows every status change's error", page.includes('const setStatus = (status: string) => postStatus({ action: "set_status", status });') && page.includes('setStatusError(typeof data.error === "string" ? data.error : "That didn\'t save. Try again.");'));
+    const actions = read("src/lib/cohortActions.ts");
+    const at = actions.indexOf("export async function setCohortStatus(");
+    check("setCohortStatus: the cohort read by id, the shared compare-and-set, then the pages refresh", at > 0 && actions.slice(at, actions.indexOf("\n}\n", at)).includes("{ readCohort: getCohortById, setStatusIf: setCohortStatusIf, revalidate: revalidateCohortPages }"));
   }
 
   console.log(failed === 0 ? "\nAll cohort-status fix-round checks passed." : `\n${failed} check(s) failed.`);

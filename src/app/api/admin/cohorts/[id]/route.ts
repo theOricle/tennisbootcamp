@@ -9,6 +9,7 @@ import {
   createInvitesForParticipants,
   cancelSession,
   updateCohort,
+  setCohortStatus,
   reopenCohort,
   moveCohortOpening,
   ensureCohortSessions,
@@ -185,7 +186,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (refused) {
         return NextResponse.json({ error: refused }, { status: 400 });
       }
-      const result = await updateCohort(id, { status });
+      // Only from a status the cohort page offers the change on (fix round
+      // 96b): Mark running from confirmed, Mark completed from confirmed or
+      // running, Cancel from any status but cancelled and completed. Written
+      // as a compare-and-set on the status it was read at, so a cohort that
+      // moved in between is refused with the line that says to refresh.
+      const result = await setCohortStatus(id, status);
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
