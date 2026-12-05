@@ -415,9 +415,12 @@ export async function editRefusal(input: {
 /**
  * The coach's "Mark paid" on a draft cohort: a draft is hidden from the site
  * and holds no seat, so it takes no payment. True for a public draft and a
- * private one.
+ * private one, before its first class and after it: an invitation opens a
+ * draft of either kind at any time, and the page shows the button only while
+ * the button would open it (a public draft whose first class is still ahead;
+ * fix round 96b).
  */
-export const MARK_PAID_DRAFT_ERROR = `This cohort is a draft, so nothing was marked paid. Open it again first. A public cohort opens with “${OPEN_BUTTON}”, a private one when you send an invitation.`;
+export const MARK_PAID_DRAFT_ERROR = `This cohort is a draft, so nothing was marked paid. Open it again first: send an invitation, or use “${OPEN_BUTTON}” if the page shows it.`;
 
 /** Mark paid's line when the cohort, or its status, could not be read. */
 export const MARK_PAID_UNREAD_ERROR = "Couldn't check the cohort, so nothing was marked paid. Try again.";

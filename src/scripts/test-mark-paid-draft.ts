@@ -13,14 +13,17 @@
 //   3. the route: mark_paid answers the refusal with its line.
 // Fix round 96b, point 1: a cohort that can't be read is refused too, before
 // any write, with its own line (it was let through to the steps that follow).
+// Point 4: the draft line stays true once the first class has started, when
+// "Open to the public" refuses and the page no longer shows it: it leads
+// with the invitation, which opens a draft of either kind at any time.
 // No network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
 import { rowsOf, setFlagsMigrated, setMigrated, setReadFailure, setTables } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MARK_PAID_DRAFT_ERROR, MARK_PAID_UNREAD_ERROR, OPEN_BUTTON, PRIVATE_LINE, REOPEN_ERRORS, decideOpening, markPaidRefusal } from "../lib/cohortOpening";
-import { adminMarkInvitePaid } from "../lib/cohortActions";
+import { MARK_PAID_DRAFT_ERROR, MARK_PAID_UNREAD_ERROR, OPENING_ERRORS, OPEN_BUTTON, PRIVATE_LINE, REOPEN_ERRORS, decideOpening, markPaidRefusal, openingControl } from "../lib/cohortOpening";
+import { adminMarkInvitePaid, createInvites } from "../lib/cohortActions";
 import type { Cohort, CohortDbStatus } from "../types/cohort";
 
 let failed = 0;
@@ -115,9 +118,10 @@ async function main() {
     const STATUSES: CohortDbStatus[] = ["draft", "inviting", "confirmed", "running", "completed", "cancelled"];
     check("a draft is refused; every other status is not", STATUSES.every((s) => (markPaidRefusal({ dbStatus: s }) !== null) === (s === "draft")));
     check("a cohort that could not be read is refused too, with its own line (96b-1)", [markPaidRefusal(null), markPaidRefusal(undefined), markPaidRefusal({ dbStatus: undefined })].every((line) => line === MARK_PAID_UNREAD_ERROR));
-    check("â€¦the line: what happened, what it left alone, what to do", MARK_PAID_UNREAD_ERROR === "Couldn't check the cohort, so nothing was marked paid. Try again.");
-    check("â€¦in the pattern of the reopen line, with no dash, exclamation or filler", /^Couldn't check the \w+, so .+\. Try again\.$/.test(MARK_PAID_UNREAD_ERROR) && /^Couldn't check the \w+, so .+\. Try again\.$/.test(REOPEN_ERRORS.seatsUnread) && !/[!â€”â€“]|really|actually|\bjust\b/i.test(MARK_PAID_UNREAD_ERROR));
-    check("the line: what is true, then what to do", MARK_PAID_DRAFT_ERROR === "This cohort is a draft, so nothing was marked paid. Open it again first. A public cohort opens with “Open to the public”, a private one when you send an invitation.");
+    check("…the line: what happened, what it left alone, what to do", MARK_PAID_UNREAD_ERROR === "Couldn't check the cohort, so nothing was marked paid. Try again.");
+    check("…in the pattern of the reopen line, with no dash, exclamation or filler", /^Couldn't check the \w+, so .+\. Try again\.$/.test(MARK_PAID_UNREAD_ERROR) && /^Couldn't check the \w+, so .+\. Try again\.$/.test(REOPEN_ERRORS.seatsUnread) && !/[!—–]|really|actually|\bjust\b/i.test(MARK_PAID_UNREAD_ERROR));
+    check("the line: what is true, then what to do (96b-4)", MARK_PAID_DRAFT_ERROR === "This cohort is a draft, so nothing was marked paid. Open it again first: send an invitation, or use “Open to the public” if the page shows it.");
+    check("…shorter than the line it replaces (28 words for 30)", MARK_PAID_DRAFT_ERROR.split(/\s+/).length === 28);
     check("…it names the page's own button", MARK_PAID_DRAFT_ERROR.includes(`“${OPEN_BUTTON}”`));
     check("…no dash, no exclamation, no filler", !/[!—–]|really|actually|\bjust\b/i.test(MARK_PAID_DRAFT_ERROR));
     // True for both: the button opens a public draft only, and a private one
@@ -131,6 +135,24 @@ async function main() {
     const privateOpen = decideOpening({ move: "open", cohort: draft("private"), when: "2026-12-10T10:00" });
     check("true for a private draft: the button doesn't, an invitation does", !privateOpen.ok && privateOpen.error === PRIVATE_LINE && PRIVATE_LINE === "A private cohort opens when you send its first invitation.");
     check("…and an invitation sent from a draft opens it, public or private", read("src/lib/cohortActions.ts").includes('if (sent > 0 && cohort.dbStatus === "draft") {\n    await supabase.from("cohorts").update({ status: "inviting" }).eq("id", cohortId);'));
+
+    // 96b-4: once the first class has started, the button refuses and the
+    // page stops showing it, so the line may not send the coach to it.
+    const STARTED = "2027-01-10T16:30";
+    const startedOpen = decideOpening({ move: "open", cohort: draft("public"), when: STARTED });
+    check("a public draft whose first class has started: “Open to the public” refuses", !startedOpen.ok && startedOpen.error === OPENING_ERRORS.started);
+    const NO_SEATS = { inviteStatuses: [], enrollmentStatuses: [], sheetPaidRows: null };
+    check("…and the page shows no such button there, as the line says (“if the page shows it”)", openingControl(draft("public"), NO_SEATS, STARTED) === null && openingControl(draft("private"), NO_SEATS, STARTED) === null && openingControl(draft("public"), NO_SEATS, "2026-12-10T10:00") === "open");
+    check("…the line names the button only on that condition, and puts the invitation first", MARK_PAID_DRAFT_ERROR.includes(`use “${OPEN_BUTTON}” if the page shows it`) && MARK_PAID_DRAFT_ERROR.indexOf("send an invitation") < MARK_PAID_DRAFT_ERROR.indexOf(OPEN_BUTTON) && !/A public cohort opens with/.test(MARK_PAID_DRAFT_ERROR));
+    // The invitation, for real: a draft of either kind, its first class long past.
+    for (const visibility of ["public", "private"]) {
+      setMigrated(true);
+      setTables({ ...fixture("draft", "expired", visibility), cohorts: [{ ...fixture("draft", "expired", visibility).cohorts[0], start_date: "2026-11-01" }] });
+      const sent = await quiet(() => createInvites("et", ["newplayer@example.com"]));
+      check(`an invitation opens a ${visibility} draft whose first class has started`, sent.result.sent === 1 && rowsOf("cohorts")[0].status === "inviting", sent.result);
+      const paid = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+      check("…and Mark paid then goes through", paid.result.ok && rowsOf("cohort_invites").find((i) => i.id === "i-ana")?.status === "paid", paid.result);
+    }
   }
 
   // ─── 2. The real adminMarkInvitePaid, on a database held in memory ─────────
@@ -178,8 +200,8 @@ async function main() {
         const { result, logged } = await quiet(() => adminMarkInvitePaid("et", "i-ana", "e-transfer received Dec 1"));
         setReadFailure(null);
         check(`the cohort can't be read (it is ${status}, the invite ${inviteStatus}): refused with its line`, !result.ok && result.error === MARK_PAID_UNREAD_ERROR, result);
-        check("â€¦nothing written: the invite, the sign-up row, the $20, holds, class dates and flags read as they did", snapshot() === before);
-        check("â€¦no receipt outcome, and nobody emailed", !("receipt" in result) && !/email|resend|receipt/i.test(logged), logged);
+        check("…nothing written: the invite, the sign-up row, the $20, holds, class dates and flags read as they did", snapshot() === before);
+        check("…no receipt outcome, and nobody emailed", !("receipt" in result) && !/email|resend|receipt/i.test(logged), logged);
       }
     }
     setTables(fixture("inviting", "invited"));
@@ -187,7 +209,7 @@ async function main() {
     const unread = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
     setReadFailure(null);
     const retried = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
-    check("â€¦and the same click once the cohort reads again marks the seat", !unread.result.ok && retried.result.ok && rowsOf("cohort_invites")[0].status === "paid" && rowsOf("enrollments")[0].status === "paid", retried.result);
+    check("…and the same click once the cohort reads again marks the seat", !unread.result.ok && retried.result.ok && rowsOf("cohort_invites")[0].status === "paid" && rowsOf("enrollments")[0].status === "paid", retried.result);
     setTables({ ...fixture("inviting", "invited"), cohorts: [] });
     const gone = await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
     check("a cohort that isn't there is refused the same way, nothing marked", !gone.result.ok && gone.result.error === MARK_PAID_UNREAD_ERROR && rowsOf("cohort_invites")[0].status === "invited", gone.result);
