@@ -484,7 +484,7 @@ export function InviteItem({
       {mode === "paying" && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
           <label htmlFor={`note-${invite.id}`} className="block text-xs text-white/60">
-            Note (optional) — what arrived and when
+            Note (optional): what arrived and when
           </label>
           <input
             id={`note-${invite.id}`}

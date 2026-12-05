@@ -518,7 +518,7 @@ async function main() {
       });
       const result = await quiet(() => setCohortStatus("c", to));
       setAfterQuery(null);
-      check(`read as ${from}, ${since} by the time of the write: ${to} is refused with the line that says to refresh, and it stays ${since}`, !result.ok && result.error === OPENING_ERRORS.changed && /refresh/.test(result.error) && cohortNow().status === since, result);
+      check(`read as ${from}, ${since} by the time of the write: ${to} is refused with the line that says to refresh, and it stays ${since}`, !result.ok && result.error === OPENING_ERRORS.changed && /refresh/i.test(result.error) && cohortNow().status === since, result);
     }
 
     // The move's order, on a fake store: nothing is written on a refusal.

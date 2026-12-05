@@ -16,6 +16,7 @@ import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, cohortM
 import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from "../lib/supabase/enrollmentActions";
 import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies";
 import { paidSeatCount, paidSeatList } from "../lib/paidSeats";
+import { OPENING_ERRORS, REOPEN_ERRORS, runOpeningMove } from "../lib/cohortOpening";
 import { paidSeatRows } from "../lib/seatCount";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
 import { giveBackSeatHolds, linkSeatHold, markSeatHoldsPaid, readOwnLiveHolds, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
@@ -775,6 +776,34 @@ async function main() {
     const releases = afterClaim.match(/await releaseSeatHolds\(/g) ?? [];
     check("no failure path after the claim still releases a hold outright: the one release left is the test payment's, which holds no seat", releases.length === 1 && /to: "test_paid",\s*\}\);\s*\/\/ A test payment holds no seat[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(afterClaim), releases.length);
     check("the e-transfer route still does the same", read("src/app/api/enroll/etransfer/route.ts").split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3);
+  }
+
+  console.log("\n12. Two admin strings lose their dash");
+  {
+    const CHANGED = "That cohort changed state. Refresh and try again.";
+    check("the lost-race line reads as two plain sentences", OPENING_ERRORS.changed === CHANGED && noDash(OPENING_ERRORS.changed), OPENING_ERRORS.changed);
+    check("…and reopening a cancelled cohort gives the same line", REOPEN_ERRORS.changed === CHANGED);
+    // The coach presses Open; someone else moved the cohort in between, so the guarded write moves nothing.
+    setMigrated(true);
+    setTables({ cohorts: [cohortRow("c12", { status: "draft", start_date: "2099-01-04" })], cohort_invites: [], participants: [], enrollments: [], seat_holds: [], assessment_bookings: [], payment_flags: [] });
+    const lost = await quiet(() =>
+      runOpeningMove(
+        { readCohort: getCohortById, readSeatRecords: async () => null, setStatusIf: async () => ({ moved: false }), revalidate: () => {} },
+        { cohortId: "c12", move: "open" }
+      )
+    );
+    check("a coach who loses the race is told so in those words, and nothing is written", !lost.ok && lost.error === CHANGED && rowsOf("cohorts")[0].status === "draft", lost);
+    check("no other line in that file uses a dash as punctuation in what the coach reads", [...Object.values(OPENING_ERRORS), ...Object.values(REOPEN_ERRORS)].every((v: unknown) => typeof v !== "string" || noDash(v)));
+
+    // The Mark paid panel's note label.
+    const invited = { id: "i-12", cohort_id: "c12", email: "parent@example.com", user_id: null, participant_id: null, player_name: "Leo Reyes", token: "t-12", status: "invited", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: null, paid_at: null, amountDueCents: PRICE } as unknown as AdminInviteRow;
+    const panel = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "c12", invite: invited, onChanged: () => {}, initialMode: "paying" })));
+    const LABEL = "Note (optional): what arrived and when";
+    check("the Mark paid panel's note label reads with a colon", panel.includes(LABEL), panel.slice(0, 400));
+    check("…and no dash is left in it (it read \"Note (optional) — what arrived and when\")", !panel.includes("Note (optional) —") && noDash(LABEL));
+    const closedPanel = words(renderToStaticMarkup(createElement(InviteItem, { cohortId: "c12", invite: invited, onChanged: () => {} })));
+    check("the label shows only once the coach opens Mark paid, as before", !closedPanel.includes(LABEL));
+    check("the label is still tied to its field", /<label for="note-i-12"[^>]*>\s*Note \(optional\): what arrived and when\s*<\/label>/.test(renderToStaticMarkup(createElement(InviteItem, { cohortId: "c12", invite: invited, onChanged: () => {}, initialMode: "paying" }))));
   }
 
   console.log("\nWiring");

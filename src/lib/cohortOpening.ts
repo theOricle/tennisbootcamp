@@ -112,7 +112,7 @@ export const OPENING_ERRORS = {
   seatTakenStillDraft: "A player took a seat while this cohort went back to draft. It's a draft now, so open it again.",
   seatsUnreadStillDraft: "Couldn't check the seats, and this cohort is a draft now. Open it again, then try once more.",
   // The line every other status change on the page gives when it loses the race.
-  changed: "That cohort changed state — refresh and try again.",
+  changed: "That cohort changed state. Refresh and try again.",
   unknown: "Unknown action.",
 } as const;
 
