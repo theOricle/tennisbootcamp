@@ -36,6 +36,7 @@ import {
   type PaidInvite,
 } from "@/lib/paidSeats";
 import {
+  countLiveSeatHolds,
   markInviteHoldPaid,
   readHeldDetail,
   readReservedCredits,
@@ -83,7 +84,20 @@ import {
   paidInviteHit,
 } from "@/lib/stripeOutcome";
 import { cardPaymentIsLive } from "@/lib/payments";
-import { runOpeningMove, type OpeningResult, type SeatRecords } from "@/lib/cohortOpening";
+import {
+  LOCKED_FIELDS,
+  editRefusal,
+  markPaidRefusal,
+  runOpeningMove,
+  runDirectStatus,
+  runReopen,
+  storedSlots,
+  storedStartDate,
+  type DirectStatusResult,
+  type OpeningResult,
+  type ReopenResult,
+  type SeatRecords,
+} from "@/lib/cohortOpening";
 import { paidSeatRows, readEnrollmentSheet } from "@/lib/seatCount";
 
 // Server-side cohort operations (Phase 3): invite flow with expiring holds,
@@ -1113,6 +1127,15 @@ export async function adminMarkInvitePaid(
   if (!invite) return { ok: false, error: "Invite not found." };
 
   const cohortBefore = await getCohortById(cohortId);
+  // A draft takes no payment (backlog #96): refused before anything is
+  // written (the invite, the sign-up rows, the Sheet, the $20, an email),
+  // with the line that says how to open the cohort again. A hold that lapsed
+  // no longer stops a cohort going back to draft, and its invite stays
+  // payable, so without this a draft could end up holding a paid seat.
+  // A cohort that could not be read is refused the same way, with its own
+  // line: its status is unknown, and nothing is marked on a guess.
+  const refused = markPaidRefusal(cohortBefore);
+  if (refused) return { ok: false, error: refused };
   const result = await markInvitePaidAndMaybeConfirm({
     cohortId,
     inviteId,
@@ -2230,40 +2253,62 @@ export async function cancelSession(
 /**
  * Undo "Cancel cohort" (audit M30). The status a cancelled cohort returns to
  * is read from what it holds, so nothing has to remember it and no email goes
- * out: confirmed when its paid invites already meet the minimum (sessions
- * are generated if missing; members were emailed when it first confirmed),
- * inviting when anyone was invited, else draft. A cohort whose start date has
- * passed comes back the same way; the coach marks it running after.
+ * out: confirmed when its paid seats already meet the minimum (sessions are
+ * generated if missing; members were emailed when it first confirmed), open
+ * when anyone was invited or any seat is held or paid, else draft. The seats
+ * are the Back-to-draft guard's records (cohortSeatRecords, backlog #96): a
+ * card payment with no invitation leaves an enrollment row and no invite, and
+ * a draft would hide the cohort from the player who paid. Records that can't
+ * be read refuse the reopen and write nothing. The rules and their order live
+ * in src/lib/cohortOpening.ts (runReopen); these are the reads and the write.
+ * A cohort whose start date has passed comes back the same way; the coach
+ * marks it running after.
  */
-export async function reopenCohort(
-  cohortId: string
-): Promise<{ ok: boolean; status?: string; error?: string }> {
-  const cohort = await getCohortById(cohortId);
-  if (!cohort || !cohort.dbStatus) return { ok: false, error: "Cohort not found." };
-  if (cohort.dbStatus !== "cancelled") return { ok: false, error: "Only a cancelled cohort can be reopened." };
+export async function reopenCohort(cohortId: string): Promise<ReopenResult> {
+  return runReopen(
+    {
+      readCohort: getCohortById,
+      readSeatRecords: cohortSeatRecords,
+      // Paid seats, invited or not (backlog #87), as the minimum-to-run counts them.
+      paidSeats: paidSeatsIn,
+      setStatusIf: setCohortStatusIf,
+      ensureSessions: ensureCohortSessions,
+      revalidate: revalidateCohortPages,
+    },
+    cohortId
+  );
+}
+
+/** Compare-and-set: the cohort moves from `from` to `to` only while it still reads `from`. */
+async function setCohortStatusIf(
+  id: string,
+  from: string,
+  to: string
+): Promise<{ moved: boolean; error?: string }> {
   const supabase = createServiceClient();
-  // Paid seats, invited or not (backlog #87), as the minimum-to-run counts them.
-  const [paid, { count: invited }] = await Promise.all([
-    paidSeatsIn(cohortId),
-    supabase
-      .from("cohort_invites")
-      .select("id", { count: "exact", head: true })
-      .eq("cohort_id", cohortId),
-  ]);
-  const status =
-    paid >= cohort.capacityMin ? "confirmed" : (invited ?? 0) > 0 ? "inviting" : "draft";
   const { data: flipped, error } = await supabase
     .from("cohorts")
-    .update({ status })
-    .eq("id", cohortId)
-    .eq("status", "cancelled")
+    .update({ status: to })
+    .eq("id", id)
+    .eq("status", from)
     .select("id")
     .maybeSingle();
-  if (error) return { ok: false, error: error.message };
-  if (!flipped) return { ok: false, error: "That cohort changed state — refresh and try again." };
-  if (status === "confirmed") await ensureCohortSessions(cohortId);
-  revalidateCohortPages();
-  return { ok: true, status };
+  if (error) return { moved: false, error: error.message };
+  return { moved: Boolean(flipped) };
+}
+
+/**
+ * Mark running, Mark completed and Cancel cohort (the admin API's
+ * set_status; fix round 96b): only from a status the cohort page offers the
+ * change on, written as a compare-and-set on the status it was read at. The
+ * rules live in src/lib/cohortOpening.ts (runDirectStatus); these are the
+ * read and the write. Nobody is emailed.
+ */
+export async function setCohortStatus(cohortId: string, status: string): Promise<DirectStatusResult> {
+  return runDirectStatus(
+    { readCohort: getCohortById, setStatusIf: setCohortStatusIf, revalidate: revalidateCohortPages },
+    { cohortId, status }
+  );
 }
 
 /**
@@ -2299,10 +2344,11 @@ export async function moveCohortOpening(cohortId: string, move: string): Promise
 /**
  * Every seat record the enrollment path writes for one cohort (SeatRecords,
  * src/lib/cohortOpening.ts): the statuses of its invites and of its
- * enrollment rows, and its paid rows on the Sheet. Null when one of them
- * could not be read, so the guard refuses instead of guessing. A Sheet that
- * isn't set up (local development) counts no rows, as the sign-up page's
- * seat count does.
+ * enrollment rows, its paid rows on the Sheet, and its live seat holds (a
+ * family paying right now, invited or not: fix round 96b). Null when one of
+ * them could not be read, so the guard refuses instead of guessing. A Sheet
+ * that isn't set up (local development) counts no rows, and a database with
+ * no seat_holds table counts no holds, as the sign-up page's seat count does.
  */
 async function cohortSeatRecords(cohort: Cohort): Promise<SeatRecords | null> {
   const supabase = createServiceClient();
@@ -2318,11 +2364,14 @@ async function cohortSeatRecords(cohort: Cohort): Promise<SeatRecords | null> {
   if (sheet.status === "error") return null;
   const sheetPaidRows = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) : null;
   if (sheet.status === "ok" && sheetPaidRows === null) return null;
+  const liveHolds = await countLiveSeatHolds(cohort.id);
+  if (liveHolds === null) return null;
   const statuses = (rows: unknown) => ((rows ?? []) as { status: string | null }[]).map((r) => r.status);
   return {
     inviteStatuses: statuses(invites.data),
     enrollmentStatuses: statuses(enrollments.data),
     sheetPaidRows,
+    liveHolds,
   };
 }
 
@@ -2390,6 +2439,23 @@ export async function updateCohort(
   id: string,
   input: Partial<CohortInput> & { status?: string }
 ): Promise<{ ok: boolean; error?: string }> {
+  // While a seat is held or paid, the cohort's visibility, dates and class
+  // days and times don't change under the player (backlog #96). Checked
+  // before anything is written, and only when the request sends one of them:
+  // a field sent with its stored value is no change, and every other field
+  // saves whatever the seats are (editRefusal, src/lib/cohortOpening.ts).
+  // The seats are read once, here, live holds among them. A family that
+  // reaches payment in the instant between this read and the write below
+  // keeps the edit as saved: that one instant is accepted (fix round 96b),
+  // where Back to draft and the payment routes each look a second time.
+  if (LOCKED_FIELDS.some((field) => input[field] != null)) {
+    const refused = await editRefusal({
+      cohort: await getCohortById(id),
+      edit: input,
+      readSeatRecords: cohortSeatRecords,
+    });
+    if (refused) return { ok: false, error: refused };
+  }
   const supabase = createServiceClient();
   const patch: Record<string, unknown> = {};
   if (input.programId != null) patch.program_id = input.programId;
@@ -2397,9 +2463,11 @@ export async function updateCohort(
   if (input.levelMin !== undefined) patch.level_min = input.levelMin;
   if (input.levelMax !== undefined) patch.level_max = input.levelMax;
   if (input.locationLabel !== undefined) patch.location_label = input.locationLabel;
-  if (input.startDate != null) patch.start_date = input.startDate;
+  // Stored trimmed, as the guard above compared them (fix round 96b): what
+  // it read as no change is saved as the value already there.
+  if (input.startDate != null) patch.start_date = storedStartDate(input.startDate);
   if (input.weeks != null) patch.weeks = input.weeks;
-  if (input.sessions != null) patch.sessions = input.sessions;
+  if (input.sessions != null) patch.sessions = storedSlots(input.sessions);
   if (input.priceCents != null) patch.price_cents = input.priceCents;
   if (input.capacityMin != null) patch.capacity_min = input.capacityMin;
   if (input.capacityMax != null) patch.capacity_max = input.capacityMax;

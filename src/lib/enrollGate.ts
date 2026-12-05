@@ -640,6 +640,37 @@ export function gateRefusal(
 }
 
 /**
+ * The payment routes' second look at the cohort, right after their seat
+ * claim returns held (fix round 96b). The gate above read the cohort before
+ * the claim; the coach's Back to draft may have landed in between, and its
+ * own read of the seats came before this hold existed. So the cohort is read
+ * again: if it is no longer one the gate admits (a draft, cancelled, running,
+ * its first class started, or unreadable), the holds just taken are given
+ * back, the try is given back, and the route answers as the gate answers a
+ * closed cohort, before any row, coupon or Stripe session exists. Null when
+ * the cohort still takes the payment.
+ *
+ * Back to draft does the mirror of this after its write (runOpeningMove,
+ * src/lib/cohortOpening.ts): whichever of the two goes second sees the other.
+ */
+export async function closedSinceHold(input: {
+  cohortId: string;
+  readCohort: (id: string) => Promise<Cohort | null | undefined>;
+  /** Release the holds this request just took (a renewed one goes back as it stood). */
+  giveBack: () => Promise<void>;
+  /** Give the submission try back. */
+  releaseTicket: () => Promise<void>;
+  /** The moment in Toronto; left out, it is now. */
+  when?: string;
+}): Promise<{ error: string; status: 404 } | null> {
+  const fresh = await input.readCohort(input.cohortId).catch(() => null);
+  if (fresh && isCohortRenderable(fresh, input.when)) return null;
+  await input.giveBack();
+  await input.releaseTicket();
+  return { error: "Cohort not found.", status: 404 };
+}
+
+/**
  * Whether a player that settled onto no invite is worth the coach's inbox.
  * The console line is always written; the email only when the cohort runs
  * on invites (a public cohort with no invite is the ordinary case) and the

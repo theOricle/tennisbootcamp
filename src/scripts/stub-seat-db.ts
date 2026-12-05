@@ -63,6 +63,31 @@ export function setWriteFailure(next: WriteFailure | null): void {
   writeFailure = next;
 }
 
+/**
+ * Make chosen reads fail, as a database in trouble would (backlog #96): the
+ * test hands back an error for the table whose rows can't be read, or null
+ * to let the read through. `setReadFailure(null)` clears it.
+ */
+type ReadFailure = (table: string) => DbError | null;
+let readFailure: ReadFailure | null = null;
+export function setReadFailure(next: ReadFailure | null): void {
+  readFailure = next;
+}
+
+/**
+ * Run something right after a query is answered and before its caller reads
+ * the answer (fix round 96b): a test places another request's steps exactly
+ * between two steps of the function under test, as two requests at the same
+ * moment would fall. The hook may run real reads and writes of its own; the
+ * test guards against its own queries setting it off again.
+ * `setAfterQuery(null)` clears it.
+ */
+type AfterQuery = (table: string, op: "select" | "insert" | "update" | "upsert", payload: Row | Row[] | null) => Promise<void> | void;
+let afterQuery: AfterQuery | null = null;
+export function setAfterQuery(next: AfterQuery | null): void {
+  afterQuery = next;
+}
+
 const UNIQUE = (name: string): DbError => ({
   code: "23505",
   message: `duplicate key value violates unique constraint "${name}"`,
@@ -138,6 +163,10 @@ function query(table: string) {
     const refused = refusal(table, payload ?? undefined);
     if (refused) return { data: null, error: refused, count: null };
     tables[table] ??= [];
+    if (op === "select" && readFailure) {
+      const failed = readFailure(table);
+      if (failed) return { data: null, error: failed, count: null };
+    }
     if (op !== "select" && writeFailure) {
       const failed = writeFailure(table, op, payload);
       if (failed) return { data: null, error: failed, count: null };
@@ -181,14 +210,20 @@ function query(table: string) {
     return { data: countOnly ? null : rows.map((r) => ({ ...r })), error: null, count };
   }
 
+  /** The answer, once the test's after-query step (if any) has run. */
+  const settled = async (answer: Answer): Promise<Answer> => {
+    if (afterQuery) await afterQuery(table, op, payload);
+    return answer;
+  };
+
   const one = (strict: boolean): Promise<Answer> => {
     const answer = run();
-    if (answer.error) return Promise.resolve(answer);
+    if (answer.error) return settled(answer);
     const rows = (answer.data as Row[]) ?? [];
     if (strict && rows.length !== 1) {
-      return Promise.resolve({ data: null, error: { code: "PGRST116", message: "stand-in: not one row" } });
+      return settled({ data: null, error: { code: "PGRST116", message: "stand-in: not one row" } });
     }
-    return Promise.resolve({ data: rows[0] ?? null, error: null });
+    return settled({ data: rows[0] ?? null, error: null });
   };
 
   const q = {
@@ -256,7 +291,7 @@ function query(table: string) {
     single: () => one(true),
     maybeSingle: () => one(false),
     then: (resolve: (answer: Answer) => unknown, reject?: (err: unknown) => unknown) =>
-      Promise.resolve(run()).then(resolve, reject),
+      settled(run()).then(resolve, reject),
   };
   return q;
 }

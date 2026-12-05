@@ -6,6 +6,7 @@ import {
   RECORDS_UNAVAILABLE_ERROR,
   approvalRefusal,
   claimedInvite,
+  closedSinceHold,
   contactEmailRefusal,
   gateRefusal,
   priceRefusal,
@@ -268,6 +269,24 @@ export async function POST(req: NextRequest) {
       if (hold.status === "held") {
         hold.seats.forEach((seat, i) => (holdIdByPlayer[i] = seat.id));
         unrecordedHoldIds = hold.seats.map((seat) => seat.id);
+        // The cohort, read again now the seats are held (fix round 96b), as
+        // /api/checkout does: a Back to draft that landed since the gate
+        // read it is seen here, and one that lands after this sees the hold.
+        // Closed: the holds go back (one this request only renewed, as it
+        // stood) with the try, before any invite row, email or Sheet write.
+        const closed = await closedSinceHold({
+          cohortId: cohort.id,
+          readCohort: getCohortById,
+          giveBack: async () => {
+            const taken = unrecordedHoldIds;
+            unrecordedHoldIds = [];
+            await giveBackSeatHolds(taken, priorHolds);
+          },
+          releaseTicket: () => ticket.release(),
+        });
+        if (closed) {
+          return NextResponse.json({ error: closed.error }, { status: closed.status });
+        }
       }
     }
     const keptHoldIds: string[] = [];

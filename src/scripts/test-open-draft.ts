@@ -37,6 +37,7 @@ import {
   OPENING_ERRORS,
   OPENING_MOVES,
   PRIVATE_LINE,
+  REOPEN_ERRORS,
   SEAT_ENROLLMENT_STATUSES,
   SEAT_INVITE_STATUSES,
   decideOpening,
@@ -241,7 +242,7 @@ console.log("2. The rules: status × visibility × first class past or ahead × 
   ].every(Boolean));
   const NEW_LINES = [OPEN_LINE, PRIVATE_LINE, OPENING_ERRORS.notDraft, OPENING_ERRORS.started, OPENING_ERRORS.notOpen, OPENING_ERRORS.seatTaken, OPENING_ERRORS.seatsUnread, DIRECT_STATUS_ERROR];
   check("…and every new line says nothing the voice brief bans: no exclamation, no dash, no salesy word", NEW_LINES.every((l) => !/[!—–]|journey|seamless|unlock|really|actually|\bjust\b/i.test(l)));
-  check("…the lost race reads the line every other status change on the page reads", read("src/lib/cohortActions.ts").includes(`return { ok: false, error: "${OPENING_ERRORS.changed}" };`));
+  check("…the lost race reads the line every other status change on the page reads", REOPEN_ERRORS.changed === OPENING_ERRORS.changed && read("src/lib/cohortOpening.ts").includes("  changed: OPENING_ERRORS.changed,"));
 }
 
 // ── 3. The API's move ────────────────────────────────────────────────────────
@@ -289,10 +290,11 @@ void (async () => {
         ? result.ok && result.status === want.to && log.writes.length === 1 && log.writes[0][0] === row.c.id && log.writes[0][1] === row.status && log.writes[0][2] === want.to && log.revalidated === 1 && status() === want.to
         : !result.ok && result.error === want.error && log.writes.length === 0 && log.revalidated === 0 && status() === row.status;
       if (!good) wrong.push(`${row.name}: ${JSON.stringify(result)} ${JSON.stringify(log)}`);
-      if (log.seatReads !== (row.move === "back_to_draft" && row.status === "inviting" ? 1 : 0)) wrongReads.push(`${row.name}: ${log.seatReads} reads`);
+      // Before the write, and once more after a move that went through (fix round 96b).
+      if (log.seatReads !== (row.move === "back_to_draft" && row.status === "inviting" ? (want.ok ? 2 : 1) : 0)) wrongReads.push(`${row.name}: ${log.seatReads} reads`);
     }
     check("every row of the table: refused with its line and nothing written, or one compare-and-set from the status it was decided on, then the pages refresh", wrong.length === 0, wrong.slice(0, 3).join(" | "));
-    check("…the seats are read once to take an open cohort back to draft, and for nothing else", wrongReads.length === 0, wrongReads.slice(0, 3).join(" | "));
+    check("…the seats are read to take an open cohort back to draft (before its write, and again after it), and for nothing else", wrongReads.length === 0, wrongReads.slice(0, 3).join(" | "));
 
     const unknown = fakeStore(cohort(), NONE);
     const missing = await runOpeningMove(unknown.store, { cohortId: "no-such-cohort", move: "open", when: NOW });
@@ -344,7 +346,8 @@ void (async () => {
     check(
       "set_status refuses every status it doesn't set before it writes",
       setStatus.includes("const refused = directStatusRefusal(status);") &&
-        setStatus.indexOf("directStatusRefusal(status)") < setStatus.indexOf("await updateCohort(id, { status })") &&
+        setStatus.indexOf("directStatusRefusal(status)") < setStatus.indexOf("await setCohortStatus(id, status)") &&
+        !setStatus.includes("updateCohort(") &&
         setStatus.includes("return NextResponse.json({ error: refused }, { status: 400 });")
     );
     check("…and sets running, completed and cancelled only, as before (sessions still made for running)", DIRECT_STATUSES.join() === "running,completed,cancelled" && setStatus.includes('if (["confirmed", "running"].includes(status)) {\n        await ensureCohortSessions(id);'));
