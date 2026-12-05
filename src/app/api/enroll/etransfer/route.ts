@@ -237,7 +237,9 @@ export async function POST(req: NextRequest) {
     // and the next person's payment all see it. Taken for every player under
     // one lock: of two families at the last seat, the second is told here,
     // before any invite row, email or Sheet write. Until migration 0014 runs
-    // there is nothing to claim (`off`) and the route goes on as it did.
+    // there is nothing to claim (`off`) and the route goes on as it did. A
+    // claim that errors any other way (`failed`, backlog #110) refuses here:
+    // the records could not be reached, so try again.
     const playerSeatKeys = seatKeys(players);
     const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
@@ -262,6 +264,10 @@ export async function POST(req: NextRequest) {
         // email they typed: it never counts against them.
         inviteIds: claimedInviteId ? [claimedInviteId] : [],
       });
+      if (hold.status === "failed") {
+        await ticket.release();
+        return NextResponse.json({ error: RECORDS_UNAVAILABLE_ERROR }, { status: 503 });
+      }
       if (hold.status === "taken") {
         await ticket.release();
         return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });

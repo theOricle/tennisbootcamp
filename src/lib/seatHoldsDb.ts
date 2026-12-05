@@ -213,15 +213,21 @@ export const seatHoldStore: SeatHoldStore = {
       p_invite_ids: claim.inviteIds && claim.inviteIds.length > 0 ? [...claim.inviteIds] : null,
     });
     if (error) {
+      // Only "the function is not there yet" means holds are not set up.
+      // Any other error is a claim that could not be made (backlog #110):
+      // it throws, and the route refuses the payment. Before, every error
+      // read as not set up and the payment went on with no hold.
+      if (notSetUp(error)) return null;
       logFailure("Seat hold claim", error);
-      return null;
+      throw new Error(`Seat hold claim failed: ${error.code ?? "unknown"}`);
     }
     const answer = data as {
       held?: boolean;
       by?: string;
       seats?: { key: string; id: string; credit: string | null }[];
     } | null;
-    if (!answer || typeof answer.held !== "boolean") return null;
+    // An answer that is no answer is no hold either.
+    if (!answer || typeof answer.held !== "boolean") throw new Error("Seat hold claim failed: no answer");
     if (!answer.held) return { held: false, by: answer.by === "invite" ? "invite" : "payment" };
     const seats: ClaimedSeat[] = (answer.seats ?? []).map((s) => ({
       key: s.key,

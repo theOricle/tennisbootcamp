@@ -353,7 +353,9 @@ export async function POST(req: NextRequest) {
     // other is told here, before any money moves. The hold also reserves the
     // $20 each seat takes off; one that another payment reserved at the same
     // moment is dropped from this one. Until migration 0014 runs there is
-    // nothing to claim (`off`), and the route goes on as it did.
+    // nothing to claim (`off`), and the route goes on as it did. A claim
+    // that errors any other way (`failed`, backlog #110) refuses the payment
+    // here: the records could not be reached, so try again.
     let sessionExpiresAt: number | undefined;
     if (cohort && typedEmail) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
@@ -371,6 +373,10 @@ export async function POST(req: NextRequest) {
         // ties the first player's hold to it.
         inviteIds: inviteId ? [inviteId] : [],
       });
+      if (hold.status === "failed") {
+        await ticket.release();
+        return NextResponse.json({ error: RECORDS_UNAVAILABLE_ERROR }, { status: 503 });
+      }
       if (hold.status === "taken") {
         await ticket.release();
         return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });

@@ -7,7 +7,7 @@
 // no network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
-import { rowsOf, setFlagsMigrated, setMigrated, setTables, setWriteFailure } from "./stub-seat-db";
+import { rowsOf, setFlagsMigrated, setMigrated, setRpcFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
@@ -587,6 +587,62 @@ async function main() {
     const hook = read("src/app/api/webhooks/stripe/route.ts");
     check("the webhook wires both: the fresh status check and the coach's email, with the rows' names", /reopenIfDraft: \(\) => reopenDraftForPayment\(cohortId\)/.test(hook) && /emailClosedCohort: async \(\{ reopened \}\) => \{[\s\S]{0,400}participantNamesOf\(paidEnrollmentIds\)[\s\S]{0,300}sendPaidOntoClosedCohortAdminEmail\(/.test(hook));
     check("the sender never throws, and goes to the coach's inbox only", /export async function sendPaidOntoClosedCohortAdminEmail[\s\S]{0,500}try \{[\s\S]{0,400}deliver\(\{ to: INBOX, \.\.\.email \}\)[\s\S]{0,200}catch/.test(read("src/lib/email.ts")));
+  }
+
+  console.log("\n9. A seat claim that errors refuses the payment");
+  {
+    const claimFor = (kind: "card" | "etransfer") => ({ cohortId: "c9", email: "parent@example.com", kind, seatKeys: seatKeys([{ name: "Leo Reyes" }]), capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(35) });
+    const seed = () => setTables({ cohorts: [cohortRow("c9", { capacity_max: 1 })], cohort_invites: [], participants: [], enrollments: [], seat_holds: [], assessment_bookings: [], payment_flags: [] });
+    setMigrated(true);
+    seed();
+
+    // The database answers with a real error: a timeout, a lock, a lost connection.
+    for (const error of [{ code: "57014", message: "canceling statement due to statement timeout" }, { code: "40P01", message: "deadlock detected" }, { code: "", message: "TypeError: fetch failed" }]) {
+      setRpcFailure(() => error);
+      let threw = false;
+      await quiet(() => seatHoldStore.claim(claimFor("card"))).catch(() => void (threw = true));
+      const outcome = await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("card")));
+      check(`a claim the database fails (${error.code || "no code"}) is not "not set up": the store throws and the payment is refused`, threw && outcome.status === "failed", outcome);
+    }
+    setRpcFailure(() => "throw");
+    check("a store that throws is refused the same way, card and e-transfer", (await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("card")))).status === "failed" && (await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("etransfer")))).status === "failed");
+    setRpcFailure(() => "empty");
+    check("an answer that is no answer is no hold either", (await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("card")))).status === "failed");
+    check("no hold was written by any of them", rowsOf("seat_holds").length === 0);
+
+    // Only "not set up" is still off.
+    for (const error of [{ code: "PGRST202", message: "Could not find the function public.claim_seat_holds in the schema cache" }, { code: "42883", message: "function public.claim_seat_holds does not exist" }, { code: "42P01", message: 'relation "public.seat_holds" does not exist' }]) {
+      setRpcFailure(() => error);
+      const outcome = await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("card")));
+      check(`"not set up" (${error.code}) still means off: the payment goes on as before holds`, outcome.status === "off", outcome);
+    }
+    setRpcFailure(null);
+    setMigrated(false);
+    check("…and so does a database before migration 0014", (await quiet(() => holdSeatsForPayment(seatHoldStore, claimFor("card")))).status === "off");
+    setMigrated(true);
+    seed();
+    const held = await holdSeatsForPayment(seatHoldStore, claimFor("card"));
+    const taken = await holdSeatsForPayment(seatHoldStore, { ...claimFor("card"), email: "next@example.com" });
+    check("a claim that works is as it was: held, then taken for the next family", held.status === "held" && taken.status === "taken");
+
+    // What the two routes do with it: 503 with the records line, the try
+    // given back, before any row, coupon or Stripe session.
+    const RECORDS = "Couldn't reach the enrollment records";
+    const refusal = /if \(hold\.status === "failed"\) \{\s*await ticket\.release\(\);\s*return NextResponse\.json\(\{ error: RECORDS_UNAVAILABLE_ERROR \}, \{ status: 503 \}\);\s*\}/;
+    const card = read("src/app/api/checkout/route.ts");
+    const et = read("src/app/api/enroll/etransfer/route.ts");
+    const at = (source: string, needle: string) => {
+      const i = source.indexOf(needle);
+      if (i === -1) throw new Error(`not found: ${needle}`);
+      return i;
+    };
+    const cardRefusal = card.search(refusal);
+    check("card: a failed claim gives the try back and answers 503 with the records line", cardRefusal > at(card, "holdSeatsForPayment(seatHoldStore") && read("src/lib/enrollGate.ts").includes(`RECORDS_UNAVAILABLE_ERROR =\n  "${RECORDS}`));
+    check("…before any enrollment row, coupon or Stripe session", cardRefusal !== -1 && cardRefusal < at(card, "saveEnrollmentToSupabase({") && cardRefusal < at(card, "createCheckoutSession({") && cardRefusal < at(card, "const credits = decided.flatMap"));
+    const etRefusal = et.search(refusal);
+    check("e-transfer: the same refusal", etRefusal > at(et, "holdSeatsForPayment(seatHoldStore"));
+    check("…before any invite row, email, Sheet write or enrollment row", etRefusal !== -1 && etRefusal < at(et, "recordEtransferIntent({") && etRefusal < at(et, "saveEnrollmentToSupabase({"));
+    check("neither route goes on from a failed claim as if holds were off", !/hold\.status === "off"/.test(card + et) && (card.match(refusal) ?? []).length === 1 && (et.match(refusal) ?? []).length === 1);
   }
 
   console.log("\nWiring");

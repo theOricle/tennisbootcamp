@@ -766,7 +766,8 @@ async function main() {
 
     const off = await quiet(() => holdSeatsForPayment(seatHoldStore, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:maya"], capacityMax: 6, paidSeats: 5, expiresAt: inMinutes(35) }));
     check("no seat is held: the claim answers \"not set up\", not an error", off.status === "off");
-    check("a store that throws is \"not set up\" too", (await holdSeatsForPayment({ claim: async () => { throw new Error("down"); } }, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:x"], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) })).status === "off");
+    // Backlog #110: a store that throws is a claim that failed, never "not set up".
+    check("a store that throws is not \"not set up\": the claim failed", (await holdSeatsForPayment({ claim: async () => { throw new Error("down"); } }, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:x"], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) })).status === "failed");
     check("the pages read no holds", (await quiet(() => readHeldSeats(["et"]))) === null);
     check("…so the count is capacity minus paid, as today", seatsFromSnapshot(sheet("et", 5), "et", 6) === 1 && blockSeatsFromSnapshot([{ id: "et", capacityMax: 6 }], sheet("et", 5), null).et === 1);
     check("no $20 reads reserved", (await quiet(() => readReservedCredits())).length === 0);
