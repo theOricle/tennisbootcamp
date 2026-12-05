@@ -12,6 +12,7 @@
 //
 //   1. The Sheet rows                guarded on cohort, email and status
 //      then the seat holds           paid on live money, released on a test
+//                                    (a test's also when it stops early)
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
 //      then a seat paid twice        recorded once, the coach told once (#108)
@@ -162,9 +163,24 @@ export async function settleEnrollmentPayment(
   const from = settleFrom(input.outcome);
   const { cohortId, sessionId } = input;
 
+  // A test payment holds no seat, so its holds go back on every way out of
+  // here (backlog #110), also when the delivery stops below because its rows
+  // read something a test payment never moves: a row waiting on an
+  // e-transfer, or one already paid. Before, that early return kept the
+  // hold, and the seat read taken until the hold ran out on its own. A live
+  // payment's holds are left to the step after the Sheet rows, and to the
+  // refund's or dispute's own event.
+  const releaseTestHolds = async (): Promise<void> => {
+    if (plan.settleInvites) return;
+    if (deps.settleHolds && input.holdIds && input.holdIds.length > 0) {
+      await deps.settleHolds(input.holdIds, false);
+    }
+  };
+
   const statuses =
     input.enrollmentIds.length > 0 ? await deps.readEnrollmentStatuses(input.enrollmentIds) : [];
   if (settlementStage({ statuses, from, to }) === "reversed") {
+    await releaseTestHolds();
     deps.log(`[stripe webhook] session ${sessionId}: its rows were reversed before this event, nothing settled`);
     return { stage: "reversed", spoke: false };
   }
@@ -188,6 +204,7 @@ export async function settleEnrollmentPayment(
     guardReversed: sheetIsClaim,
   });
   if (sheet?.reversed) {
+    await releaseTestHolds();
     deps.log(`[stripe webhook] session ${sessionId}: its Sheet rows were reversed before this event, nothing settled`);
     return { stage: "reversed", spoke: false };
   }

@@ -14,7 +14,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, recordEtransferIntent } from "../lib/cohortActions";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
-import { linkSeatHold, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
+import { linkSeatHold, markSeatHoldsPaid, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
+import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
+import { paymentRowsToMove } from "../lib/enrollGate";
 import { creditsForSeats } from "../lib/assessmentCredit";
 import { listOpenPaymentFlags } from "../lib/paymentFlagsDb";
 import {
@@ -227,6 +229,82 @@ async function main() {
     setMigrated(false);
     check("before migration 0014 there is no hold to find and nothing errors", (await untiedPlayerHoldKeys({ cohortId: "last", email: EMAIL, playerName: "Maya Chen" })).length === 0);
     setMigrated(true);
+  }
+
+  console.log("\n3. A test payment that stops early gives its hold back");
+  {
+    const HOLD = "00000000-0000-4000-8000-0000000000d1";
+    /**
+     * A payment whose checkout saved no database rows, against a Sheet
+     * snapshot and the real row rule, with its hold in the database and the
+     * holds settled as the webhook settles them.
+     */
+    function payment(outcome: "paid" | "test", sheetStatus: string, enrollmentStatuses: string[] = []) {
+      setMigrated(true);
+      setTables({
+        cohorts: [cohortRow("c1")], cohort_invites: [], participants: [], enrollments: [], assessment_bookings: [], cohort_sessions: [], payment_flags: [],
+        seat_holds: [{ id: HOLD, cohort_id: "c1", email: "parent@example.com", seat_key: "n:leo reyes", kind: "card", status: "held", expires_at: inMinutes(35).toISOString(), paid_at: null, credit_booking_id: null, invite_id: null }],
+      });
+      const snapshot = { header: ["cohort_id", "contact_email", "status"], rows: [["c1", "parent@example.com", sheetStatus]] };
+      const w = { credits: 0, invites: 0, confirmations: 0, emails: 0 };
+      const deps: SettlementDeps = {
+        readEnrollmentStatuses: async () => enrollmentStatuses,
+        flipSheetRows: async (params) => {
+          const plan = paymentRowsToMove(snapshot, { ...params, ...(params.guardReversed ? { reversedUnless: params.to } : {}) });
+          if (plan.reversed) return { moved: [], own: plan.own, unresolved: plan.unresolved, reversed: true };
+          for (const n of plan.rows) snapshot.rows[n - 2][2] = params.to;
+          return { moved: plan.rows, own: plan.own, unresolved: plan.unresolved };
+        },
+        // As src/app/api/webhooks/stripe/route.ts wires it.
+        settleHolds: (ids, paid) => (paid ? markSeatHoldsPaid(ids) : releaseSeatHolds(ids)),
+        applyCredit: async () => void (w.credits += 1),
+        recordSheetCredit: async () => {},
+        requiresInvite: async () => false,
+        settleInvite: async () => {
+          w.invites += 1;
+          return { matched: true };
+        },
+        flagDuplicate: async () => {},
+        moveEnrollments: async () => [],
+        emailUnmatched: async () => {},
+        notifyAccount: async () => void (w.emails += 1),
+        confirmCohort: async () => void (w.confirmations += 1),
+        log: () => {},
+        warn: () => {},
+      };
+      const input: SettlementInput = { sessionId: "cs_1", outcome, cohortId: "c1", contactEmail: "parent@example.com", sheetRows: [2], enrollmentIds: enrollmentStatuses.map((_, i) => `e${i}`), creditBookingIds: [], perCreditCents: 0, participantIds: [], holdIds: [HOLD] };
+      return { w, snapshot, deliver: () => quiet(() => settleEnrollmentPayment(deps, input)) };
+    }
+    const hold = () => String(rowsOf("seat_holds")[0].status);
+
+    for (const status of ["pending_etransfer", "paid"]) {
+      const p = payment("test", status);
+      const result = await p.deliver();
+      check(`a test payment landing on a ${status} Sheet row settles nothing`, result.stage === "reversed" && p.snapshot.rows[0][2] === status && p.w.credits + p.w.invites + p.w.confirmations + p.w.emails === 0, { result, w: p.w });
+      check("…and its hold is released before it returns (it lingered until it ran out)", hold() === "released", rowsOf("seat_holds"));
+      const again = await p.deliver();
+      check("…delivered again, nothing changes", again.stage === "reversed" && hold() === "released");
+    }
+    {
+      const p = payment("test", "pending_etransfer", ["pending_etransfer"]);
+      const result = await p.deliver();
+      check("the same with database rows a test payment never moves: its hold is released", result.stage === "reversed" && hold() === "released", rowsOf("seat_holds"));
+    }
+    {
+      const p = payment("test", "pending");
+      await p.deliver();
+      check("an ordinary test payment still releases its hold, as before", p.snapshot.rows[0][2] === "test_paid" && hold() === "released");
+    }
+    for (const reversal of ["refunded", "disputed"]) {
+      const p = payment("paid", reversal);
+      const result = await p.deliver();
+      check(`a live payment whose rows were ${reversal} first is left exactly as it was: nothing settled, its hold untouched`, result.stage === "reversed" && hold() === "held" && p.w.credits + p.w.invites + p.w.confirmations + p.w.emails === 0, rowsOf("seat_holds"));
+    }
+    {
+      const p = payment("paid", "pending");
+      await p.deliver();
+      check("a live payment's hold still becomes a paid seat", p.snapshot.rows[0][2] === "paid" && hold() === "paid");
+    }
   }
 
   console.log("\nWiring");
