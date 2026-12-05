@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { recordEtransferIntent } from "@/lib/cohortActions";
-import { getCohortById } from "@/lib/cohortsDb";
+import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import {
   COHORT_FULL_ERROR,
   RECORDS_UNAVAILABLE_ERROR,
@@ -282,7 +282,8 @@ export async function POST(req: NextRequest) {
         // stood) with the try, before any invite row, email or Sheet write.
         const closed = await closedSinceHold({
           cohortId: cohort.id,
-          readCohort: getCohortById,
+          // Tells a failed read from a cohort that is gone (backlog #110).
+          readCohort: readCohortOrThrow,
           giveBack: async () => {
             const taken = unrecordedHoldIds;
             unrecordedHoldIds = [];

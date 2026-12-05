@@ -149,6 +149,21 @@ export async function getCohortById(id: string): Promise<Cohort | undefined> {
 }
 
 /**
+ * One cohort, read for the payment routes' second look (closedSinceHold,
+ * src/lib/enrollGate.ts; backlog #110): the cohort, null when no such cohort
+ * exists, and a throw when the read itself failed. getCohortById above
+ * answers undefined for both, which is right for its callers and is left
+ * as it is; here a failed read must not be taken for a closed cohort.
+ */
+export async function readCohortOrThrow(id: string): Promise<Cohort | null> {
+  if (!supabaseConfigured()) throw new Error("Cohort read failed: not configured");
+  const supabase = createServiceClient();
+  const { data, error } = await supabase.from("cohorts").select("*").eq("id", id).maybeSingle();
+  if (error) throw new Error(`Cohort read failed: ${error.code ?? "unknown"}`);
+  return data ? mapRowToCohort(data as CohortRow) : null;
+}
+
+/**
  * Publicly listed cohorts (program pages, homepage grid): public visibility,
  * inviting or confirmed, start date not in the past. Draft and cancelled
  * cohorts never render publicly.

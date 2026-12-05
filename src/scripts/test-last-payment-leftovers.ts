@@ -7,7 +7,7 @@
 // no network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
-import { rowsOf, setFlagsMigrated, setMigrated, setRpcFailure, setTables, setWriteFailure } from "./stub-seat-db";
+import { rowsOf, setFlagsMigrated, setMigrated, setReadFailure, setRpcFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
@@ -20,7 +20,8 @@ import { paidSeatRows } from "../lib/seatCount";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
 import { linkSeatHold, markSeatHoldsPaid, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
-import { paymentRowsToMove } from "../lib/enrollGate";
+import { closedSinceHold, paymentRowsToMove, RECORDS_UNAVAILABLE_ERROR } from "../lib/enrollGate";
+import { getCohortById, readCohortOrThrow } from "../lib/cohortsDb";
 import { creditsForSeats } from "../lib/assessmentCredit";
 import { listOpenPaymentFlags } from "../lib/paymentFlagsDb";
 import {
@@ -643,6 +644,58 @@ async function main() {
     check("e-transfer: the same refusal", etRefusal > at(et, "holdSeatsForPayment(seatHoldStore"));
     check("…before any invite row, email, Sheet write or enrollment row", etRefusal !== -1 && etRefusal < at(et, "recordEtransferIntent({") && etRefusal < at(et, "saveEnrollmentToSupabase({"));
     check("neither route goes on from a failed claim as if holds were off", !/hold\.status === "off"/.test(card + et) && (card.match(refusal) ?? []).length === 1 && (et.match(refusal) ?? []).length === 1);
+  }
+
+  console.log("\n10. The second look: a read that fails says try again, a closed cohort says what the gate says");
+  {
+    setMigrated(true);
+    const seed = (status: string) =>
+      setTables({ cohorts: [cohortRow("c10", { status, start_date: "2099-01-04" })], cohort_invites: [], participants: [], enrollments: [], seat_holds: [], assessment_bookings: [], payment_flags: [] });
+    /** A family's request as the routes run it: the claim, then the second look with the routes' own reader. */
+    const request = async () => {
+      const hold = await holdSeatsForPayment(seatHoldStore, { cohortId: "c10", email: "parent@example.com", kind: "card", seatKeys: seatKeys([{ name: "Leo Reyes" }]), capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) });
+      const ids = hold.status === "held" ? hold.seats.map((s) => s.id) : [];
+      let ticketBack = 0;
+      const refusal = await quiet(() => closedSinceHold({ cohortId: "c10", readCohort: readCohortOrThrow, giveBack: () => releaseSeatHolds(ids), releaseTicket: async () => void (ticketBack += 1) }));
+      return { held: hold.status === "held", refusal, ticketBack, live: rowsOf("seat_holds").filter((h) => h.status === "held").length };
+    };
+
+    seed("inviting");
+    const open = await request();
+    check("an open cohort read fine: the payment goes on with its hold", open.held && open.refusal === null && open.ticketBack === 0 && open.live === 1, open);
+
+    seed("inviting");
+    setReadFailure((table) => (table === "cohorts" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+    const failed = await request();
+    setReadFailure(null);
+    check("the cohort can't be read again: 503 and the records line, try again (it said \"Cohort not found.\")", failed.held && failed.refusal?.status === 503 && failed.refusal.error === RECORDS_UNAVAILABLE_ERROR && failed.refusal.error.startsWith("Couldn't reach the enrollment records"), failed.refusal);
+    check("…the hold it had just taken and the try are given back", failed.live === 0 && failed.ticketBack === 1, failed);
+    check("…and the cohort itself is untouched: still open", rowsOf("cohorts")[0].status === "inviting");
+
+    for (const status of ["draft", "cancelled", "running", "completed"]) {
+      seed(status);
+      const closed = await request();
+      check(`a cohort read fine but now ${status} keeps the gate's answer: "Cohort not found." (404), hold and try given back`, closed.held && closed.refusal?.status === 404 && closed.refusal.error === "Cohort not found." && closed.live === 0 && closed.ticketBack === 1, closed);
+    }
+    seed("inviting");
+    const gone = await quiet(() => closedSinceHold({ cohortId: "nope", readCohort: readCohortOrThrow, giveBack: async () => {}, releaseTicket: async () => {} }));
+    check("a cohort that is gone is the gate's 404 too, not a records failure", gone?.status === 404 && gone.error === "Cohort not found.", gone);
+
+    // The reader itself, beside the one every other caller keeps.
+    seed("inviting");
+    check("the reader answers the cohort, and null for none", (await readCohortOrThrow("c10"))?.id === "c10" && (await readCohortOrThrow("nope")) === null);
+    setReadFailure((table) => (table === "cohorts" ? { code: "08006", message: "connection failure" } : null));
+    let threw = false;
+    await readCohortOrThrow("c10").catch(() => void (threw = true));
+    const quietRead = await quiet(() => getCohortById("c10"));
+    setReadFailure(null);
+    check("a failed read throws there, where getCohortById still answers undefined for its other callers", threw && quietRead === undefined);
+
+    for (const path of ["src/app/api/checkout/route.ts", "src/app/api/enroll/etransfer/route.ts"]) {
+      const route = read(path);
+      const lookAt = route.indexOf("await closedSinceHold({");
+      check(`${path.includes("checkout") ? "card" : "e-transfer"}: the second look reads with it and answers with the look's own status`, lookAt > 0 && route.slice(lookAt, lookAt + 400).includes("readCohort: readCohortOrThrow,") && route.slice(lookAt, lookAt + 900).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });"));
+    }
   }
 
   console.log("\nWiring");

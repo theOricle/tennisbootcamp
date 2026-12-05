@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CARD_PAYMENT_UNAVAILABLE, cardPaymentIsLive, createCheckoutSession, paymentRail } from "@/lib/payments";
 import { saveEnrollmentToSupabase } from "@/lib/supabase/enrollmentActions";
-import { getCohortById } from "@/lib/cohortsDb";
+import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import { creditsForSeats } from "@/lib/assessmentCredit";
 import { findInviteRefByToken } from "@/lib/cohortActions";
 import {
@@ -390,7 +390,8 @@ export async function POST(req: NextRequest) {
         // before any row, coupon or Stripe session exists.
         const closed = await closedSinceHold({
           cohortId: cohort.id,
-          readCohort: getCohortById,
+          // Tells a failed read from a cohort that is gone (backlog #110).
+          readCohort: readCohortOrThrow,
           giveBack: async () => {
             const taken = heldSeatIds;
             heldSeatIds = [];

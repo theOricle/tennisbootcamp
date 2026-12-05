@@ -46,7 +46,7 @@ import { moveCohortOpening, reopenCohort, setCohortStatus, updateCohort } from "
 import { isCohortPublic } from "../lib/cohortVisibility";
 import { holdSeatsForPayment, seatKeys, type SeatHoldKind } from "../lib/seatHolds";
 import { countLiveSeatHolds, giveBackSeatHolds, releaseSeatHolds, seatHoldStore } from "../lib/seatHoldsDb";
-import { closedSinceHold } from "../lib/enrollGate";
+import { closedSinceHold, RECORDS_UNAVAILABLE_ERROR } from "../lib/enrollGate";
 import { getCohortById } from "../lib/cohortsDb";
 import type { Cohort, CohortDbStatus } from "../types/cohort";
 
@@ -232,11 +232,17 @@ async function main() {
       ["a completed cohort", async () => at("completed")],
       ["a cohort whose first class has started", async () => at("inviting", { startDate: "2026-12-06" }), "2026-12-06T16:30"],
       ["a cohort that isn't there", async () => undefined],
-      ["a cohort that can't be read", async () => Promise.reject(new Error("unreachable"))],
     ];
     for (const [name, readCohort, when] of CLOSED) {
       const closed = await look(readCohort, when);
       check(`…${name}: refused as the gate refuses a closed cohort, the holds and the try given back once`, closed.refusal?.status === 404 && closed.refusal.error === "Cohort not found." && closed.gaveBack === 1 && closed.ticket === 1, closed);
+    }
+
+    {
+      // Backlog #110: a read that fails is not a closed cohort. The holds and
+      // the try still go back, and the answer is "try again", not "not found".
+      const failed = await look(async () => Promise.reject(new Error("unreachable")));
+      check("…a cohort that can't be read: the holds and the try given back once, and the records line with a 503", failed.refusal?.status === 503 && failed.refusal.error === RECORDS_UNAVAILABLE_ERROR && failed.gaveBack === 1 && failed.ticket === 1, failed);
     }
 
     /** One family's payment request, in the routes' own steps: the claim, then the second look. */
@@ -376,7 +382,7 @@ async function main() {
     check(
       "the card route: the second look follows the claim, before any enrollment row, coupon or Stripe session",
       heldAt > 0 && lookAt > heldAt && lookAt < checkout.indexOf("await saveEnrollmentToSupabase({") && lookAt < checkout.indexOf("await createCheckoutSession({") &&
-        checkout.slice(lookAt, lookAt + 500).includes("readCohort: getCohortById,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await releaseSeatHolds(taken);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        checkout.slice(lookAt, lookAt + 500).includes("readCohort: readCohortOrThrow,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await releaseSeatHolds(taken);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
         checkout.slice(lookAt, lookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
     );
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
@@ -385,7 +391,7 @@ async function main() {
     check(
       "the e-transfer route: the second look follows the claim, before any invite row, email or Sheet write",
       eHeldAt > 0 && eLookAt > eHeldAt && eLookAt < etransfer.indexOf("await recordEtransferIntent({") && eLookAt < etransfer.indexOf("await saveEnrollmentToSupabase({") && eLookAt < etransfer.indexOf("await setEnrollmentStatusByEmail({") &&
-        etransfer.slice(eLookAt, eLookAt + 500).includes("readCohort: getCohortById,") && etransfer.slice(eLookAt, eLookAt + 500).includes("const taken = unrecordedHoldIds;\n            unrecordedHoldIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && etransfer.slice(eLookAt, eLookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        etransfer.slice(eLookAt, eLookAt + 500).includes("readCohort: readCohortOrThrow,") && etransfer.slice(eLookAt, eLookAt + 500).includes("const taken = unrecordedHoldIds;\n            unrecordedHoldIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && etransfer.slice(eLookAt, eLookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
         etransfer.slice(eLookAt, eLookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
     );
     const actions = read("src/lib/cohortActions.ts");
