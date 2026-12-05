@@ -43,6 +43,7 @@ import {
   reholdInvite,
   releaseInviteHold,
   releaseUntiedEtransferHolds,
+  untiedPlayerHoldKeys,
 } from "@/lib/seatHoldsDb";
 import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
@@ -1754,8 +1755,20 @@ export async function adminReleaseHold(
       .eq("payment_method", "etransfer");
     alone = ((others as { id: string }[] | null) ?? []).length === 0;
   }
+  // An invitation sent to an email alone names its player by name, while a
+  // family that sent the e-transfer signed in holds the seat under their
+  // player's id (backlog #110): that hold is this seat's too, and it was
+  // missed, so it went on counting after the release.
+  const byPlayerId =
+    seatKeysOf && !invite.participant_id
+      ? await untiedPlayerHoldKeys({ cohortId, email: invite.email, playerName: seatNameOf(invite) })
+      : [];
   if (seatKeysOf || alone) {
-    await releaseUntiedEtransferHolds({ cohortId, email: invite.email, seatKeys: seatKeysOf });
+    await releaseUntiedEtransferHolds({
+      cohortId,
+      email: invite.email,
+      seatKeys: seatKeysOf ? [...seatKeysOf, ...byPlayerId] : null,
+    });
   }
   revalidateCohortPages();
   return { ok: true };

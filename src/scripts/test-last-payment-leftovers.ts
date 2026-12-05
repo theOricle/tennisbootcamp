@@ -12,7 +12,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { adminMarkInvitePaid, adminRecordInviteCredit } from "../lib/cohortActions";
+import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, recordEtransferIntent } from "../lib/cohortActions";
+import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
+import { linkSeatHold, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
 import { creditsForSeats } from "../lib/assessmentCredit";
 import { listOpenPaymentFlags } from "../lib/paymentFlagsDb";
 import {
@@ -155,6 +157,76 @@ async function main() {
     const drawn = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "held" }));
     check("the invite's row shows it in the page's yellow, with the button still there", words(drawn).includes(CREDIT_HELD_BY_PAYMENT_LINE) && drawn.includes("border-yellow-400/30 bg-yellow-400/10") && drawn.includes(`>${RECORD_CREDIT_BUTTON}<`));
     check("the API hands the page the answer, and the line under \"Needs a look\" reads it", read("src/app/api/admin/cohorts/[id]/route.ts").includes("heldByPayment: result.heldByPayment === true") && /data\?\.heldByPayment === true\) \{\s*setNote\(CREDIT_HELD_BY_PAYMENT_LINE\);/.test(read("src/components/admin/PaymentFlags.tsx")));
+  }
+
+  console.log("\n2. The coach's release finds an email-only invite's untied hold, keyed by name or by player id");
+  {
+    const EMAIL = "parent@example.com";
+    const fixture = (capacity = 1) => ({
+      cohorts: [cohortRow("last", { payment_mode: "etransfer", capacity_max: capacity, capacity_min: 1 })],
+      // The coach invited an email alone: the invitation names no player of the account.
+      cohort_invites: [{ id: "i-maya", cohort_id: "last", email: EMAIL, status: "invited", token: "t-maya", expires_at: inMinutes(48 * 60).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: null, payment_note: null, paid_at: null, participant_id: null, user_id: null, player_name: null }],
+      participants: [
+        { id: "pM", account_id: "u1", full_name: "Maya Chen", relationship: "child" },
+        { id: "pS", account_id: "u1", full_name: "Sam Chen", relationship: "child" },
+      ],
+      enrollments: [], assessment_bookings: [], cohort_sessions: [], seat_holds: [], payment_flags: [],
+    });
+    const take = (player: { participantId?: string; name?: string }, capacity = 1, email = EMAIL) =>
+      holdSeatsForPayment(seatHoldStore, { cohortId: "last", email, kind: "etransfer", seatKeys: seatKeys([player]), capacityMax: capacity, paidSeats: 0, expiresAt: inMinutes(48 * 60), inviteIds: ["i-maya"] });
+    const failTie = () => setWriteFailure((table, op) => (table === "seat_holds" && op === "update" ? { code: "57014", message: "timeout" } : null));
+    const heldKeys = () => rowsOf("seat_holds").filter((h) => h.status === "held").map((h) => `${h.email}:${h.seat_key}`).sort();
+
+    // The family signs in and chooses "I've sent the e-transfer" for their
+    // own player: the hold is keyed by the player's id. The claim's own tie
+    // to the invitation is undone here to stand for the case the release is
+    // for: a hold that was never tied.
+    setMigrated(true);
+    setTables(fixture());
+    const hold = await take({ participantId: "pM", name: "Maya Chen" });
+    const sent = await quiet(() => recordEtransferIntent({ cohortId: "last", contactEmail: EMAIL, participantName: "Maya Chen", participantId: "pM", inviteToken: "t-maya", accountId: "u1" }));
+    rowsOf("seat_holds")[0].invite_id = null;
+    failTie();
+    if (hold.status === "held" && sent.ok) await quiet(() => linkSeatHold(hold.seats[0].id, { inviteId: sent.inviteId, expiresAt: sent.inviteExpiresAt }));
+    setWriteFailure(null);
+    const invite = rowsOf("cohort_invites")[0];
+    check("the transfer landed on the email-only invitation, which names the player by name only", sent.ok && sent.inviteId === "i-maya" && invite.participant_id == null && invite.player_name === "Maya Chen" && invite.payment_method === "etransfer", invite);
+    check("the hold is keyed by the player's id, with no invite on it", JSON.stringify(heldKeys()) === JSON.stringify([`${EMAIL}:p:pM`]) && rowsOf("seat_holds")[0].invite_id == null, rowsOf("seat_holds"));
+    const released = await quiet(() => adminReleaseHold("last", "i-maya"));
+    check("the coach's release frees it (looked up by name alone, it went on holding the last spot)", released.ok && heldKeys().length === 0 && rowsOf("seat_holds")[0].status === "released", rowsOf("seat_holds"));
+    const next = await holdSeatsForPayment(seatHoldStore, { cohortId: "last", email: "second@example.com", kind: "etransfer", seatKeys: seatKeys([{ name: "Leo Park" }]), capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(48 * 60) });
+    check("…so the next family gets the spot", next.status === "held", next);
+
+    // Signed out, the same family's hold is keyed by the typed name: still found.
+    setTables(fixture());
+    const typed = await take({ name: "Maya Chen" });
+    const sentTyped = await quiet(() => recordEtransferIntent({ cohortId: "last", contactEmail: EMAIL, participantName: "Maya Chen", inviteToken: "t-maya", accountId: null }));
+    rowsOf("seat_holds")[0].invite_id = null;
+    check("signed out, the hold is keyed by the typed name", typed.status === "held" && sentTyped.ok && JSON.stringify(heldKeys()) === JSON.stringify([`${EMAIL}:n:maya chen`]));
+    await quiet(() => adminReleaseHold("last", "i-maya"));
+    check("…and the release still frees it", heldKeys().length === 0);
+
+    // Nobody else's hold goes with it: a sibling's (by id), another
+    // family's player of the same name, and a player with a live e-transfer
+    // invitation of their own.
+    setTables({ ...fixture(4), participants: [...fixture().participants, { id: "pX", account_id: "u2", full_name: "Maya Chen", relationship: "child" }, { id: "pM2", account_id: "u1", full_name: "maya  chen", relationship: "child" }] });
+    rowsOf("cohort_invites").push({ id: "i-maya2", cohort_id: "last", email: EMAIL, status: "invited", token: "t-maya2", expires_at: inMinutes(48 * 60).toISOString(), invited_at: "2026-11-20T11:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: null, participant_id: "pM2", user_id: "u1", player_name: null });
+    const untied = (email: string, key: string) =>
+      rowsOf("seat_holds").push({ id: `00000000-0000-4000-8000-0000000000${rowsOf("seat_holds").length + 10}`, cohort_id: "last", email, seat_key: key, kind: "etransfer", status: "held", expires_at: inMinutes(48 * 60).toISOString(), paid_at: null, credit_booking_id: null, invite_id: null });
+    untied(EMAIL, "p:pM");
+    untied(EMAIL, "p:pS");
+    untied(EMAIL, "p:pM2");
+    untied("other@example.com", "p:pX");
+    rowsOf("cohort_invites")[0].payment_method = "etransfer";
+    rowsOf("cohort_invites")[0].player_name = "Maya Chen";
+    check("the look-up names this seat's player only", JSON.stringify(await untiedPlayerHoldKeys({ cohortId: "last", email: EMAIL, playerName: "Maya Chen" })) === JSON.stringify(["p:pM"]));
+    await quiet(() => adminReleaseHold("last", "i-maya"));
+    check("a sibling's hold, another family's, and a player's with their own invitation all stay", JSON.stringify(heldKeys()) === JSON.stringify(["other@example.com:p:pX", `${EMAIL}:p:pM2`, `${EMAIL}:p:pS`]), heldKeys());
+
+    check("a seat that names nobody looks nothing up by player", (await untiedPlayerHoldKeys({ cohortId: "last", email: EMAIL, playerName: " " })).length === 0);
+    setMigrated(false);
+    check("before migration 0014 there is no hold to find and nothing errors", (await untiedPlayerHoldKeys({ cohortId: "last", email: EMAIL, playerName: "Maya Chen" })).length === 0);
+    setMigrated(true);
   }
 
   console.log("\nWiring");
