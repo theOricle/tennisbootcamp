@@ -15,14 +15,17 @@
 //      fall in is run with the real functions, one placed between the
 //      other's steps; whichever goes second sees the other, both may refuse,
 //      and no order leaves a held seat on a draft. A cohort that can't be
-//      put back is reported as the draft it is.
+//      put back is reported as the draft it is;
+//   5. "no change" saves as no change: the start date is compared whole and
+//      the class slots trimmed, and both are stored trimmed, so what the
+//      edit guard compared is what the database holds, seat held or not.
 // No network, no Supabase, no Stripe, no inbox. Exits non-zero on any failure.
 
 import "./stub-server-only";
 import { rowsOf, setAfterQuery, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EDIT_ERRORS, OPENING_ERRORS, REOPEN_ERRORS, seatHeldOrPaid, type SeatRecords } from "../lib/cohortOpening";
+import { EDIT_ERRORS, OPENING_ERRORS, REOPEN_ERRORS, lockedChanges, seatHeldOrPaid, type SeatRecords } from "../lib/cohortOpening";
 import { moveCohortOpening, reopenCohort, updateCohort } from "../lib/cohortActions";
 import { holdSeatsForPayment, seatKeys, type SeatHoldKind } from "../lib/seatHolds";
 import { countLiveSeatHolds, giveBackSeatHolds, releaseSeatHolds, seatHoldStore } from "../lib/seatHoldsDb";
@@ -371,6 +374,54 @@ async function main() {
     const actions = read("src/lib/cohortActions.ts");
     const editAt = actions.indexOf("export async function updateCohort(");
     check("the edit guard says where it stands: one read, and an edit in that same instant is accepted", actions.slice(editAt, editAt + 1400).includes("that one instant is accepted (fix round 96b)"));
+  }
+
+  // ─── 5. "No change" saves as no change ─────────────────────────────────────
+  console.log("5. What the edit guard reads as no change is stored as the value already there");
+  {
+    const stored: Cohort = {
+      id: "c", programId: "bootcamps", locationId: "", label: "Winter A", startDate: "2099-01-04", endDate: "", weeks: 6,
+      sessions: [SUNDAY], capacityMin: 3, capacityMax: 6, priceCents: 21000, currency: "CAD", status: "upcoming", visibility: "public", dbStatus: "inviting",
+    };
+    check("the rule: a start date with anything after it is a change (its first ten characters read as none before)", lockedChanges(stored, { startDate: "2099-01-04 BC" }).join() === "startDate" && lockedChanges(stored, { startDate: "2099-01-04T00:00:00" }).join() === "startDate");
+    check("…the stored date, with or without spaces around it, is none", lockedChanges(stored, { startDate: "2099-01-04" }).length === 0 && lockedChanges(stored, { startDate: " 2099-01-04 " }).length === 0);
+    check("…a class slot with spaces around its day or times is none, and seconds on a time still read the same", lockedChanges(stored, { sessions: [{ day: "Sun ", start: " 16:00", end: "17:00 " }] }).length === 0 && lockedChanges(stored, { sessions: [{ day: "Sun", start: "16:00:00", end: "17:00:00" }] }).length === 0);
+    check("…a time with anything else after its minute is a change, never cut off", lockedChanges(stored, { sessions: [{ day: "Sun", start: "16:00 BC", end: "17:00" }] }).join() === "sessions" && lockedChanges(stored, { sessions: [{ day: "Sun", start: "16:00", end: "17:00x" }] }).join() === "sessions");
+
+    const paidSeat = { enrollments: [{ id: "e1", cohort_id: "c", contact_email: "walkin@example.com", participant_name: "Sam Lee", status: "paid" }] };
+    const classDays = async () => (await quiet(() => getCohortById("c")))?.sessions.map((s) => s.day).join() ?? "";
+
+    // A paid seat: an edit the guard reads as no change.
+    seed({}, paidSeat);
+    const spaced = await quiet(() => updateCohort("c", { label: "Winter A, evenings", startDate: " 2099-01-04 ", sessions: [{ day: "Sun ", start: " 16:00", end: "17:00 " }] as never }));
+    check("a paid seat: a form that sends the same date and class day with stray spaces saves (it is no change)", spaced.ok && cohortNow().label === "Winter A, evenings", spaced);
+    check("…and stores exactly what was there: the date and the slot, trimmed", cohortNow().start_date === "2099-01-04" && JSON.stringify(cohortNow().sessions) === JSON.stringify([SUNDAY]), cohortNow());
+    check("…so the paid cohort keeps its class day when it is read back (a day stored as \"Sun \" was dropped on read)", (await classDays()) === "Sun");
+
+    // A paid seat: an edit that only looked like no change.
+    for (const [name, edit] of [
+      ["a start date with \"BC\" after it", { startDate: "2099-01-04 BC" }],
+      ["a class time with \"BC\" after it", { sessions: [{ day: "Sun", start: "16:00 BC", end: "17:00" }] }],
+    ] as const) {
+      seed({}, paidSeat);
+      const before = JSON.stringify(cohortNow());
+      const result = await quiet(() => updateCohort("c", { ...(edit as object), label: "Renamed" } as never));
+      check(`a paid seat: ${name} is refused as the change it is, and nothing is written`, !result.ok && String(result.error).startsWith("A player holds or has paid for a seat, so ") && JSON.stringify(cohortNow()) === before, result);
+    }
+
+    // No seat: the same trimming, so the stored value is the compared one.
+    seed();
+    const free = await quiet(() => updateCohort("c", { startDate: " 2099-01-11 ", sessions: [{ day: " Sat", start: "12:00 ", end: " 13:00" }] as never }));
+    check("no seat held: a new date and class day save trimmed too", free.ok && cohortNow().start_date === "2099-01-11" && JSON.stringify(cohortNow().sessions) === JSON.stringify([{ day: "Sat", start: "12:00", end: "13:00" }]), cohortNow());
+    check("…and the class day is there when the cohort is read back", (await classDays()) === "Sat");
+    seed();
+    const other = await quiet(() => updateCohort("c", { label: "  Winter B  ", locationLabel: " Court 3 " }));
+    check("every other field saves as it was sent, as before", other.ok && cohortNow().label === "  Winter B  " && cohortNow().location_label === " Court 3 ", cohortNow());
+
+    const actions = read("src/lib/cohortActions.ts");
+    const editAt = actions.indexOf("export async function updateCohort(");
+    const body = actions.slice(editAt, actions.indexOf("\n}\n", editAt));
+    check("updateCohort stores the date and the slots through the guard's own trimming, after the guard", body.includes("patch.start_date = storedStartDate(input.startDate);") && body.includes("patch.sessions = storedSlots(input.sessions);") && body.indexOf("await editRefusal({") < body.indexOf("storedStartDate("));
   }
 
   console.log(failed === 0 ? "\nAll cohort-status fix-round checks passed." : `\n${failed} check(s) failed.`);

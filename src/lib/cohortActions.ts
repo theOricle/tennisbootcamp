@@ -90,6 +90,8 @@ import {
   markPaidRefusal,
   runOpeningMove,
   runReopen,
+  storedSlots,
+  storedStartDate,
   type OpeningResult,
   type ReopenResult,
   type SeatRecords,
@@ -2445,9 +2447,11 @@ export async function updateCohort(
   if (input.levelMin !== undefined) patch.level_min = input.levelMin;
   if (input.levelMax !== undefined) patch.level_max = input.levelMax;
   if (input.locationLabel !== undefined) patch.location_label = input.locationLabel;
-  if (input.startDate != null) patch.start_date = input.startDate;
+  // Stored trimmed, as the guard above compared them (fix round 96b): what
+  // it read as no change is saved as the value already there.
+  if (input.startDate != null) patch.start_date = storedStartDate(input.startDate);
   if (input.weeks != null) patch.weeks = input.weeks;
-  if (input.sessions != null) patch.sessions = input.sessions;
+  if (input.sessions != null) patch.sessions = storedSlots(input.sessions);
   if (input.priceCents != null) patch.price_cents = input.priceCents;
   if (input.capacityMin != null) patch.capacity_min = input.capacityMin;
   if (input.capacityMax != null) patch.capacity_max = input.capacityMax;

@@ -348,21 +348,54 @@ export type LockedEdit = {
   sessions?: readonly { day?: unknown; start?: unknown; end?: unknown }[] | null;
 };
 
-/** One class slot as a comparable word: its day and its times to the minute. */
+/**
+ * One class slot as a comparable word: its day and its times, each whole
+ * after trimming. A time sent with seconds ("16:00:00") reads as its minute;
+ * anything else after the minute is a change ("16:00 BC"), never cut off.
+ */
 function slotKey(slot: { day?: unknown; start?: unknown; end?: unknown }): string {
-  const time = (t: unknown) => String(t ?? "").trim().slice(0, 5);
+  const time = (t: unknown) => {
+    const text = String(t ?? "").trim();
+    return /^\d{1,2}:\d{2}:\d{2}$/.test(text) ? text.slice(0, -3) : text;
+  };
   return `${String(slot?.day ?? "").trim()}|${time(slot?.start)}|${time(slot?.end)}`;
+}
+
+/** A typed value without the spaces around it; anything else as it is. */
+function trimmed<T>(value: T): T {
+  return (typeof value === "string" ? value.trim() : value) as T;
+}
+
+/**
+ * The start date and the class slots as the admin's update stores them (fix
+ * round 96b): trimmed, the way lockedChanges compares them, so a value the
+ * guard read as "no change" is stored as the value already there. Before, a
+ * day sent as "Sun " passed the guard, was saved with its space, and the
+ * cohort then read back without that class day.
+ */
+export function storedStartDate<T>(startDate: T): T {
+  return trimmed(startDate);
+}
+export function storedSlots<T>(sessions: T): T {
+  if (!Array.isArray(sessions)) return sessions;
+  return sessions.map((slot) =>
+    slot && typeof slot === "object"
+      ? { ...slot, day: trimmed(slot.day), start: trimmed(slot.start), end: trimmed(slot.end) }
+      : slot
+  ) as T;
 }
 
 /**
  * The locked fields this edit would change, in LOCKED_FIELDS order. A field
  * sent with its stored value is no change (the edit form may send every
- * field); the class slots are compared as a set, whatever their order.
+ * field); the class slots are compared as a set, whatever their order. The
+ * start date is compared whole after trimming: "2027-01-10 BC" is a change,
+ * where its first ten characters alone read as none (fix round 96b).
  */
 export function lockedChanges(stored: Cohort, edit: LockedEdit): LockedField[] {
   const changed: LockedField[] = [];
   if (edit.visibility != null && String(edit.visibility) !== (stored.visibility ?? "")) changed.push("visibility");
-  if (edit.startDate != null && String(edit.startDate).trim().slice(0, 10) !== stored.startDate.slice(0, 10)) {
+  if (edit.startDate != null && String(edit.startDate).trim() !== stored.startDate.trim()) {
     changed.push("startDate");
   }
   if (edit.weeks != null && Number(edit.weeks) !== stored.weeks) changed.push("weeks");
