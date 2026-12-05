@@ -2312,6 +2312,33 @@ export async function reopenCohort(cohortId: string): Promise<ReopenResult> {
   );
 }
 
+/**
+ * A live card payment has settled onto this cohort: if it is a draft, open
+ * it again (backlog #110). A card payment can land after its hold ran out
+ * (the checkout closes at 31 minutes, the hold at 35, and a webhook whose
+ * first delivery failed is sent again later), and Back to draft can go
+ * through in that gap, since a pending row and a lapsed hold count as no
+ * seat. The paid seat then sat on a hidden draft, which the confirmation
+ * could flip straight to confirmed. A cohort with a paid seat is never a
+ * draft, the rule the admin guards keep (src/lib/cohortOpening.ts), so the
+ * draft goes back to open by a compare-and-set from draft: `reopened` for
+ * the one caller that moved it. A cancelled cohort is never reopened here:
+ * `cancelled`. Any other status, or a cohort that could not be read: null.
+ * Throws on a failed write, so the webhook's delivery is sent again.
+ * Nobody is emailed here; the webhook tells the coach.
+ */
+export async function reopenDraftForPayment(cohortId: string): Promise<"reopened" | "cancelled" | null> {
+  const cohort = await getCohortById(cohortId);
+  if (!cohort?.dbStatus) return null;
+  if (cohort.dbStatus === "cancelled") return "cancelled";
+  if (cohort.dbStatus !== "draft") return null;
+  const flip = await setCohortStatusIf(cohortId, "draft", "inviting");
+  if (flip.error) throw new Error(`Reopening a draft with a paid seat failed: ${flip.error}`);
+  if (!flip.moved) return null;
+  revalidateCohortPages();
+  return "reopened";
+}
+
 /** Compare-and-set: the cohort moves from `from` to `to` only while it still reads `from`. */
 async function setCohortStatusIf(
   id: string,

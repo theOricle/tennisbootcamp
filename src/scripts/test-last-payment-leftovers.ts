@@ -12,7 +12,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, cohortMembers, maybeConfirmCohort, paidSeatsByCohort, paidSeatsIn, recordEtransferIntent } from "../lib/cohortActions";
+import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, cohortMembers, maybeConfirmCohort, paidSeatsByCohort, paidSeatsIn, recordEtransferIntent, reopenDraftForPayment } from "../lib/cohortActions";
+import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from "../lib/supabase/enrollmentActions";
+import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies";
 import { paidSeatCount, paidSeatList } from "../lib/paidSeats";
 import { paidSeatRows } from "../lib/seatCount";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
@@ -421,6 +423,170 @@ async function main() {
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("the sign-up steps' \"Back\" is the outline too", /className=\{buttonClass\("secondary", "compact"\)\}\s*>\s*Back\s*<\/button>/.test(wizard));
     check("the outline keeps a 44px target, the focus ring and a disabled look for \"Back\"", /min-h-\[44px\]/.test(OUTLINE) && /focus-visible:ring-\[#B4E655\]\/50/.test(OUTLINE) && /disabled:opacity-50/.test(OUTLINE));
+  }
+
+  console.log("\n8. A card payment that settles onto a cohort that is not open");
+  {
+    const EMAIL = "parent@example.com";
+    const TYPED = '<b>Leo</b> "Reyes" & Co';
+    /**
+     * One card payment whose hold ran out before it landed, settled by the
+     * real steps on the rows in memory: the real status check and reopen,
+     * the real confirmation, the real claim, and the coach's email as the
+     * webhook builds it (kept here, never sent).
+     */
+    function payment(outcome: "paid" | "test", status: string, min = 3, withRows = true) {
+      setMigrated(true);
+      setFlagsMigrated(true);
+      setTables({
+        cohorts: [cohortRow("c8", { status, capacity_min: min, label: "Winter <A>" })],
+        cohort_invites: [],
+        participants: [],
+        enrollments: [
+          // `withRows` false: a checkout that saved no database rows, so the Sheet row is the payment's claim.
+          { id: "e-leo", cohort_id: "c8", contact_email: EMAIL, participant_name: TYPED, status: withRows ? "pending" : "paid", created_at: "2026-11-20T10:00:00.000Z" },
+          { id: "e-old", cohort_id: "c8", contact_email: "first@example.com", participant_name: "Ivy Stone", status: min === 2 ? "paid" : "pending", created_at: "2026-11-19T10:00:00.000Z" },
+        ],
+        cohort_sessions: [],
+        seat_holds: [],
+        assessment_bookings: [],
+        payment_flags: [],
+      });
+      const snapshot = { header: ["cohort_id", "contact_email", "status"], rows: [["c8", EMAIL, "pending"]] };
+      const sent: ReturnType<typeof buildPaidOntoClosedCohortAdminEmail>[] = [];
+      const w = { account: 0, reopenAsked: 0 };
+      const deps: SettlementDeps = {
+        readEnrollmentStatuses: enrollmentStatuses,
+        flipSheetRows: async (params) => {
+          const plan = paymentRowsToMove(snapshot, { ...params, ...(params.guardReversed ? { reversedUnless: params.to } : {}) });
+          if (plan.reversed) return { moved: [], own: plan.own, unresolved: plan.unresolved, reversed: true };
+          for (const n of plan.rows) snapshot.rows[n - 2][2] = params.to;
+          return { moved: plan.rows, own: plan.own, unresolved: plan.unresolved };
+        },
+        settleHolds: async () => {},
+        applyCredit: async () => {},
+        recordSheetCredit: async () => {},
+        requiresInvite: async () => false,
+        settleInvite: async () => null,
+        flagDuplicate: async () => {},
+        moveEnrollments: setEnrollmentStatusByIds,
+        emailUnmatched: async () => {},
+        notifyAccount: async () => void (w.account += 1),
+        // As src/app/api/webhooks/stripe/route.ts wires them.
+        reopenIfDraft: () => {
+          w.reopenAsked += 1;
+          return reopenDraftForPayment("c8");
+        },
+        emailClosedCohort: async ({ reopened }) => {
+          const playerNames = await participantNamesOf(["e-leo"]).catch(() => []);
+          sent.push(buildPaidOntoClosedCohortAdminEmail({ sessionId: "cs_live_late", cohortLabel: "Winter <A>", cohortId: "c8", payerEmail: EMAIL, playerNames, reopened }));
+        },
+        confirmCohort: () => maybeConfirmCohort("c8"),
+        log: () => {},
+        warn: () => {},
+      };
+      const input: SettlementInput = { sessionId: "cs_live_late", outcome, cohortId: "c8", contactEmail: EMAIL, sheetRows: [2], enrollmentIds: withRows ? ["e-leo"] : [], creditBookingIds: [], perCreditCents: 0, participantIds: [], holdIds: [] };
+      return { w, sent, snapshot, deliver: () => quiet(() => settleEnrollmentPayment(deps, input)) };
+    }
+    const cohortStatus = () => String(rowsOf("cohorts")[0].status);
+    const leo = () => String(rowsOf("enrollments").find((r) => r.id === "e-leo")?.status);
+
+    // A live payment onto a draft.
+    {
+      const p = payment("paid", "draft");
+      const first = await p.deliver();
+      check("a live payment onto a draft: the money and the paid records land as today", first.stage === "settled" && leo() === "paid" && p.snapshot.rows[0][2] === "paid" && p.w.account === 1, { first, leo: leo() });
+      check("…and the cohort is open again, not a hidden draft with a paid spot", cohortStatus() === "inviting", cohortStatus());
+      check("…the coach is emailed once: which cohort, which player, and that it was opened again", p.sent.length === 1 && p.sent[0].subject === `Paid onto a draft, opened again: ${TYPED}, Winter <A>` && p.sent[0].text.includes(`${TYPED} paid by card for Winter <A> while it was a draft.`) && p.sent[0].text.includes("The site opened it again") && p.sent[0].text.includes("/admin/cohorts/c8"), p.sent.map((e) => e.subject));
+      const again = await p.deliver();
+      check("delivered again: nothing moves and no second email", again.stage === "redelivery" && cohortStatus() === "inviting" && p.sent.length === 1 && p.w.account === 1);
+      check("one paid spot under a minimum of three: open, not confirmed", (await paidSeatsIn("c8")) === 1 && cohortStatus() === "inviting");
+    }
+    {
+      const p = payment("paid", "draft", 2);
+      await p.deliver();
+      check("when that spot meets the minimum, the reopened cohort confirms as usual, with its class dates", cohortStatus() === "confirmed" && rowsOf("cohort_sessions").length > 0 && p.sent.length === 1 && p.sent[0].subject.startsWith("Paid onto a draft, opened again"), { status: cohortStatus(), sessions: rowsOf("cohort_sessions").length });
+    }
+    {
+      // The first delivery stopped right after its claim: the retry finishes it, email included.
+      const p = payment("paid", "draft");
+      await setEnrollmentStatusByIds(["e-leo"], ["pending"], "paid");
+      p.snapshot.rows[0][2] = "paid";
+      const retry = await p.deliver();
+      check("a delivery that stopped after its claim is finished by the retry: reopened, and the coach told", retry.stage === "redelivery" && cohortStatus() === "inviting" && p.sent.length === 1 && p.w.account === 0, { retry, status: cohortStatus(), sent: p.sent.length });
+    }
+    {
+      // The write fails: the delivery is sent again, and nothing is said until it lands.
+      const p = payment("paid", "draft");
+      setWriteFailure((table, op) => (table === "cohorts" && op === "update" ? { code: "57014", message: "timeout" } : null));
+      let threw = false;
+      await p.deliver().catch(() => void (threw = true));
+      setWriteFailure(null);
+      check("a reopen that fails to write sends the delivery back to Stripe, with the paid rows already in place", threw && leo() === "paid" && cohortStatus() === "draft" && p.sent.length === 0);
+      await p.deliver();
+      check("…and the next delivery opens it and tells the coach, once", cohortStatus() === "inviting" && p.sent.length === 1);
+    }
+
+    {
+      // The same failure on a payment with no database rows, whose later
+      // steps still run: the confirmation must not flip the draft straight
+      // to confirmed while the reopen is unsettled.
+      const p = payment("paid", "draft", 2, false);
+      let failures = 1;
+      setWriteFailure((table, op) => (table === "cohorts" && op === "update" && failures-- > 0 ? { code: "57014", message: "timeout" } : null));
+      let threw = false;
+      await p.deliver().catch(() => void (threw = true));
+      setWriteFailure(null);
+      check("a reopen that fails is never followed by a confirmation of the draft: it stays a draft until the next delivery", threw && cohortStatus() === "draft" && rowsOf("cohort_sessions").length === 0 && p.sent.length === 0, { threw, status: cohortStatus() });
+      await p.deliver();
+      check("…which opens it, tells the coach, and then confirms it at its minimum", cohortStatus() === "confirmed" && p.sent.length === 1 && p.sent[0].subject.startsWith("Paid onto a draft, opened again"), cohortStatus());
+    }
+
+    // A live payment onto a cancelled cohort.
+    {
+      const p = payment("paid", "cancelled", 1);
+      const first = await p.deliver();
+      check("a live payment onto a cancelled cohort: paid records land, and nothing reopens or confirms", first.stage === "settled" && leo() === "paid" && cohortStatus() === "cancelled" && rowsOf("cohort_sessions").length === 0, cohortStatus());
+      check("…the coach is emailed once, and told it stays cancelled and nothing was refunded", p.sent.length === 1 && p.sent[0].subject === `Paid onto a cancelled cohort: ${TYPED}, Winter <A>` && p.sent[0].text.includes("the cohort stays cancelled, and nothing has been refunded") && !p.sent[0].text.includes("opened it again"), p.sent.map((e) => e.subject));
+      await p.deliver();
+      await p.deliver();
+      check("delivered again, twice: still cancelled, still one email", cohortStatus() === "cancelled" && p.sent.length === 1);
+    }
+
+    // A test payment changes nothing and sends nothing.
+    for (const status of ["draft", "cancelled"]) {
+      const p = payment("test", status, 1);
+      const result = await p.deliver();
+      check(`a test payment onto a ${status} cohort: the cohort is not read, not moved, and nobody is emailed`, result.stage === "settled" && cohortStatus() === status && p.w.reopenAsked === 0 && p.sent.length === 0 && leo() === "test_paid", { result, status: cohortStatus(), w: p.w });
+    }
+
+    // An open or confirmed cohort is the ordinary payment: no email.
+    for (const status of ["inviting", "confirmed", "running"]) {
+      const p = payment("paid", status);
+      await p.deliver();
+      check(`a live payment onto a ${status} cohort is as before: no reopen, no email`, cohortStatus() === status && p.sent.length === 0 && leo() === "paid");
+    }
+    {
+      // Two deliveries at once on a draft: one caller moves it.
+      payment("paid", "draft");
+      const both = await quiet(() => Promise.all([reopenDraftForPayment("c8"), reopenDraftForPayment("c8")]));
+      check("of two deliveries at the same moment one reopens the draft, so one email", both.filter((r) => r === "reopened").length === 1 && cohortStatus() === "inviting", both);
+      check("a cohort that is not there is left alone", (await quiet(() => reopenDraftForPayment("nope"))) === null);
+    }
+
+    // The email: typed names escaped, plain words, no dash.
+    for (const reopened of [true, false]) {
+      const email = buildPaidOntoClosedCohortAdminEmail({ sessionId: "cs_<x>", cohortLabel: "Winter <A>", cohortId: "c8", payerEmail: "p<i>@example.com", playerNames: [TYPED, "Mia <script>alert(1)</script>"], reopened });
+      check(`the ${reopened ? "reopened" : "cancelled"} email escapes every typed value in its HTML`, !/<b>Leo<\/b>|<script>|Winter <A>|p<i>@|cs_<x>/.test(email.html) && email.html.includes("&lt;b&gt;Leo&lt;/b&gt;") && email.html.includes("Winter &lt;A&gt;") && email.html.includes("&lt;script&gt;"), email.html.slice(0, 200));
+      check("…names both players, keeps its subject to one line, and uses no dash or exclamation mark", email.text.includes(`${TYPED} and Mia <script>alert(1)</script> paid by card`) && !/[\r\n]/.test(email.subject) && noDash(email.text.replace(/https?:\S+/g, "")) && noDash(email.subject) && !email.text.includes("!"), email.subject);
+      check("…and says what the coach can do next", reopened ? email.text.includes("To close it after all, refund the payment in Stripe first, then take the cohort back to draft.") : email.text.includes("Refund the payment in Stripe, or reopen the cohort if it will run."));
+    }
+    const nameless = buildPaidOntoClosedCohortAdminEmail({ sessionId: "cs_1", cohortLabel: "Winter A", cohortId: "c8", payerEmail: EMAIL, playerNames: [null, " "], reopened: true });
+    check("with no name on the rows it names the payer's email instead", nameless.subject === `Paid onto a draft, opened again: ${EMAIL}, Winter A`);
+
+    const hook = read("src/app/api/webhooks/stripe/route.ts");
+    check("the webhook wires both: the fresh status check and the coach's email, with the rows' names", /reopenIfDraft: \(\) => reopenDraftForPayment\(cohortId\)/.test(hook) && /emailClosedCohort: async \(\{ reopened \}\) => \{[\s\S]{0,400}participantNamesOf\(paidEnrollmentIds\)[\s\S]{0,300}sendPaidOntoClosedCohortAdminEmail\(/.test(hook));
+    check("the sender never throws, and goes to the coach's inbox only", /export async function sendPaidOntoClosedCohortAdminEmail[\s\S]{0,500}try \{[\s\S]{0,400}deliver\(\{ to: INBOX, \.\.\.email \}\)[\s\S]{0,200}catch/.test(read("src/lib/email.ts")));
   }
 
   console.log("\nWiring");

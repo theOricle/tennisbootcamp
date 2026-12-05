@@ -71,6 +71,65 @@ ${adminUrl}`;
   return { subject, html: emailLayout(bodyHtml), text, adminUrl };
 }
 
+// Backlog #110: a card payment landed on a cohort that was not open. Its
+// hold had run out and the coach took the cohort back to draft, or cancelled
+// it, before the payment arrived. A draft is opened again by the site (a
+// cohort with a paid spot is never a draft); a cancelled cohort stays
+// cancelled. The payment and the paid spot are recorded either way, and the
+// site refunds nothing: the coach decides.
+
+export function buildPaidOntoClosedCohortAdminEmail(params: {
+  sessionId: string;
+  cohortLabel: string;
+  cohortId: string;
+  payerEmail: string;
+  /** The players on the payment, as the family typed them. */
+  playerNames: readonly (string | null | undefined)[];
+  /** true: it was a draft and is open again. false: it is cancelled and stays so. */
+  reopened: boolean;
+}): EmailBody & { adminUrl: string } {
+  const { sessionId, cohortLabel, cohortId, payerEmail, playerNames, reopened } = params;
+  const names = playerNames.map((n) => (n ?? "").trim()).filter(Boolean);
+  const who = names.length > 0 ? names.join(" and ") : payerEmail || "A player";
+  const adminUrl = `${BASE_URL}/admin/cohorts/${cohortId}`;
+  const subject = oneLine(
+    reopened ? `Paid onto a draft, opened again: ${who}, ${cohortLabel}` : `Paid onto a cancelled cohort: ${who}, ${cohortLabel}`
+  );
+  const lead = reopened
+    ? `${who} paid by card for ${cohortLabel} while it was a draft.`
+    : `${who} paid by card for ${cohortLabel}, which is cancelled.`;
+  const what = reopened
+    ? "The site opened it again, because a cohort with a paid spot is never a draft. The payment was started while the cohort was open and landed after it went back to draft. The spot is paid and counted, and the cohort confirms as usual once its paid spots reach the minimum."
+    : "The payment was started before the cohort was cancelled and landed after. The payment and the paid spot are recorded, the cohort stays cancelled, and nothing has been refunded.";
+  const next = reopened
+    ? "To close it after all, refund the payment in Stripe first, then take the cohort back to draft."
+    : "Refund the payment in Stripe, or reopen the cohort if it will run. The family was sent the usual enrolled email and has not been told the cohort is cancelled.";
+  const payer = payerEmail || "not given";
+
+  const bodyHtml = `
+    <p style="margin:0 0 4px;font-size:16px;font-weight:600;color:#fff;">${escapeHtml(lead)}</p>
+    <p style="margin:0 0 12px;font-size:14px;color:${INK_BODY};">${what}</p>
+    <p style="margin:0 0 16px;font-size:14px;color:${INK_BODY};">${next}</p>
+    <p style="margin:0;font-size:14px;color:${INK_BODY};">Paid from: ${escapeHtml(payer)}</p>
+    <p style="margin:0;font-size:14px;color:${INK_BODY};">Stripe session: ${escapeHtml(sessionId)}</p>
+    ${limeButton(adminUrl, "Open the cohort →")}
+  `;
+
+  const text = `${lead}
+
+${what}
+
+${next}
+
+Paid from: ${payer}
+Stripe session: ${sessionId}
+Cohort: ${cohortLabel}
+
+${adminUrl}`;
+
+  return { subject, html: emailLayout(bodyHtml), text, adminUrl };
+}
+
 // Backlog #108: an assessment was paid for after its 15-minute hold had run
 // out, and another player had taken the time. The money is kept, nobody is
 // booked, and nothing is refunded by the site. Before, nobody was told. Now
