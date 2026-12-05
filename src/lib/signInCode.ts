@@ -167,11 +167,14 @@ export const CODE_COPY = {
 
   incomplete: "Enter the 6 digits from your app.",
   wrong: "That code didn't match. Enter the newest code from your app, or email info@tennisbootcamp.ca.",
-  // The set-up page's own line: opening the page again (a reload, a second
-  // tab) makes a new QR, and an entry scanned from the earlier one never
-  // matches.
+  // The set-up page's own line. A mistype comes first: enter the newest code.
+  // Then the page's own case: opening it again (a reload, a second tab) makes
+  // a new QR and key, and an entry added from the earlier ones never matches.
+  // The page asks for the key to be saved, so after a reopen a saved key is
+  // the earlier one: the line points at the key above, never a saved one.
+  // "Above" holds because the QR and the key sit over the field (pinned).
   setupWrong:
-    "That code didn't match. If you opened this page again, delete the earlier Tennis Bootcamp entry in your app and scan this code, or email info@tennisbootcamp.ca.",
+    "That code didn't match. Enter the newest code from your app. If you reopened this page, delete the earlier Tennis Bootcamp entry in your app, then scan the QR code or type the key above. Still no match? Email info@tennisbootcamp.ca.",
   expired: "That code expired. Enter the newest code from your app, or email info@tennisbootcamp.ca.",
   rateLimited: "Too many tries in a row. Wait a minute, then try again, or email info@tennisbootcamp.ca.",
   signedOut: "Your sign-in timed out. Sign in again, or email info@tennisbootcamp.ca.",
@@ -240,11 +243,13 @@ export function secretGroups(secret: string | null | undefined): string[] {
 const SVG_DATA_PREFIX = "data:image/svg+xml;utf-8,";
 
 /**
- * What may stand before the drawing: an XML prolog, then comments. Supabase's
- * QR opens with both (`<?xml version="1.0"?>`, then a generator comment).
- * Anything else before `<svg` (a doctype, another element, text) is refused.
+ * What may stand before the drawing: an XML declaration, then comments.
+ * Supabase's QR opens with both (`<?xml version="1.0"?>`, then a generator
+ * comment). The declaration is `<?xml` followed by whitespace, so no other
+ * processing instruction passes as one (`<?xml-stylesheet …?>`). Anything
+ * else before `<svg` (a doctype, another element, text) is refused.
  */
-const SVG_DOCUMENT = /^(?:<\?xml[^<>]*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<svg[\s>]/;
+const SVG_DOCUMENT = /^(?:<\?xml\s[^<>]*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<svg[\s>]/;
 
 /**
  * Supabase hands the QR over as an SVG data URL with the markup unescaped.
