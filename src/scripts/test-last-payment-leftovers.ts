@@ -12,7 +12,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, recordEtransferIntent } from "../lib/cohortActions";
+import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, cohortMembers, maybeConfirmCohort, paidSeatsByCohort, paidSeatsIn, recordEtransferIntent } from "../lib/cohortActions";
+import { paidSeatCount, paidSeatList } from "../lib/paidSeats";
+import { paidSeatRows } from "../lib/seatCount";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
 import { linkSeatHold, markSeatHoldsPaid, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
@@ -308,6 +310,83 @@ async function main() {
       await p.deliver();
       check("a live payment's hold still becomes a paid seat", p.snapshot.rows[0][2] === "paid" && hold() === "paid");
     }
+  }
+
+  console.log("\n5. Two children with one name, each paid by card with no invitation, are two spots");
+  {
+    const EMAIL = "parent@example.com";
+    const paidRow = (name: string | null, over: Record<string, unknown> = {}) => ({ contact_email: EMAIL, participant_name: name, status: "paid", ...over });
+    const twins = [paidRow("Alex Kim"), paidRow(" alex  kim ")];
+    check("two paid rows in one name, no invitation: two spots (they counted as one)", paidSeatCount([], twins) === 2, paidSeatCount([], twins));
+    check("…each listed once, in the name the family typed", paidSeatList([], twins).map((s) => `${s.email}:${s.participantName}`).join() === `${EMAIL}:Alex Kim,${EMAIL}:Alex Kim`, paidSeatList([], twins));
+    check("a sibling beside them is a third, never counted twice", paidSeatCount([], [...twins, paidRow("Mia Kim")]) === 3);
+    check("three children with one name are three", paidSeatCount([], [...twins, paidRow("Alex Kim")]) === 3);
+    check("another family's child of the same name is their own spot", paidSeatCount([], [...twins, paidRow("Alex Kim", { contact_email: "other@example.com" })]) === 3);
+    check("a test payment, a pending row and a refunded row in that name are no spot", paidSeatCount([], [...twins, paidRow("Alex Kim", { status: "test_paid" }), paidRow("Alex Kim", { status: "pending" }), paidRow("Alex Kim", { status: "refunded" })]) === 2);
+    check("two rows with no name typed are two spots as well", paidSeatCount([], [paidRow(null), paidRow("  ")]) === 2);
+
+    // What an invitation accounts for is unchanged.
+    const invite = (playerName: string | null, over: Record<string, unknown> = {}) => ({ email: EMAIL, status: "paid", playerName, ...over });
+    check("one invited child whose sign-up was saved twice is still one spot", paidSeatCount([invite("Alex Kim")], twins) === 1);
+    check("two invited children with one name and a row each are still two", paidSeatCount([invite("Alex Kim"), invite("Alex Kim")], twins) === 2);
+    check("an invitation that names nobody is one of the twins' rows, not a third spot", paidSeatCount([invite(null)], twins) === 2);
+    check("…two of them are the two rows", paidSeatCount([invite(null), invite(null)], twins) === 2);
+    check("…and a third is a spot of its own", paidSeatCount([invite(null), invite(null), invite(null)], twins) === 3);
+    check("a nameless e-transfer mark that moved no row is a spot beside the twins", paidSeatCount([invite(null, { ownSeat: true })], twins) === 3);
+    check("an invited sibling and the twins: three", paidSeatCount([invite("Mia Kim")], [...twins, paidRow("Mia Kim")]) === 3);
+
+    // Everywhere the count and the minimum read, on the database's own rows.
+    const enrollment = (id: string, name: string, status = "paid", cohort = "tw") => ({ id, cohort_id: cohort, contact_email: EMAIL, participant_name: name, status, created_at: "2026-11-20T10:00:00.000Z" });
+    const seed = (status: string, min: number) =>
+      setTables({
+        cohorts: [cohortRow("tw", { capacity_min: min, capacity_max: 2, status })],
+        cohort_invites: [],
+        participants: [],
+        enrollments: [enrollment("e-1", "Alex Kim"), enrollment("e-2", "Alex Kim"), enrollment("e-x", "Alex Kim", "paid", "other")],
+        cohort_sessions: [],
+        seat_holds: [],
+        assessment_bookings: [],
+        payment_flags: [],
+      });
+    setMigrated(true);
+    seed("inviting", 2);
+    check("the coach's \"x/y paid to run\" reads 2", (await paidSeatsIn("tw")) === 2 && (await paidSeatsByCohort(["tw", "other"])).get("tw") === 2, await paidSeatsIn("tw"));
+    check("…and the group's members are two players", (await cohortMembers("tw")).length === 2);
+    check("no row moved and none was counted for another group", rowsOf("enrollments").map((r) => `${r.id}:${r.cohort_id}:${r.status}`).join() === "e-1:tw:paid,e-2:tw:paid,e-x:other:paid" && (await paidSeatsIn("other")) === 1);
+    await quiet(() => maybeConfirmCohort("tw"));
+    check("a group whose minimum is two confirms on the twins (it stayed open, one short)", rowsOf("cohorts")[0].status === "confirmed", rowsOf("cohorts")[0].status);
+    seed("inviting", 3);
+    await quiet(() => maybeConfirmCohort("tw"));
+    check("…and one whose minimum is three does not", rowsOf("cohorts")[0].status === "inviting");
+
+    // The seat claim: a group of two with the twins paid has no spot left.
+    seed("inviting", 2);
+    const third = await holdSeatsForPayment(seatHoldStore, { cohortId: "tw", email: "next@example.com", kind: "card", seatKeys: seatKeys([{ name: "Noa Reed" }]), capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("the claim refuses a third player in a group of two (it held a third spot)", third.status === "taken" && rowsOf("seat_holds").length === 0, third);
+    // The twins signed up together: one payment, two keys, two holds.
+    setTables({ cohorts: [cohortRow("tw", { capacity_max: 2 })], cohort_invites: [], participants: [], enrollments: [], seat_holds: [], assessment_bookings: [], payment_flags: [] });
+    const both = await holdSeatsForPayment(seatHoldStore, { cohortId: "tw", email: EMAIL, kind: "card", seatKeys: seatKeys([{ name: "Alex Kim" }, { name: "alex kim" }]), capacityMax: 2, paidSeats: 0, expiresAt: inMinutes(35) });
+    check("on one payment the twins hold two spots", both.status === "held" && both.seats.length === 2 && rowsOf("seat_holds").filter((h) => h.status === "held").length === 2, both);
+
+    // The Sheet's count (src/lib/seatCount.ts) already took every paid row.
+    const sheet = { header: ["cohort_id", "contact_email", "participant_name", "status"], rows: [["tw", EMAIL, "Alex Kim", "paid"], ["tw", EMAIL, "Alex Kim", "paid"], ["tw", EMAIL, "Alex Kim", "pending"], ["other", EMAIL, "Alex Kim", "paid"]] };
+    check("the Sheet's seat count reads the twins as two", paidSeatRows(sheet, "tw") === 2);
+
+    // The database function, for when it counts on its own: migration 0016.
+    const fn = (file: string) => {
+      const sql = read(`supabase/migrations/${file}`);
+      const from = sql.indexOf("create or replace function public.claim_seat_holds(");
+      return sql.slice(from, sql.indexOf("-- verify:", from)).trim();
+    };
+    const was = fn("0014_seat_holds.sql");
+    const now = fn("0016_paid_rows_each_a_seat.sql");
+    const DISTINCT = "select distinct lower(trim(en.contact_email)) as e,";
+    check("migration 0016 is 0014's claim function less one word: the distinct over its paid rows", was.split(DISTINCT).length === 2 && now === was.replace(DISTINCT, "select lower(trim(en.contact_email)) as e,") && now !== was);
+    const file = read("supabase/migrations/0016_paid_rows_each_a_seat.sql");
+    const outside = file.replace(now, "");
+    check("…it replaces that function and nothing else: no table, column, index, row or policy", !/\b(create table|alter table|create (unique )?index|drop |insert into|update public|delete from|create policy)\b/i.test(outside.replace(/^--.*$/gm, "")) && /^create or replace function/.test(now));
+    check("…with a verify block that reads one row", /-- verify:\n(--.*\n)+select\b/.test(file) && /counts_each_paid_row/.test(file));
+    check("…and the server alone may call it, as before", /revoke execute on function public\.claim_seat_holds\([^)]*\)\s+from public, anon, authenticated;/.test(now) && /to service_role;/.test(now));
   }
 
   console.log("\n7. The full panel: a line that says what to do next, and the design system's outline button");

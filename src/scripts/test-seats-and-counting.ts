@@ -268,7 +268,10 @@ async function main() {
     check("a walk-in's paid row is a seat", paidSeatCount([], [walkIn]) === 1);
     check("an invite and the row its payment saved are one seat", paidSeatCount([{ email: "a@example.com", status: "paid", playerName: "Maya Chen" }], [{ contact_email: "A@example.com ", participant_name: "Maya Chen", status: "paid" }]) === 1);
     check("one invite, two children on its payment: two seats", paidSeatCount([{ email: "a@example.com", status: "paid" }], [{ contact_email: "a@example.com", participant_name: "Maya", status: "paid" }, { contact_email: "a@example.com", participant_name: "Leo", status: "paid" }]) === 2);
-    check("a sign-up saved twice for one player is one seat", paidSeatCount([], [walkIn, { ...walkIn, participant_name: " ivy  stone " }]) === 1);
+    // Backlog #110: two paid rows in one name that no invite names were each
+    // paid for by card, so they are two seats (two children with one name).
+    // An invited child's sign-up saved twice is still one (test-payment-records).
+    check("two paid rows in one name that no invite names are two seats", paidSeatCount([], [walkIn, { ...walkIn, participant_name: " ivy  stone " }]) === 2);
     check("a coach-marked invite with no sign-up row is a seat", paidSeatCount([{ email: "c@example.com", status: "paid" }], []) === 1);
     check("a test payment, a pending row and an unpaid invite are no seat", paidSeatCount([{ email: "a@example.com", status: "invited" }], [{ ...walkIn, status: "test_paid" }, { ...walkIn, status: "pending" }, { ...walkIn, status: "refunded" }]) === 0);
     const list = paidSeatList([{ email: "a@example.com", status: "paid", playerName: "Maya Chen" }], [{ contact_email: "a@example.com", participant_name: "Maya Chen", status: "paid" }, walkIn]);
