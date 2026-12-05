@@ -10,9 +10,17 @@
 // A seat can leave two records: the invite it settled onto, and the
 // enrollment row the sign-up saved. They are the same seat, so they are
 // matched per contact email, by the player's name:
-//   - a paid row is a seat (one per player's name, so a sign-up sent twice is
-//     not two seats);
-//   - a paid invite that names a player with a paid row is that same seat;
+//   - a paid row is a seat. Two paid rows in one name that no paid invite
+//     names are two seats (backlog #110): each was paid for by card, so they
+//     are two children with one name (twins signed up together, or one
+//     after the other). Before, they counted as one, a full group read one
+//     seat free and a group could miss its minimum by one. The same child
+//     paid for twice also reads two until the coach refunds one: the second
+//     payment is flagged for the coach as it lands (payment_flags);
+//   - a paid invite that names a player with a paid row is that same seat,
+//     however many rows are in that name: the coach's Mark paid moves every
+//     row in the name, so a sign-up saved twice for one invited child stays
+//     one seat;
 //   - a paid invite that names a player with no paid row is a seat of its
 //     own (the coach marked it paid and no sign-up row was saved), also when
 //     a sibling has a paid row;
@@ -21,8 +29,8 @@
 //     their own, and each invite is one payment. Before, the second was
 //     taken for the first and a group could miss its minimum by one;
 //   - a paid invite that names nobody is taken to be one of the paid rows
-//     that no named invite accounts for, and a seat of its own only when
-//     there are not enough of those;
+//     that no named invite accounts for (each row once), and a seat of its
+//     own only when there are not enough of those;
 //   - except one the coach marked paid by e-transfer once names are kept
 //     apart (`ownSeat`; backlog #108): its mark moved no row, so it is a
 //     seat of its own. Before, an invitation sent to an email alone and
@@ -76,7 +84,7 @@ const PAID = "paid";
 
 /** Every paid seat in one group, one entry per seat. */
 export function paidSeatList(invites: readonly PaidInvite[], enrollments: readonly PaidEnrollment[]): PaidSeat[] {
-  type Bucket = { invites: (string | null)[]; own: number; rows: Map<string, string | null> };
+  type Bucket = { invites: (string | null)[]; own: number; rows: Map<string, { name: string | null; count: number }> };
   const keyOf = (name: string | null | undefined) => normalizeParticipantName(name);
   const byEmail = new Map<string, Bucket>();
   const bucket = (raw: string | null | undefined): Bucket | null => {
@@ -103,8 +111,12 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
     const name = row.participant_name?.trim() || null;
     const b = bucket(row.contact_email);
     const key = normalizeParticipantName(name);
-    // One row per player: a sign-up saved twice for one player is one seat.
-    if (b && !b.rows.has(key)) b.rows.set(key, name);
+    if (!b) continue;
+    // Every paid row is kept, in the name the family typed first: how many
+    // seats the rows in one name are is settled below.
+    const seen = b.rows.get(key);
+    if (seen) seen.count += 1;
+    else b.rows.set(key, { name, count: 1 });
   }
 
   const seats: PaidSeat[] = [];
@@ -123,12 +135,17 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
       if (seen) seen.count += 1;
       else invited.set(key, { name, count: 1 });
     }
-    // The paid rows first, in the names the family typed: one seat each, or
-    // as many as the paid invites that name that player.
+    // The paid rows first, in the names the family typed. Rows a paid
+    // invite names: as many seats as those invites. Rows no paid invite
+    // names: one seat each, so two children with one name who each paid by
+    // card are two seats.
     const names: (string | null)[] = [];
-    for (const [key, name] of b.rows) {
-      const seats = Math.max(1, invited.get(key)?.count ?? 0);
-      for (let i = 0; i < seats; i++) names.push(name);
+    let unclaimedRows = 0;
+    for (const [key, row] of b.rows) {
+      const byInvite = invited.get(key)?.count ?? 0;
+      const seats = byInvite > 0 ? byInvite : row.count;
+      if (byInvite === 0) unclaimedRows += row.count;
+      for (let i = 0; i < seats; i++) names.push(row.name);
     }
     // Then each invited player no paid row names.
     for (const [key, seen] of invited) {
@@ -137,7 +154,6 @@ export function paidSeatList(invites: readonly PaidInvite[], enrollments: readon
     }
     // Then the invites that name nobody, beyond the rows no named invite
     // accounts for.
-    const unclaimedRows = [...b.rows.keys()].filter((key) => !invited.has(key)).length;
     for (let i = unclaimedRows; i < nameless; i++) names.push(null);
     // And each nameless invite whose mark moved no row: a seat of its own.
     for (let i = 0; i < b.own; i++) names.push(null);

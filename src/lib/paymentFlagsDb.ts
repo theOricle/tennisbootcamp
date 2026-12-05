@@ -86,6 +86,33 @@ export async function listOpenPaymentFlags(cohortId: string): Promise<PaymentFla
   }
 }
 
+/**
+ * The booking whose $20 an invite's open flag says was not recorded (the
+ * flag's ref), or null: no such flag, flags not set up, or a failed read.
+ * Never throws.
+ */
+export async function openCreditFlagBooking(inviteId: string): Promise<string | null> {
+  if (!configured() || !inviteId) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("payment_flags")
+      .select("ref, kind, detail, resolved_at, created_at")
+      .eq("kind", "credit_not_recorded")
+      .eq("detail", `invite:${inviteId}`)
+      .is("resolved_at", null)
+      .order("created_at", { ascending: true })
+      .limit(1);
+    if (error) {
+      if (!tableMissing(error)) console.error("Payment flag read failed (non-blocking):", error.code ?? "unknown");
+      return null;
+    }
+    return ((data as { ref: string | null }[] | null) ?? [])[0]?.ref ?? null;
+  } catch (err) {
+    console.error("Payment flag read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
 /** Close flags: a payment's own (its refund or dispute arrived), or one by its kind and ref. Never throws. */
 export async function resolvePaymentFlags(
   match: { stripeSessionId: string } | { kind: PaymentFlagKind; ref: string } | { kind: PaymentFlagKind; detail: string }

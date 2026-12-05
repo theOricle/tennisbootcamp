@@ -645,16 +645,22 @@ export function gateRefusal(
  * the claim; the coach's Back to draft may have landed in between, and its
  * own read of the seats came before this hold existed. So the cohort is read
  * again: if it is no longer one the gate admits (a draft, cancelled, running,
- * its first class started, or unreadable), the holds just taken are given
- * back, the try is given back, and the route answers as the gate answers a
- * closed cohort, before any row, coupon or Stripe session exists. Null when
- * the cohort still takes the payment.
+ * its first class started, or gone), the holds just taken are given back,
+ * the try is given back, and the route answers as the gate answers a closed
+ * cohort, before any row, coupon or Stripe session exists. Null when the
+ * cohort still takes the payment.
+ *
+ * A read that fails is not a closed cohort (backlog #110): `readCohort`
+ * throws, the holds and the try go back the same way, and the answer is the
+ * records-unavailable line with a 503, so the family tries again. Before, it
+ * read "Cohort not found." for a cohort that was open all along.
  *
  * Back to draft does the mirror of this after its write (runOpeningMove,
  * src/lib/cohortOpening.ts): whichever of the two goes second sees the other.
  */
 export async function closedSinceHold(input: {
   cohortId: string;
+  /** The cohort as it reads now; null or undefined when there is none. Throws when the read fails. */
   readCohort: (id: string) => Promise<Cohort | null | undefined>;
   /** Release the holds this request just took (a renewed one goes back as it stood). */
   giveBack: () => Promise<void>;
@@ -662,11 +668,18 @@ export async function closedSinceHold(input: {
   releaseTicket: () => Promise<void>;
   /** The moment in Toronto; left out, it is now. */
   when?: string;
-}): Promise<{ error: string; status: 404 } | null> {
-  const fresh = await input.readCohort(input.cohortId).catch(() => null);
-  if (fresh && isCohortRenderable(fresh, input.when)) return null;
+}): Promise<{ error: string; status: 404 | 503 } | null> {
+  let fresh: Cohort | null | undefined;
+  let readFailed = false;
+  try {
+    fresh = await input.readCohort(input.cohortId);
+  } catch {
+    readFailed = true;
+  }
+  if (!readFailed && fresh && isCohortRenderable(fresh, input.when)) return null;
   await input.giveBack();
   await input.releaseTicket();
+  if (readFailed) return { error: RECORDS_UNAVAILABLE_ERROR, status: 503 };
   return { error: "Cohort not found.", status: 404 };
 }
 

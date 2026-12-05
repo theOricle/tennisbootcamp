@@ -15,6 +15,7 @@ import {
   type SeatHoldStore,
 } from "@/lib/seatHolds";
 import { paidInviteOf, paidSeatCount, type PaidEnrollment } from "@/lib/paidSeats";
+import { normalizeParticipantName } from "@/lib/participantInput";
 
 // The reads and writes behind src/lib/seatHolds.ts (backlog #87), on the
 // service-role client. Every one of them answers "not set up" (null, or
@@ -212,15 +213,21 @@ export const seatHoldStore: SeatHoldStore = {
       p_invite_ids: claim.inviteIds && claim.inviteIds.length > 0 ? [...claim.inviteIds] : null,
     });
     if (error) {
+      // Only "the function is not there yet" means holds are not set up.
+      // Any other error is a claim that could not be made (backlog #110):
+      // it throws, and the route refuses the payment. Before, every error
+      // read as not set up and the payment went on with no hold.
+      if (notSetUp(error)) return null;
       logFailure("Seat hold claim", error);
-      return null;
+      throw new Error(`Seat hold claim failed: ${error.code ?? "unknown"}`);
     }
     const answer = data as {
       held?: boolean;
       by?: string;
       seats?: { key: string; id: string; credit: string | null }[];
     } | null;
-    if (!answer || typeof answer.held !== "boolean") return null;
+    // An answer that is no answer is no hold either.
+    if (!answer || typeof answer.held !== "boolean") throw new Error("Seat hold claim failed: no answer");
     if (!answer.held) return { held: false, by: answer.by === "invite" ? "invite" : "payment" };
     const seats: ClaimedSeat[] = (answer.seats ?? []).map((s) => ({
       key: s.key,
@@ -453,5 +460,75 @@ export async function releaseUntiedEtransferHolds(input: {
     logFailure("Untied hold release", error);
   } catch (err) {
     console.error("Untied hold release failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * The seat keys of this player's untied e-transfer holds that are keyed by
+ * a player's id (backlog #110). An invitation sent to an email alone names
+ * its player by the name on the seat, so the coach's release looked its
+ * untied hold up by that name. But a family that chose "I've sent the
+ * e-transfer" signed in has a hold keyed by their player's id, which that
+ * look-up missed: the hold went on counting after the release.
+ *
+ * Found among the untied e-transfer holds under this email in this group:
+ * each one keyed by a player whose name is the seat's name. A player who has
+ * a live e-transfer invitation of their own here is left out: that hold is
+ * theirs, not this seat's. Empty when holds are not set up, the seat names
+ * nobody, or a read fails. Never throws.
+ */
+export async function untiedPlayerHoldKeys(input: {
+  cohortId: string;
+  email: string;
+  playerName: string | null | undefined;
+}): Promise<string[]> {
+  const wanted = normalizeParticipantName(input.playerName);
+  if (!configured() || !wanted) return [];
+  try {
+    const supabase = createServiceClient();
+    const { data: holds, error } = await supabase
+      .from("seat_holds")
+      .select("id, seat_key, cohort_id, email, kind, status, invite_id")
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("kind", "etransfer")
+      .eq("status", "held")
+      .is("invite_id", null);
+    if (error) {
+      logFailure("Untied holds read", error);
+      return [];
+    }
+    const keyed = ((holds as { seat_key: string }[] | null) ?? []).flatMap((h) => {
+      const match = /^p:(.+)$/.exec(h.seat_key ?? "");
+      return match ? [{ key: h.seat_key, playerId: match[1] }] : [];
+    });
+    if (keyed.length === 0) return [];
+    const ids = [...new Set(keyed.map((k) => k.playerId))];
+    const [players, own] = await Promise.all([
+      supabase.from("participants").select("id, full_name").in("id", ids),
+      supabase
+        .from("cohort_invites")
+        .select("participant_id, cohort_id, status, payment_method")
+        .eq("cohort_id", input.cohortId)
+        .eq("status", "invited")
+        .eq("payment_method", "etransfer")
+        .in("participant_id", ids),
+    ]);
+    if (players.error || own.error) {
+      logFailure("Untied holds read", players.error ?? own.error);
+      return [];
+    }
+    const named = new Set(
+      ((players.data as { id: string; full_name: string | null }[] | null) ?? [])
+        .filter((p) => normalizeParticipantName(p.full_name) === wanted)
+        .map((p) => p.id)
+    );
+    const invited = new Set(
+      ((own.data as { participant_id: string | null }[] | null) ?? []).map((i) => i.participant_id ?? "")
+    );
+    return [...new Set(keyed.filter((k) => named.has(k.playerId) && !invited.has(k.playerId)).map((k) => k.key))];
+  } catch (err) {
+    console.error("Untied holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
   }
 }

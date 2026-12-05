@@ -131,11 +131,11 @@ export async function POST(req: NextRequest) {
           : [];
 
     const { ASSESSMENT_CREDIT_CENTS, markCreditApplied } = await import("@/lib/assessmentCredit");
-    const { flagDuplicatePayment, markInvitePaidAndMaybeConfirm, maybeConfirmCohort } = await import(
-      "@/lib/cohortActions"
-    );
+    const { flagDuplicatePayment, markInvitePaidAndMaybeConfirm, maybeConfirmCohort, reopenDraftForPayment } =
+      await import("@/lib/cohortActions");
     const { cohortRequiresInvite } = await import("@/lib/enrollGate");
-    const { sendDoublePaymentAdminEmail, sendPaymentUnmatchedAdminEmail } = await import("@/lib/email");
+    const { sendDoublePaymentAdminEmail, sendPaidOntoClosedCohortAdminEmail, sendPaymentUnmatchedAdminEmail } =
+      await import("@/lib/email");
 
     // Read once, by the first step that needs it: a cohort that cannot be
     // read counts as private (fail closed).
@@ -273,6 +273,23 @@ export async function POST(req: NextRequest) {
           } catch (err) {
             console.error("Activation link failed (non-blocking):", err);
           }
+        },
+        // A live payment that landed on a draft opens it again, and on a
+        // cancelled cohort changes nothing (backlog #110): either way the
+        // coach is told which cohort and which players. The status is read
+        // fresh here, never from the copy read above.
+        reopenIfDraft: () => reopenDraftForPayment(cohortId),
+        emailClosedCohort: async ({ reopened }) => {
+          const cohort = await readCohort();
+          const playerNames = await participantNamesOf(paidEnrollmentIds).catch(() => []);
+          await sendPaidOntoClosedCohortAdminEmail({
+            sessionId: session.id,
+            cohortLabel: cohort?.label ?? cohortId,
+            cohortId,
+            payerEmail: contactEmail,
+            playerNames,
+            reopened,
+          });
         },
         // Every paid seat counts toward the minimum, invited or not (#87).
         // The cohort pages show the seat count as it is now, whether or not

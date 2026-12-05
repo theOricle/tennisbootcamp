@@ -83,6 +83,13 @@ export function setReadFailure(next: ReadFailure | null): void {
  * `setAfterQuery(null)` clears it.
  */
 type AfterQuery = (table: string, op: "select" | "insert" | "update" | "upsert", payload: Row | Row[] | null) => Promise<void> | void;
+/** Make the database function answer with an error (backlog #110), until cleared. */
+type RpcFailure = (name: string) => DbError | "throw" | "empty" | null;
+let rpcFailure: RpcFailure | null = null;
+export function setRpcFailure(next: RpcFailure | null): void {
+  rpcFailure = next;
+}
+
 let afterQuery: AfterQuery | null = null;
 export function setAfterQuery(next: AfterQuery | null): void {
   afterQuery = next;
@@ -298,6 +305,10 @@ function query(table: string) {
 
 /** claim_seat_holds, by its TypeScript twin, on the rows in memory. */
 function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+  const failed = rpcFailure?.(name) ?? null;
+  if (failed === "throw") return Promise.reject(new Error("fetch failed"));
+  if (failed === "empty") return Promise.resolve({ data: null, error: null });
+  if (failed) return Promise.resolve({ data: null, error: failed });
   if (name !== "claim_seat_holds" || !migrated) {
     return Promise.resolve({
       data: null,

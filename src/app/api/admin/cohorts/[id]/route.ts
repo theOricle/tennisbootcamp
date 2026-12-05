@@ -257,6 +257,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         recorded: result.recorded === true,
         // No unused $20 was left: nothing was written, and the page says so.
         nothingLeft: result.nothingLeft === true,
+        // Another open payment has that $20 reserved: nothing was written,
+        // the line stays, and the page says why (backlog #110).
+        heldByPayment: result.heldByPayment === true,
       });
     }
 

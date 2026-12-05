@@ -41,6 +41,31 @@ function unusedCredits() {
 }
 
 /**
+ * Whether one booking's $20 still reads unused (backlog #110): true, false
+ * (used, or no such booking), or null when it could not be read. A $20 that
+ * an open payment has reserved still reads unused here: the reservation
+ * lives on the seat hold, never on the booking.
+ */
+export async function creditReadsUnused(bookingId: string): Promise<boolean | null> {
+  if (!configured() || !bookingId) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("assessment_bookings")
+      .select("id, credit_status")
+      .eq("id", bookingId)
+      .maybeSingle();
+    if (error) {
+      console.error("Credit read failed:", error.code ?? "unknown");
+      return null;
+    }
+    return (data as { credit_status?: string | null } | null)?.credit_status === "unused";
+  } catch (err) {
+    console.error("Credit read failed:", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/**
  * The bookings whose $20 could come off a price for these players or this
  * account: the players' own, by participant id, and the ones linked to the
  * account but to no player, by account id. Nothing here reads an email. A

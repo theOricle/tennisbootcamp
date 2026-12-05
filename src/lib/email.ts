@@ -7,6 +7,7 @@ import {
   buildAssessmentSlotTakenAdminEmail,
   buildAssessmentSlotTakenEmail,
   buildDoublePaymentAdminEmail,
+  buildPaidOntoClosedCohortAdminEmail,
 } from "@/lib/paymentNoticeBodies";
 import {
   buildLinkEmail,
@@ -435,6 +436,26 @@ export async function sendDoublePaymentAdminEmail(
     await deliver({ to: INBOX, ...email });
   } catch (err) {
     console.error("Second-payment admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * Inbox notification (backlog #110): a live card payment landed on a cohort
+ * that was a draft (opened again by the site) or cancelled (left as it is).
+ * Never throws: the payment is already recorded.
+ */
+export async function sendPaidOntoClosedCohortAdminEmail(
+  params: Parameters<typeof buildPaidOntoClosedCohortAdminEmail>[0]
+): Promise<void> {
+  try {
+    const { adminUrl, ...email } = buildPaidOntoClosedCohortAdminEmail(params);
+    if (!process.env.RESEND_API_KEY) {
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      return;
+    }
+    await deliver({ to: INBOX, ...email });
+  } catch (err) {
+    console.error("Paid-onto-closed-cohort admin email failed (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }
 

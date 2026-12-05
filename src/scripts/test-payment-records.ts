@@ -1719,7 +1719,7 @@ async function main() {
     const draw = (signedIn: boolean, heldLine: string | null = null) =>
       words(renderToStaticMarkup(createElement(FullGate, { eyebrow: "Beginner Adult Bootcamp", signedIn, heldLine })));
     const out = draw(false);
-    check("signed out, it says what is true: this group is full, others may have room", out.includes("This group is full") && out.includes(FULL_LINE_SIGNED_OUT) && FULL_LINE_SIGNED_OUT === "Every spot in this group is taken. Other groups may have room.");
+    check("signed out, it says what is true: this group is full, others may have room", out.includes("This group is full") && out.includes(FULL_LINE_SIGNED_OUT) && FULL_LINE_SIGNED_OUT === "Other groups may have room. Pick one that fits your age and level.");
     check("…and promises no email and no placement to a visitor who gave no address (it did)", !/email|place you|coaches/i.test(out.slice(0, out.indexOf("Join a bootcamp"))), out);
     check("…with the main button and the quiz as its side line after it", out.indexOf(FULL_LINE_SIGNED_OUT) < out.indexOf(JOIN_CTA_LABEL) && out.indexOf(JOIN_CTA_LABEL) < out.indexOf(`${QUIZ_SIDE_LEAD} ${QUIZ_CTA_LABEL}`));
     const signedIn = draw(true);

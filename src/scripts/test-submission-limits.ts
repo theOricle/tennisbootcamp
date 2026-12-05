@@ -452,8 +452,11 @@ async function main() {
     const mismatch = checkout.slice(checkout.indexOf("if (notOwn.length > 0) {"), checkout.indexOf("{ error: ROW_MISMATCH_ERROR }"));
     check("checkout: rows that are not the payer's own keep the try", mismatch.length > 0 && !/ticket\.release\(\)\s*;/.test(mismatch.replace(/\/\/.*/g, "")));
     // Backlog #87: a seat someone else holds is the route's own refusal too,
-    // like a full cohort, so it gives the try back; that makes four.
-    check("checkout: its four other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 4);
+    // like a full cohort, so it gives the try back; that makes four. Backlog
+    // #110: a seat claim that could not be made is a fifth (the records
+    // could not be reached, as with the Sheet).
+    check("checkout: its five other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 5);
+    check("checkout: a seat claim that failed takes the try back", /hold\.status === "failed"\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat held by someone else takes the try back", /hold\.status === "taken"\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a declined invite takes the try back", /decision\.kind === "refuse"\) \{\s*await ticket\.release\(\);/.test(checkout));
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");

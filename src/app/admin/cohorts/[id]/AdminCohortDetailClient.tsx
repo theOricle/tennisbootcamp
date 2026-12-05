@@ -44,6 +44,7 @@ import {
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { PaymentFlags } from "@/components/admin/PaymentFlags";
 import {
+  CREDIT_HELD_BY_PAYMENT_LINE,
   CREDIT_NOTHING_LEFT_LINE,
   CREDIT_NOT_RECORDED_LINE,
   CREDIT_RECORDED_LINE,
@@ -240,7 +241,7 @@ export function InviteItem({
   /** The step open under the row as first drawn; the page leaves it out. */
   initialMode?: "idle" | "paying" | "undoing" | "releasing" | "matching";
   /** The row's $20 line as first drawn; the page leaves it out. */
-  initialCredit?: "missing" | "recorded" | "nothing-left" | "failed" | null;
+  initialCredit?: "missing" | "recorded" | "nothing-left" | "failed" | "held" | null;
 }) {
   const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing" | "matching">(initialMode);
   // The waiting sign-up the coach is about to match to this paid seat.
@@ -259,7 +260,9 @@ export function InviteItem({
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
   // The $20 of a seat just marked paid (backlog #108): "missing" when its
   // write failed, so the row says so and offers the step that records it.
-  const [credit, setCredit] = useState<"missing" | "recorded" | "nothing-left" | "failed" | null>(initialCredit);
+  // "held": another open payment has that $20 reserved, so nothing could be
+  // recorded and the button stays (backlog #110).
+  const [credit, setCredit] = useState<"missing" | "recorded" | "nothing-left" | "failed" | "held" | null>(initialCredit);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -279,7 +282,15 @@ export function InviteItem({
       setReceipt(body.action === "mark_paid" ? (data.receipt ?? null) : null);
       if (body.action === "mark_paid") setCredit(data.creditNotRecorded === true ? "missing" : null);
       else if (body.action === "record_credit") {
-        setCredit(data.recorded !== true ? "failed" : data.nothingLeft === true ? "nothing-left" : "recorded");
+        setCredit(
+          data.heldByPayment === true
+            ? "held"
+            : data.recorded !== true
+              ? "failed"
+              : data.nothingLeft === true
+                ? "nothing-left"
+                : "recorded"
+        );
       }
       else setCredit(null);
       if (body.action === "account_link") {
@@ -391,10 +402,14 @@ export function InviteItem({
           {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
           {credit === "nothing-left" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_NOTHING_LEFT_LINE}</p>}
           {/* The same yellow as its line under "Needs a look": one problem, one colour. */}
-          {(credit === "missing" || credit === "failed") && (
+          {(credit === "missing" || credit === "failed" || credit === "held") && (
             <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" role="alert">
               <p className="text-sm text-yellow-200">
-                {credit === "failed" ? CREDIT_STILL_NOT_RECORDED_LINE : CREDIT_NOT_RECORDED_LINE}
+                {credit === "held"
+                  ? CREDIT_HELD_BY_PAYMENT_LINE
+                  : credit === "failed"
+                    ? CREDIT_STILL_NOT_RECORDED_LINE
+                    : CREDIT_NOT_RECORDED_LINE}
               </p>
               <button
                 type="button"
@@ -469,7 +484,7 @@ export function InviteItem({
       {mode === "paying" && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
           <label htmlFor={`note-${invite.id}`} className="block text-xs text-white/60">
-            Note (optional) — what arrived and when
+            Note (optional): what arrived and when
           </label>
           <input
             id={`note-${invite.id}`}

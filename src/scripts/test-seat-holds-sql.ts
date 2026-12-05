@@ -256,6 +256,33 @@ async function main() {
     check("the twin agrees", [a, b, c, d].every((x) => x.agrees));
   }
 
+  console.log("\n0016: every paid sign-up row is a paid seat");
+  {
+    const twinRows = [
+      { contact_email: "twins@example.com", participant_name: "Alex Kim", status: "paid" },
+      { contact_email: "twins@example.com", participant_name: "alex  kim", status: "paid" },
+    ];
+    await reset({ enrollments: twinRows });
+    check("before 0016, the function counts two same-named children's paid rows as one seat, as it did", (await paidOnRecord(C1)) === 1, await paidOnRecord(C1));
+    const before = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 2, paid: 2 });
+    check("…and still refuses a full group on the caller's count, which takes every paid row", before.held === false && before.by === "payment", before);
+    await db.exec("delete from public.seat_holds;");
+
+    await db.exec(migration("0016_paid_rows_each_a_seat.sql"));
+    await db.exec(migration("0016_paid_rows_each_a_seat.sql"));
+    const verify = migration("0016_paid_rows_each_a_seat.sql").split("-- verify:")[1].replace(/^--.*$/gm, "");
+    const [v] = await rows(verify);
+    check("0016 runs, and runs again, and its verify block reads as the file says it should", v.claim_function === true && v.counts_each_paid_row === true && v.claim_security_definer === true && v.anon_can_claim === false && v.authenticated_can_claim === false && v.service_role_can_claim === true, v);
+    check("after 0016 the two children are two paid seats", (await paidOnRecord(C1)) === 2, await paidOnRecord(C1));
+    const full = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 2, paid: 0 });
+    check("…so a group of two is full on the database's own count", full.held === false && full.by === "payment", full);
+    const room = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 3, paid: 0 });
+    check("…and a third seat is there in a group of three", room.held === true, room);
+    check("the twin agrees", full.agrees && room.agrees);
+    const [{ n: holdsTable }] = await rows<{ n: number }>("select count(*)::int as n from information_schema.tables where table_schema = 'public' and table_name = 'seat_holds'");
+    check("0016 left the tables as they were", Number(holdsTable) === 1);
+  }
+
   console.log("\nThe paid seats come from the database's own records");
   {
     await reset({
@@ -268,10 +295,10 @@ async function main() {
       ],
       invites: [{ id: uuid(1), email: "p5@example.com", status: "paid", invited_at: "2026-11-01T10:00:00Z", player_name: "Ana Reyes" }],
     });
-    check("a sign-up saved twice is one seat, a test payment is none, another group's is not counted", (await paidOnRecord(C1)) === 3, await paidOnRecord(C1));
-    const full = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 3, paid: 0 });
+    check("each paid row no invite names is a seat (two in one name are two), a test payment is none, another group's is not counted", (await paidOnRecord(C1)) === 4, await paidOnRecord(C1));
+    const full = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 4, paid: 0 });
     check("the caller's count of zero does not open a full group", full.held === false && full.by === "payment", full);
-    const room = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 4, paid: 0 });
+    const room = await claim({ email: "new@example.com", seatKeys: ["n:new"], capacity: 5, paid: 0 });
     check("…and one more seat does", room.held === true);
     check("the twin agrees", full.agrees && room.agrees);
   }
