@@ -25,6 +25,9 @@ import {
   RECORD_CREDIT_BUTTON,
 } from "../lib/paymentFlags";
 import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
+import { FULL_LINE_SIGNED_IN, FULL_LINE_SIGNED_OUT, FullGate, secondaryButton } from "../app/enroll/[cohortId]/FullGate";
+import { buttonClass } from "../components/ui/Button";
+import { JOIN_CTA_HREF, JOIN_CTA_LABEL, QUIZ_CTA_LABEL, QUIZ_SIDE_LEAD } from "../lib/mainAction";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -305,6 +308,40 @@ async function main() {
       await p.deliver();
       check("a live payment's hold still becomes a paid seat", p.snapshot.rows[0][2] === "paid" && hold() === "paid");
     }
+  }
+
+  console.log("\n7. The full panel: a line that says what to do next, and the design system's outline button");
+  {
+    const html = (signedIn: boolean) => renderToStaticMarkup(createElement(FullGate, { eyebrow: "Beginner Adult Bootcamp", signedIn }));
+    const out = words(html(false));
+    const HEADING = "This group is full";
+    check("signed out, the heading still says the group is full", out.includes(HEADING));
+    check("the line under it reads as written", FULL_LINE_SIGNED_OUT === "Other groups may have room. Pick one that fits your age and level." && out.includes(FULL_LINE_SIGNED_OUT));
+    check("…and no longer says the heading over again (it read \"Every spot in this group is taken.\")", !/every spot|is taken|\bfull\b/i.test(FULL_LINE_SIGNED_OUT) && out.split(/this group is full/i).length === 2 && !/every spot in this group is taken/i.test(out), out);
+    check("…it says what the visitor can do next, in the first joining step's words", /^Other groups may have room\. Pick one that fits your age and level\.$/.test(FULL_LINE_SIGNED_OUT) && /Pick (a group|one)/.test(FULL_LINE_SIGNED_OUT));
+    check("…and the button under it is the one that does it: the main button, to the groups", html(false).includes(`href="${JOIN_CTA_HREF}"`) && out.indexOf(FULL_LINE_SIGNED_OUT) < out.indexOf(JOIN_CTA_LABEL) && out.indexOf(JOIN_CTA_LABEL) < out.indexOf(`${QUIZ_SIDE_LEAD} ${QUIZ_CTA_LABEL}`));
+    check("…it promises nothing: no email, no placement, no invented scarcity, no dash, no exclamation mark", !/email|place you|coaches|hurry|last chance|limited|!/i.test(FULL_LINE_SIGNED_OUT) && noDash(FULL_LINE_SIGNED_OUT));
+    check("signed in, the coaches' line is as it was", words(html(true)).includes(FULL_LINE_SIGNED_IN) && FULL_LINE_SIGNED_IN === "Our coaches will place you in the next group that fits your level and schedule. You'll hear by email.");
+
+    // "Browse Programs", signed in: the outline secondary, not the grey pill.
+    const browse = /<a[^>]*class="([^"]*)"[^>]*href="\/programs"[^>]*>Browse Programs<\/a>|<a[^>]*href="\/programs"[^>]*class="([^"]*)"[^>]*>Browse Programs<\/a>/.exec(html(true));
+    const browseClass = browse?.[1] ?? browse?.[2] ?? "";
+    const OUTLINE = buttonClass("secondary");
+    check("signed in, \"Browse Programs\" wears the design system's outline secondary", browseClass === OUTLINE && secondaryButton === OUTLINE, browseClass);
+    check("…an outline: a border and no fill (it was a filled grey pill)", /\bborder border-white\/25\b/.test(browseClass) && !/\bbg-/.test(browseClass) && /min-h-\[44px\]/.test(browseClass) && /focus-visible:ring-2/.test(browseClass), browseClass);
+    check("…beside the lime \"Open your dashboard\", the panel's one filled button", /<a[^>]*href="\/dashboard"[^>]*>Open your dashboard<\/a>/.test(html(true)) && (html(true).match(/bg-\[#B4E655\]/g) ?? []).length === 1);
+
+    // Every other use of that grey pill on the sign-up pages.
+    const GREY_PILL = /rounded-full bg-white\/10 px-\d[^"`]*hover:bg-white\/15/;
+    const pages = ["src/app/enroll/[cohortId]/FullGate.tsx", "src/app/enroll/[cohortId]/page.tsx", "src/app/enroll/[cohortId]/confirmed/page.tsx", "src/app/enroll/[cohortId]/EnrollWizard.tsx"];
+    check("no sign-up page draws the filled grey pill any more", pages.every((path) => !GREY_PILL.test(read(path))), pages.filter((path) => GREY_PILL.test(read(path))));
+    const page = read("src/app/enroll/[cohortId]/page.tsx");
+    check("the sign-up page's other panels take the same outline, from the one constant", (page.match(/className=\{secondaryButton\}/g) ?? []).length === 4 && /import \{ FullGate, GateShell, primaryButton, secondaryButton \} from "\.\/FullGate";/.test(page));
+    const confirmed = read("src/app/enroll/[cohortId]/confirmed/page.tsx");
+    check("the page after payment: \"View Program\" is the outline, beside the lime \"Go to Dashboard\", which is as it was", /className=\{buttonClass\("secondary"\)\}>\s*View Program/.test(confirmed) && /className="rounded-full bg-\[#B4E655\] px-6 py-2\.5 text-sm font-semibold text-\[#061427\] transition hover:brightness-110"\s*>\s*Go to Dashboard/.test(confirmed) && /<div className="mt-8 flex flex-wrap gap-3">/.test(confirmed));
+    const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
+    check("the sign-up steps' \"Back\" is the outline too", /className=\{buttonClass\("secondary", "compact"\)\}\s*>\s*Back\s*<\/button>/.test(wizard));
+    check("the outline keeps a 44px target, the focus ring and a disabled look for \"Back\"", /min-h-\[44px\]/.test(OUTLINE) && /focus-visible:ring-\[#B4E655\]\/50/.test(OUTLINE) && /disabled:opacity-50/.test(OUTLINE));
   }
 
   console.log("\nWiring");

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { buttonClass } from "@/components/ui/Button";
 import { MainAction } from "@/components/ui/MainAction";
 import { SEAT_HELD_HEADING } from "@/lib/seatHolds";
 
@@ -8,17 +9,22 @@ import { SEAT_HELD_HEADING } from "@/lib/seatHolds";
 
 export const primaryButton =
   "inline-flex min-h-[44px] items-center rounded-full bg-[#B4E655] px-6 text-sm font-semibold text-[#061427] transition hover:brightness-110";
-export const secondaryButton =
-  "inline-flex min-h-[44px] items-center rounded-full bg-white/10 px-6 text-sm font-semibold text-white transition hover:bg-white/15";
+// The second button of a panel is the design system's outline secondary
+// (backlog #110), the one "Browse Programs" wears everywhere else. It was a
+// filled grey pill here and on every other panel of the sign-up pages.
+export const secondaryButton = buttonClass("secondary");
 
 /**
  * Under "This group is full" (108b). Signed out, the page knows nothing of
- * the visitor and has no address to write to, so it says only what is true:
- * this group has no spot, and others may. It promised an email before.
+ * the visitor and has no address to write to, so it says only what is true
+ * and what they can do next: other groups may have room, and a group is
+ * picked by age and level, as the first joining step says. It promised an
+ * email before 108b, and until backlog #110 its first sentence said the
+ * heading over again ("Every spot in this group is taken.").
  * Signed in, our coaches place the account's players and write to its
  * address, so that line stays, as two plain sentences.
  */
-export const FULL_LINE_SIGNED_OUT = "Every spot in this group is taken. Other groups may have room.";
+export const FULL_LINE_SIGNED_OUT = "Other groups may have room. Pick one that fits your age and level.";
 export const FULL_LINE_SIGNED_IN =
   "Our coaches will place you in the next group that fits your level and schedule. You'll hear by email.";
 
@@ -50,8 +56,9 @@ export function GateShell({ eyebrow, children }: { eyebrow: string; children: Re
 // "Browse Programs" went from the signed-out panel, since the main button
 // already leads to the same list, and so did "Not on our list yet? The
 // 2-minute quiz puts you on it.", which the side line now says in the
-// site's one wording. Signed in, the panel is as it was: the dashboard is
-// the next step, with "Browse Programs" as the outline beside it.
+// site's one wording. Signed in, the dashboard is the next step, with
+// "Browse Programs" as the outline beside it (an outline in fact since
+// backlog #110).
 export function FullGate({
   eyebrow,
   signedIn,

@@ -10,6 +10,7 @@ import { createClient } from "@/lib/supabase/server";
 import { cardPaymentIsTest } from "@/lib/payments";
 import { enrollConfirmation, otherPlayerLine } from "@/lib/paymentConfirmation";
 import { EtransferDetailsFromStep, EtransferFirstStep } from "@/components/enroll/EtransferDetails";
+import { buttonClass } from "@/components/ui/Button";
 import { TextLink } from "@/components/ui/TextLink";
 import { EnrollCompleteEvent } from "./EnrollCompleteEvent";
 
@@ -232,10 +233,9 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
                 Go to Dashboard
               </Link>
             )}
-            <Link
-              href={`/programs/${program?.slug ?? cohort.programId}`}
-              className="rounded-full bg-white/10 px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-white/15"
-            >
+            {/* The design system's outline secondary (backlog #110): it was a
+                filled grey pill. The row stretches the pair to one height. */}
+            <Link href={`/programs/${program?.slug ?? cohort.programId}`} className={buttonClass("secondary")}>
               View Program
             </Link>
           </div>
