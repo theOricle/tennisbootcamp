@@ -18,7 +18,7 @@ import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies"
 import { paidSeatCount, paidSeatList } from "../lib/paidSeats";
 import { paidSeatRows } from "../lib/seatCount";
 import { holdSeatsForPayment, seatKeys } from "../lib/seatHolds";
-import { linkSeatHold, markSeatHoldsPaid, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
+import { giveBackSeatHolds, linkSeatHold, markSeatHoldsPaid, readOwnLiveHolds, releaseSeatHolds, seatHoldStore, untiedPlayerHoldKeys } from "../lib/seatHoldsDb";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
 import { closedSinceHold, paymentRowsToMove, RECORDS_UNAVAILABLE_ERROR } from "../lib/enrollGate";
 import { getCohortById, readCohortOrThrow } from "../lib/cohortsDb";
@@ -696,6 +696,85 @@ async function main() {
       const lookAt = route.indexOf("await closedSinceHold({");
       check(`${path.includes("checkout") ? "card" : "e-transfer"}: the second look reads with it and answers with the look's own status`, lookAt > 0 && route.slice(lookAt, lookAt + 400).includes("readCohort: readCohortOrThrow,") && route.slice(lookAt, lookAt + 900).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });"));
     }
+  }
+
+  console.log("\n11. The card route gives a renewed hold back as it stood");
+  {
+    const EMAIL = "parent@example.com";
+    const CREDIT = "00000000-0000-4000-8000-0000000000b1";
+    const INVITE = "00000000-0000-4000-8000-0000000000a1";
+    const keys = seatKeys([{ name: "Leo Reyes" }, { name: "Mia Reyes" }]);
+    const hold = (key: string) => rowsOf("seat_holds").find((h) => h.seat_key === key);
+    /**
+     * A family whose first checkout holds Leo's spot (with his $20 and his
+     * invitation), back for a second try with Mia added: the card route's
+     * own steps up to a failure after the claim.
+     */
+    async function secondTry(status = "inviting") {
+      setMigrated(true);
+      const firstUntil = inMinutes(20).toISOString();
+      setTables({
+        cohorts: [cohortRow("c11", { status, start_date: "2099-01-04" })],
+        cohort_invites: [],
+        participants: [],
+        enrollments: [],
+        assessment_bookings: [],
+        payment_flags: [],
+        seat_holds: [{ id: "h-first", cohort_id: "c11", email: EMAIL, seat_key: keys[0], kind: "card", status: "held", expires_at: firstUntil, paid_at: null, credit_booking_id: CREDIT, invite_id: INVITE }],
+      });
+      const prior = await readOwnLiveHolds({ cohortId: "c11", email: EMAIL, seatKeys: keys });
+      const claim = await holdSeatsForPayment(seatHoldStore, { cohortId: "c11", email: EMAIL, kind: "card", seatKeys: keys, creditBookingIds: [null, null], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) });
+      const taken = claim.status === "held" ? claim.seats.map((s) => s.id) : [];
+      return { prior, taken, firstUntil };
+    }
+
+    {
+      const t = await secondTry();
+      check("the second try's claim renews the first hold and takes one new", t.taken.length === 2 && t.taken.includes("h-first") && t.prior.length === 1 && t.prior[0].id === "h-first" && hold(keys[0])?.expires_at !== t.firstUntil, { taken: t.taken, prior: t.prior });
+      // A failure after the claim (the catch at the end of the route).
+      await giveBackSeatHolds(t.taken, t.prior);
+      const first = hold(keys[0]);
+      check("a failure after the claim: the family's first hold is still theirs (it was released with the rest)", first?.status === "held" && first.id === "h-first", first);
+      check("…exactly as it stood: its time, its invitation and its $20", first?.expires_at === t.firstUntil && first.invite_id === INVITE && first.credit_booking_id === CREDIT && first.kind === "card", first);
+      check("…and the hold the failed try took new is released", hold(keys[1])?.status === "released");
+      const rival = await holdSeatsForPayment(seatHoldStore, { cohortId: "c11", email: "next@example.com", kind: "card", seatKeys: seatKeys([{ name: "Noa Reed" }]), capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(35) });
+      check("…so in a group of one the spot is still the family's, not the next person's", rival.status === "taken", rival);
+    }
+    {
+      // The second look's refusal: Back to draft landed while the second try was claiming.
+      const t = await secondTry("draft");
+      let ticketBack = 0;
+      const refusal = await quiet(() => closedSinceHold({ cohortId: "c11", readCohort: readCohortOrThrow, giveBack: () => giveBackSeatHolds(t.taken, t.prior), releaseTicket: async () => void (ticketBack += 1) }));
+      const first = hold(keys[0]);
+      check("the second look's refusal gives back the same way: the first hold as it stood, the new one released", refusal?.status === 404 && ticketBack === 1 && first?.status === "held" && first.expires_at === t.firstUntil && first.credit_booking_id === CREDIT && hold(keys[1])?.status === "released", { refusal, first });
+    }
+    {
+      const t = await secondTry();
+      await releaseSeatHolds(t.taken);
+      check("(what the route did before: releasing them all loses the first hold)", hold(keys[0])?.status === "released");
+    }
+    {
+      // A first try: nothing to renew, so everything it took goes back.
+      setTables({ cohorts: [cohortRow("c11")], cohort_invites: [], participants: [], enrollments: [], assessment_bookings: [], payment_flags: [], seat_holds: [] });
+      const prior = await readOwnLiveHolds({ cohortId: "c11", email: EMAIL, seatKeys: keys });
+      const claim = await holdSeatsForPayment(seatHoldStore, { cohortId: "c11", email: EMAIL, kind: "card", seatKeys: keys, capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) });
+      await giveBackSeatHolds(claim.status === "held" ? claim.seats.map((s) => s.id) : [], prior);
+      check("a first try that fails gives back everything it took, as before", prior.length === 0 && rowsOf("seat_holds").length === 2 && rowsOf("seat_holds").every((h) => h.status === "released"));
+    }
+
+    // The route: the read before the claim, and both failure paths through the rule.
+    const card = read("src/app/api/checkout/route.ts");
+    const claimAt = card.indexOf("holdSeatsForPayment(seatHoldStore");
+    const readAt = card.indexOf("priorHolds = await readOwnLiveHolds({");
+    check("the card route reads the family's own live holds before its claim, for the claim's own email and seats", readAt > 0 && readAt < claimAt && card.slice(readAt, claimAt).includes("cohortId: cohort.id,") && card.slice(readAt, claimAt).includes("email: typedEmail,") && card.slice(readAt, claimAt).includes("seatKeys: playerSeatKeys,"));
+    const lookAt = card.indexOf("await closedSinceHold({");
+    check("the second look's refusal gives back through the rule", card.slice(lookAt, lookAt + 600).includes("await giveBackSeatHolds(taken, priorHolds);"));
+    const catchAt = card.lastIndexOf("} catch (err) {");
+    check("…and so does the failure at the end, after a coupon or Stripe session could not be made", catchAt > claimAt && card.slice(catchAt, catchAt + 400).includes("await giveBackSeatHolds(heldSeatIds, priorHolds);") && /let priorHolds: PriorHold\[\] = \[\];\s*try \{/.test(card));
+    const afterClaim = card.slice(claimAt);
+    const releases = afterClaim.match(/await releaseSeatHolds\(/g) ?? [];
+    check("no failure path after the claim still releases a hold outright: the one release left is the test payment's, which holds no seat", releases.length === 1 && /to: "test_paid",\s*\}\);\s*\/\/ A test payment holds no seat[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(afterClaim), releases.length);
+    check("the e-transfer route still does the same", read("src/app/api/enroll/etransfer/route.ts").split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3);
   }
 
   console.log("\nWiring");

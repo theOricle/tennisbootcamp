@@ -382,7 +382,7 @@ async function main() {
     check(
       "the card route: the second look follows the claim, before any enrollment row, coupon or Stripe session",
       heldAt > 0 && lookAt > heldAt && lookAt < checkout.indexOf("await saveEnrollmentToSupabase({") && lookAt < checkout.indexOf("await createCheckoutSession({") &&
-        checkout.slice(lookAt, lookAt + 500).includes("readCohort: readCohortOrThrow,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await releaseSeatHolds(taken);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        checkout.slice(lookAt, lookAt + 500).includes("readCohort: readCohortOrThrow,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
         checkout.slice(lookAt, lookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
     );
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");

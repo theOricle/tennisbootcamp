@@ -30,7 +30,14 @@ import {
   seatHoldCookie,
   seatKeys,
 } from "@/lib/seatHolds";
-import { readReservedCredits, releaseSeatHolds, seatHoldStore } from "@/lib/seatHoldsDb";
+import {
+  giveBackSeatHolds,
+  readOwnLiveHolds,
+  readReservedCredits,
+  releaseSeatHolds,
+  seatHoldStore,
+  type PriorHold,
+} from "@/lib/seatHoldsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount } from "@/lib/players";
@@ -85,6 +92,14 @@ export async function POST(req: NextRequest) {
   // The seats this request holds while the person pays (backlog #87): given
   // back if anything below fails before the person is sent to pay.
   let heldSeatIds: string[] = [];
+  // The family's own live holds for these seats as they stood before this
+  // request's claim renewed them (backlog #110): a first checkout still open
+  // in another tab, or an e-transfer on its way. A request that fails gives
+  // those back as they were, with their time, invitation and $20, and
+  // releases only the holds it took new. Before, every failure released
+  // them all, so a second try that failed cost the family the spot their
+  // first one held.
+  let priorHolds: PriorHold[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -359,6 +374,11 @@ export async function POST(req: NextRequest) {
     let sessionExpiresAt: number | undefined;
     if (cohort && typedEmail) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
+      priorHolds = await readOwnLiveHolds({
+        cohortId: cohort.id,
+        email: typedEmail,
+        seatKeys: playerSeatKeys,
+      });
       const hold = await holdSeatsForPayment(seatHoldStore, {
         cohortId: cohort.id,
         email: typedEmail,
@@ -385,9 +405,10 @@ export async function POST(req: NextRequest) {
         heldSeatIds = hold.seats.map((seat) => seat.id);
         // The cohort, read again now the seat is held (fix round 96b): a
         // Back to draft that landed since the gate read it is seen here, and
-        // one that lands after this sees the hold. Closed: the holds and the
-        // try go back, and the answer is the gate's own for a closed cohort,
-        // before any row, coupon or Stripe session exists.
+        // one that lands after this sees the hold. Closed: the holds (one
+        // this request only renewed, as it stood) and the try go back, and
+        // the answer is the gate's own for a closed cohort, before any row,
+        // coupon or Stripe session exists.
         const closed = await closedSinceHold({
           cohortId: cohort.id,
           // Tells a failed read from a cohort that is gone (backlog #110).
@@ -395,7 +416,7 @@ export async function POST(req: NextRequest) {
           giveBack: async () => {
             const taken = heldSeatIds;
             heldSeatIds = [];
-            await releaseSeatHolds(taken);
+            await giveBackSeatHolds(taken, priorHolds);
           },
           releaseTicket: () => ticket.release(),
         });
@@ -535,8 +556,9 @@ export async function POST(req: NextRequest) {
     }
     return res;
   } catch (err) {
-    // Nobody was sent to pay: the seats go back.
-    await releaseSeatHolds(heldSeatIds);
+    // Nobody was sent to pay: the seats go back, and a hold this request
+    // only renewed goes back as it stood.
+    await giveBackSeatHolds(heldSeatIds, priorHolds);
     console.error("Checkout API error:", err);
     return NextResponse.json({ error: "Checkout failed." }, { status: 500 });
   }
