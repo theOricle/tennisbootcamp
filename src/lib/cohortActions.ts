@@ -23,7 +23,7 @@ import {
 import { programs } from "@/content/programs";
 import { cohortWhereLine } from "@/lib/locationCatalog";
 import { emailGroup } from "@/lib/groupForEmail";
-import { creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
+import { creditReadsUnused, creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
 import { invitesAhead } from "@/lib/creditRules";
 import {
   inviteRowPlan,
@@ -47,7 +47,7 @@ import {
 import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
-import { recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
+import { openCreditFlagBooking, recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailConfigured,
@@ -1183,20 +1183,40 @@ export async function adminMarkInvitePaid(
  * the same credit the mark-paid reached (inviteCredit) and the same guarded
  * write, so a credit already recorded changes nothing. On success the
  * group's flag for it is closed.
+ *
+ * The line leaves the page only once the booking it names no longer reads
+ * unused (backlog #110). While another open payment has that $20 reserved
+ * (a card checkout, or an e-transfer on its way), no credit is found for
+ * this seat, yet the $20 still reads unused: if that payment is never
+ * finished, it can come off a price again. Before, that case answered "It
+ * was already used" and cleared the line, so nothing was left to warn the
+ * coach. Now nothing is written, the line stays, and the answer says why
+ * (`heldByPayment`); the next press records the $20 once it is free, or
+ * clears the line once it is used.
  */
 export async function adminRecordInviteCredit(
   cohortId: string,
   inviteId: string
-): Promise<{ ok: boolean; error?: string; recorded?: boolean; nothingLeft?: true }> {
+): Promise<{ ok: boolean; error?: string; recorded?: boolean; nothingLeft?: true; heldByPayment?: true }> {
   const invite = await findInviteById(cohortId, inviteId);
   if (!invite) return { ok: false, error: "Invite not found." };
   if (invite.status !== "paid") return { ok: false, error: "Mark this invite paid first." };
   const credit = await inviteCredit(invite).catch(() => null);
-  // No unused $20 is left for this seat: it was recorded in the meantime,
-  // or used on another price. There is nothing to write, so the coach is
-  // told that, and the seat's line leaves the page (108b: it answered
-  // "recorded" and the line stayed for good).
   if (!credit) {
+    // No credit was found for this seat. The booking the line names decides
+    // what that means: still unused (reserved by an open payment, or it
+    // could not be read), and the line stays; used, and it leaves.
+    const flagged = await openCreditFlagBooking(invite.id);
+    if (flagged && (await creditReadsUnused(flagged)) !== false) {
+      const reserved = await readReservedCredits({ bookingIds: [flagged] });
+      return reserved.includes(flagged)
+        ? { ok: true, recorded: false, heldByPayment: true }
+        : { ok: true, recorded: false };
+    }
+    // No unused $20 is left for this seat: it was recorded in the meantime,
+    // or used on another price. There is nothing to write, so the coach is
+    // told that, and the seat's line leaves the page (108b: it answered
+    // "recorded" and the line stayed for good).
     await resolvePaymentFlags({ kind: "credit_not_recorded", detail: `invite:${invite.id}` });
     return { ok: true, recorded: true, nothingLeft: true };
   }

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  CREDIT_HELD_BY_PAYMENT_LINE,
   CREDIT_NOTHING_LEFT_LINE,
   CREDIT_STILL_NOT_RECORDED_LINE,
   PAYMENT_FLAGS_HEADING,
@@ -34,7 +35,8 @@ export function PaymentFlags({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // What the last "Record the $20" found, when its line has left the list.
+  // What the last "Record the $20" found: its line has left the list, or it
+  // stays because an open payment is holding that $20.
   const [note, setNote] = useState<string | null>(null);
   if (flags.length === 0 && !note) return null;
 
@@ -52,7 +54,9 @@ export function PaymentFlags({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) setError(data?.error ?? "Couldn't clear that line.");
-      else if (body.action === "record_credit" && data?.recorded !== true) {
+      else if (body.action === "record_credit" && data?.heldByPayment === true) {
+        setNote(CREDIT_HELD_BY_PAYMENT_LINE);
+      } else if (body.action === "record_credit" && data?.recorded !== true) {
         setError(CREDIT_STILL_NOT_RECORDED_LINE);
       } else if (body.action === "record_credit" && data?.nothingLeft === true) {
         setNote(CREDIT_NOTHING_LEFT_LINE);

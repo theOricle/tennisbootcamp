@@ -141,6 +141,15 @@ export const CREDIT_RECORDED_LINE = "The $20 assessment credit is recorded as us
 export const CREDIT_NOTHING_LEFT_LINE =
   "No unused $20 is left for this spot, so there was nothing to record. It was already used.";
 
+/**
+ * When another open payment (a card checkout, or an e-transfer on its way)
+ * has that $20 reserved (backlog #110): nothing can be recorded yet, and the
+ * line stays. It read "It was already used" and the line left, while the $20
+ * still read unused and could come off a price again if that payment was
+ * never finished.
+ */
+export const CREDIT_HELD_BY_PAYMENT_LINE = `Another payment that is still open is holding this $20, so nothing was recorded. This line stays until the $20 is used. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`;
+
 /** When the button's write failed too. */
 export const CREDIT_STILL_NOT_RECORDED_LINE =
   "Still not recorded. Try again in a minute, or email info@tennisbootcamp.ca.";
