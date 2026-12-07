@@ -11,20 +11,30 @@ import "./stub-server-only";
 import { rowsOf, setAfterQuery, setFlagsMigrated, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { adminMarkInvitePaid, adminRecordInviteCredit, maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
+import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
 import { OPENING_ERRORS } from "../lib/cohortOpening";
 import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from "../lib/supabase/enrollmentActions";
 import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
 import { paymentRowsToMove } from "../lib/enrollGate";
 import { claimCancelledCohortNotice, listOpenPaymentFlags } from "../lib/paymentFlagsDb";
-import { CANCELLED_NOTICE_KIND } from "../lib/paymentFlags";
+import { CANCELLED_NOTICE_KIND, CREDIT_NOTHING_LEFT_LINE, creditUsedTwiceLine } from "../lib/paymentFlags";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
   console.log(`  ${ok ? "✓" : "✗"} ${name}${!ok && detail !== "" ? ` — ${JSON.stringify(detail)}` : ""}`);
   if (!ok) failed++;
 }
+
+const words = (html: string) =>
+  html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+/** No dash used as punctuation (the voice brief): a hyphen inside a word is fine. */
+const noDash = (line: string) => !/[—–]| - /.test(line);
+const wordCount = (line: string) => line.trim().split(/\s+/).length;
+const inMinutes = (n: number) => new Date(Date.now() + n * 60 * 1000);
 
 const ROOT = process.cwd();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
@@ -426,6 +436,114 @@ async function main() {
     const flagsDb = read("src/lib/paymentFlagsDb.ts");
     const at = flagsDb.indexOf("export async function claimCancelledCohortNotice(");
     check("no migration: the record is a row of the flags table that is already live", at > 0 && flagsDb.slice(at, at + 900).includes('.from("payment_flags").insert({') && !/cancelled_cohort_notice/.test(read("supabase/migrations/0016_paid_rows_each_a_seat.sql")));
+  }
+
+  console.log("\n4. The coach learns when one $20 came off two prices");
+  {
+    const BOOKING = "88888888-8888-4888-8888-888888888888";
+    const PARENT = "parent@example.com";
+    const fixture = () => ({
+      cohorts: [cohortRow("et", { payment_mode: "etransfer" }), cohortRow("b", { label: "Winter B" })],
+      cohort_invites: [{ id: "i-ana", cohort_id: "et", email: PARENT, status: "invited", token: "t-ana", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: null, participant_id: "pA", user_id: "u1", player_name: null }],
+      participants: [
+        { id: "pA", account_id: "u1", full_name: "Ana Reyes", relationship: "child" },
+        { id: "pM", account_id: "u1", full_name: "Mia Reyes", relationship: "child" },
+      ],
+      enrollments: [{ id: "e-ana", cohort_id: "et", contact_email: PARENT, participant_name: "Ana Reyes", status: "pending" }] as Record<string, unknown>[],
+      assessment_bookings: [{ id: BOOKING, user_id: "u1", participant_id: null, email: PARENT, name: "Parent", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" }],
+      cohort_sessions: [], seat_holds: [] as Record<string, unknown>[], payment_flags: [],
+    });
+    /** Ana's spot is marked paid with the $20 off, and the write that records the $20 fails: its line is on the page. */
+    const markWithFailedCredit = async () => {
+      setMigrated(true);
+      setFlagsMigrated(true);
+      setTables(fixture());
+      setWriteFailure((table, op) => (table === "assessment_bookings" && op === "update" ? TIMEOUT : null));
+      await quiet(() => adminMarkInvitePaid("et", "i-ana", null));
+      setWriteFailure(null);
+    };
+    /** Another payment takes the same $20 off its own price and lands: its hold is a paid seat that names the booking. */
+    const otherPayment = (over: Record<string, unknown>, row: Record<string, unknown> | null) => {
+      rowsOf("seat_holds").push({ id: "h-other", cohort_id: "b", email: PARENT, seat_key: "p:pM", kind: "card", status: "paid", expires_at: inMinutes(-5).toISOString(), paid_at: new Date().toISOString(), credit_booking_id: BOOKING, invite_id: null, ...over });
+      if (row) rowsOf("enrollments").push({ id: "e-other", cohort_id: "b", contact_email: PARENT, participant_name: "Mia Reyes", status: "paid", ...row });
+      rowsOf("assessment_bookings")[0].credit_status = "applied";
+    };
+    const press = () => quiet(() => adminRecordInviteCredit("et", "i-ana"));
+    const TAIL = "The $20 is recorded as used on the other one, so nothing was recorded here. Settle the extra $20 with the family.";
+
+    await markWithFailedCredit();
+    check("the unrecorded $20 has its line on the page, and still reads unused", (await listOpenPaymentFlags("et")).length === 1 && rowsOf("assessment_bookings")[0].credit_status === "unused");
+    otherPayment({}, {});
+    const twice = await press();
+    check("a sibling's card payment in another cohort used the same $20: the answer names that cohort and player (it only said \"It was already used\")", twice.ok && twice.nothingLeft === true && twice.usedOn?.cohort === "Winter B" && twice.usedOn.player === "Mia Reyes" && !twice.usedOn.sameCohort, twice);
+    check("…in plain words, with the coach's step", twice.usedOn !== undefined && creditUsedTwiceLine(twice.usedOn) === `This family had the $20 off two prices: this spot and the one for Mia Reyes in Winter B. ${TAIL}`, twice.usedOn && creditUsedTwiceLine(twice.usedOn));
+    check("…and the line clears as today, since there is nothing left to record", twice.recorded === true && (await listOpenPaymentFlags("et")).length === 0);
+
+    await markWithFailedCredit();
+    otherPayment({ cohort_id: "b", seat_key: "p:pA" }, { participant_name: "Ana Reyes" });
+    const samePlayer = await press();
+    check("the same player's spot in another cohort is a second price too", samePlayer.usedOn?.cohort === "Winter B" && samePlayer.usedOn.player === "Ana Reyes", samePlayer);
+
+    await markWithFailedCredit();
+    otherPayment({ cohort_id: "et", seat_key: "n:mia reyes", kind: "etransfer", invite_id: "i-mia" }, { cohort_id: "et" });
+    const sibling = await press();
+    check("a sibling's spot in this cohort, typed by name: named as the family typed it, \"in this cohort\"", sibling.usedOn?.sameCohort === true && sibling.usedOn.player === "Mia Reyes" && creditUsedTwiceLine(sibling.usedOn) === `This family had the $20 off two prices: this spot and the one for Mia Reyes in this cohort. ${TAIL}`, sibling);
+
+    // This seat's own record is never a second price.
+    await markWithFailedCredit();
+    otherPayment({ cohort_id: "et", seat_key: "p:pA", kind: "etransfer", invite_id: "i-ana" }, null);
+    const ownTied = await press();
+    check("this spot's own e-transfer hold names the $20: not two prices, today's line stays", ownTied.nothingLeft === true && ownTied.usedOn === undefined && (await listOpenPaymentFlags("et")).length === 0, ownTied);
+    await markWithFailedCredit();
+    otherPayment({ cohort_id: "et", seat_key: "p:pA" }, null);
+    const ownCard = await press();
+    check("…nor is a card payment for this same spot (a spot paid twice has its own line)", ownCard.nothingLeft === true && ownCard.usedOn === undefined, ownCard);
+
+    // Nothing says who used it.
+    await markWithFailedCredit();
+    rowsOf("assessment_bookings")[0].credit_status = "applied";
+    const unknown = await press();
+    check("when no record says who used it, today's line stays", unknown.nothingLeft === true && unknown.usedOn === undefined && CREDIT_NOTHING_LEFT_LINE === "No unused $20 is left for this spot, so there was nothing to record. It was already used.", unknown);
+
+    // The other payment went back.
+    await markWithFailedCredit();
+    otherPayment({}, { status: "refunded" });
+    const refunded = await press();
+    check("a payment that was refunded since is not a second price", refunded.nothingLeft === true && refunded.usedOn === undefined, refunded);
+
+    // The records cannot be read: nothing is claimed on a guess.
+    await markWithFailedCredit();
+    otherPayment({}, {});
+    setReadFailure((table) => (table === "seat_holds" ? TIMEOUT : null));
+    const unread = await press();
+    setReadFailure(null);
+    check("holds that cannot be read claim nothing: today's line", unread.nothingLeft === true && unread.usedOn === undefined, unread);
+
+    // An open payment still holding it is the held line, as before.
+    await markWithFailedCredit();
+    rowsOf("seat_holds").push({ id: "h-open", cohort_id: "b", email: PARENT, seat_key: "p:pM", kind: "card", status: "held", expires_at: inMinutes(20).toISOString(), paid_at: null, credit_booking_id: BOOKING, invite_id: null });
+    const held = await press();
+    check("a payment that is still open is the held line, never two prices", held.heldByPayment === true && held.usedOn === undefined && (await listOpenPaymentFlags("et")).length === 1, held);
+
+    // The line, whatever the records hold.
+    check("with the cohort alone", creditUsedTwiceLine({ cohort: "Winter B", player: null }) === `This family had the $20 off two prices: this spot and one in Winter B. ${TAIL}`);
+    check("with another unnamed spot of this cohort", creditUsedTwiceLine({ cohort: null, sameCohort: true, player: null }) === `This family had the $20 off two prices: this spot and another in this cohort. ${TAIL}`);
+    check("with the player alone", creditUsedTwiceLine({ cohort: null, player: "Mia Reyes" }) === `This family had the $20 off two prices: this spot and the one for Mia Reyes. ${TAIL}`);
+    check("with neither, it still says so plainly", creditUsedTwiceLine({ cohort: null, player: " " }) === `This family had the $20 off two prices. ${TAIL}`);
+    const FULL = creditUsedTwiceLine({ cohort: "Winter B", player: "Mia Reyes" });
+    check("no dash, no exclamation mark, the admin's words", noDash(FULL) && !FULL.includes("!") && FULL.includes("spot") && !/seat|group/.test(FULL), FULL);
+
+    // Where the page shows that action's answers.
+    const row = { ...(rowsOf("cohort_invites")[0] as unknown as AdminInviteRow), amountDueCents: null };
+    const typed = '<b>Mia</b> "Reyes" & Co';
+    const drawn = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "nothing-left", initialCreditUse: { cohort: "Winter <B>", player: typed } }));
+    check("the cohort page shows it where the row shows that answer, in place of \"It was already used\"", words(drawn).includes(`this spot and the one for ${typed} in Winter <B>. ${TAIL}`) && !words(drawn).includes(CREDIT_NOTHING_LEFT_LINE), words(drawn).slice(0, 300));
+    check("…with every typed value escaped", !drawn.includes("<b>Mia</b>") && !drawn.includes("Winter <B>") && drawn.includes("&lt;b&gt;Mia&lt;/b&gt;"));
+    const plain = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "nothing-left" }));
+    check("…and today's line when nothing names another use", words(plain).includes(CREDIT_NOTHING_LEFT_LINE));
+    check("the API hands the page the answer", read("src/app/api/admin/cohorts/[id]/route.ts").includes("usedOn: result.usedOn ?? null,"));
+    check("\"Needs a look\" shows the same line in its note", /data\?\.nothingLeft === true\) \{[\s\S]{0,120}setNote\(data\.usedOn \? creditUsedTwiceLine\(data\.usedOn\) : CREDIT_NOTHING_LEFT_LINE\);/.test(read("src/components/admin/PaymentFlags.tsx")));
+    check("the cohort page keeps what the answer named", /setCreditUse\(\(data\.usedOn as CreditOtherUse \| null \| undefined\) \?\? null\);/.test(read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx")));
   }
 
   console.log("\nWiring");

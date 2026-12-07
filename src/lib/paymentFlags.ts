@@ -151,6 +151,36 @@ export const CREDIT_NOTHING_LEFT_LINE =
   "No unused $20 is left for this spot, so there was nothing to record. It was already used.";
 
 /**
+ * Where else a seat's $20 came off a price (fix round 110b): the other paid
+ * seat whose own record names the same assessment booking. `cohort` is that
+ * cohort's label and `player` that seat's player, each null when the records
+ * do not hold it; `sameCohort` when it is another seat of this cohort.
+ */
+export type CreditOtherUse = { cohort: string | null; sameCohort?: boolean; player: string | null };
+
+/**
+ * When no unused $20 is left for the seat because another payment used it:
+ * the family had one $20 off two prices, and the coach is told so, with the
+ * other cohort and player when the records name them, and the step that is
+ * theirs. Before, this case read "It was already used" and nothing said the
+ * $20 had come off twice.
+ */
+export function creditUsedTwiceLine(use: CreditOtherUse): string {
+  const player = (use.player ?? "").trim();
+  const cohort = (use.cohort ?? "").trim();
+  const where = use.sameCohort ? "in this cohort" : cohort ? `in ${cohort}` : "";
+  const other = player
+    ? ["this spot and the one for", player, where].filter(Boolean).join(" ")
+    : where
+      ? `this spot and ${use.sameCohort ? "another" : "one"} ${where}`
+      : "";
+  const lead = other
+    ? `This family had the $20 off two prices: ${other}.`
+    : "This family had the $20 off two prices.";
+  return `${lead} The $20 is recorded as used on the other one, so nothing was recorded here. Settle the extra $20 with the family.`;
+}
+
+/**
  * When another open payment (a card checkout, or an e-transfer on its way)
  * has that $20 reserved (backlog #110): nothing can be recorded yet, and the
  * line stays. It read "It was already used" and the line left, while the $20

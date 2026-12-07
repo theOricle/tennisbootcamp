@@ -196,6 +196,35 @@ export async function readReservedCredits(input: {
   }
 }
 
+/**
+ * The paid seats whose price took this $20 off (fix round 110b): the holds
+ * that became paid seats and name the booking, oldest first. A card payment's
+ * hold and an e-transfer's both keep the booking they reserved once they are
+ * paid, so this is each payment's own record of the $20 it used. Empty when
+ * holds are not set up or the read fails. Never throws.
+ */
+export async function readPaidCreditUses(
+  bookingId: string
+): Promise<Pick<SeatHold, "id" | "cohort_id" | "email" | "seat_key" | "invite_id">[]> {
+  if (!configured() || !bookingId) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, cohort_id, email, seat_key, status, paid_at, credit_booking_id, invite_id")
+      .eq("status", "paid")
+      .eq("credit_booking_id", bookingId)
+      .order("paid_at", { ascending: true });
+    if (error) {
+      logFailure("Paid credit uses read", error);
+      return [];
+    }
+    return (data as SeatHold[] | null) ?? [];
+  } catch (err) {
+    console.error("Paid credit uses read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
 /** The database's claim (claim_seat_holds), as the payment routes' store. */
 export const seatHoldStore: SeatHoldStore = {
   async claim(claim: SeatClaim) {

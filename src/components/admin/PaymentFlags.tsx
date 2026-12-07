@@ -7,6 +7,7 @@ import {
   CREDIT_STILL_NOT_RECORDED_LINE,
   PAYMENT_FLAGS_HEADING,
   RECORD_CREDIT_BUTTON,
+  creditUsedTwiceLine,
   flagInviteId,
   paymentFlagLine,
   type PaymentFlag,
@@ -59,7 +60,8 @@ export function PaymentFlags({
       } else if (body.action === "record_credit" && data?.recorded !== true) {
         setError(CREDIT_STILL_NOT_RECORDED_LINE);
       } else if (body.action === "record_credit" && data?.nothingLeft === true) {
-        setNote(CREDIT_NOTHING_LEFT_LINE);
+        // Another payment used that $20 too: say so, and where.
+        setNote(data.usedOn ? creditUsedTwiceLine(data.usedOn) : CREDIT_NOTHING_LEFT_LINE);
       }
       onChanged();
     } catch {

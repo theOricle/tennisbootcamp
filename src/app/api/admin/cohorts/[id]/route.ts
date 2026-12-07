@@ -260,6 +260,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         // Another open payment has that $20 reserved: nothing was written,
         // the line stays, and the page says why (backlog #110).
         heldByPayment: result.heldByPayment === true,
+        // The $20 was used by another payment too: one $20 off two prices,
+        // and the page says where (fix round 110b).
+        usedOn: result.usedOn ?? null,
       });
     }
 

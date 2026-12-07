@@ -46,6 +46,8 @@ import { PaymentFlags } from "@/components/admin/PaymentFlags";
 import {
   CREDIT_HELD_BY_PAYMENT_LINE,
   CREDIT_NOTHING_LEFT_LINE,
+  creditUsedTwiceLine,
+  type CreditOtherUse,
   CREDIT_NOT_RECORDED_LINE,
   CREDIT_RECORDED_LINE,
   CREDIT_STILL_NOT_RECORDED_LINE,
@@ -233,6 +235,7 @@ export function InviteItem({
   invite,
   onChanged,
   initialCredit = null,
+  initialCreditUse = null,
   initialMode = "idle",
 }: {
   cohortId: string;
@@ -242,6 +245,8 @@ export function InviteItem({
   initialMode?: "idle" | "paying" | "undoing" | "releasing" | "matching";
   /** The row's $20 line as first drawn; the page leaves it out. */
   initialCredit?: "missing" | "recorded" | "nothing-left" | "failed" | "held" | null;
+  /** Where else the row's $20 came off a price, as first drawn; the page leaves it out. */
+  initialCreditUse?: CreditOtherUse | null;
 }) {
   const [mode, setMode] = useState<"idle" | "paying" | "undoing" | "releasing" | "matching">(initialMode);
   // The waiting sign-up the coach is about to match to this paid seat.
@@ -263,6 +268,9 @@ export function InviteItem({
   // "held": another open payment has that $20 reserved, so nothing could be
   // recorded and the button stays (backlog #110).
   const [credit, setCredit] = useState<"missing" | "recorded" | "nothing-left" | "failed" | "held" | null>(initialCredit);
+  // With "nothing-left": the other paid seat that used the same $20, when
+  // the records name one. The line then says it came off two prices.
+  const [creditUse, setCreditUse] = useState<CreditOtherUse | null>(initialCreditUse);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -282,6 +290,7 @@ export function InviteItem({
       setReceipt(body.action === "mark_paid" ? (data.receipt ?? null) : null);
       if (body.action === "mark_paid") setCredit(data.creditNotRecorded === true ? "missing" : null);
       else if (body.action === "record_credit") {
+        setCreditUse((data.usedOn as CreditOtherUse | null | undefined) ?? null);
         setCredit(
           data.heldByPayment === true
             ? "held"
@@ -400,7 +409,11 @@ export function InviteItem({
             </div>
           )}
           {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
-          {credit === "nothing-left" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_NOTHING_LEFT_LINE}</p>}
+          {credit === "nothing-left" && (
+            <p className="mt-0.5 text-xs text-white/60">
+              {creditUse ? creditUsedTwiceLine(creditUse) : CREDIT_NOTHING_LEFT_LINE}
+            </p>
+          )}
           {/* The same yellow as its line under "Needs a look": one problem, one colour. */}
           {(credit === "missing" || credit === "failed" || credit === "held") && (
             <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" role="alert">
