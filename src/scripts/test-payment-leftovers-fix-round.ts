@@ -11,7 +11,8 @@ import "./stub-server-only";
 import { rowsOf, setAfterQuery, setFlagsMigrated, setMigrated, setReadFailure, setTables } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { maybeConfirmCohort, reopenDraftForPayment } from "../lib/cohortActions";
+import { maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
+import { OPENING_ERRORS } from "../lib/cohortOpening";
 import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from "../lib/supabase/enrollmentActions";
 import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
@@ -223,6 +224,92 @@ async function main() {
     const at = actions.indexOf("export async function reopenDraftForPayment(");
     const body = actions.slice(at, actions.indexOf("\n}\n", at));
     check("the status check reads with the reader that throws, never with getCohortById", body.includes("await readCohortOrThrow(cohortId)") && !body.includes("getCohortById("));
+  }
+
+  console.log("\n2. A Cancel between the status check and the reopen is still reported");
+  {
+    /** Run `step` once, right after the next read of the cohort: what another request does in that instant. */
+    const afterNextCohortRead = (step: () => Promise<unknown> | void) => {
+      let done = false;
+      setAfterQuery(async (table, op) => {
+        if (done || table !== "cohorts" || op !== "select") return;
+        done = true;
+        await step();
+      });
+    };
+    const setStatus = (status: string) => void (rowsOf("cohorts")[0].status = status);
+
+    // The Cancel lands first: after the payment read "draft", before its reopen.
+    {
+      const p = payment("draft", { min: 2 });
+      afterNextCohortRead(() => setStatus("cancelled"));
+      const first = await p.deliver();
+      setAfterQuery(null);
+      check("the coach's Cancel lands between the read and the reopen: the cohort stays cancelled, nothing reopens or confirms", !first.threw && cohortStatus() === "cancelled" && sessions() === 0 && leo() === "paid", { first, status: cohortStatus() });
+      check("…and the coach is told, as for any cancelled cohort (nothing was sent)", p.sent.length === 1 && p.sent[0].subject === "Paid onto a cancelled cohort: Leo Reyes, Winter A" && p.sent[0].text.includes("the cohort stays cancelled, and nothing has been refunded"), p.sent.map((e) => e.subject));
+      await p.deliver();
+      check("delivered again: still cancelled, still one email", cohortStatus() === "cancelled" && p.sent.length === 1);
+    }
+    // The other order: the reopen lands first, inside the coach's Cancel.
+    {
+      const p = payment("draft");
+      let delivery: Awaited<ReturnType<typeof p.deliver>> | null = null;
+      // The coach's request read "draft"; the payment settles before its write.
+      afterNextCohortRead(async () => {
+        setAfterQuery(null);
+        delivery = await p.deliver();
+      });
+      const cancel = await quiet(() => setCohortStatus("c1", "cancelled"));
+      setAfterQuery(null);
+      check("the reopen lands first: the cohort is open with its paid spot, and the coach is emailed that it was opened again", delivery !== null && cohortStatus() === "inviting" && leo() === "paid" && p.sent.length === 1 && p.sent[0].subject.startsWith("Paid onto a draft, opened again"), { status: cohortStatus(), sent: p.sent.map((e) => e.subject) });
+      check("…and the Cancel that read a draft moves nothing: the coach is told to refresh", !cancel.ok && cancel.error === OPENING_ERRORS.changed && cohortStatus() === "inviting", cancel);
+    }
+    // The function's own answers when its write moves nothing.
+    {
+      payment("draft");
+      afterNextCohortRead(() => setStatus("cancelled"));
+      const found = await quiet(() => reopenDraftForPayment("c1"));
+      setAfterQuery(null);
+      check("cancelled in between answers \"cancelled\" (it answered null)", found === "cancelled" && cohortStatus() === "cancelled", found);
+    }
+    for (const status of ["inviting", "confirmed"]) {
+      payment("draft");
+      afterNextCohortRead(() => setStatus(status));
+      const found = await quiet(() => reopenDraftForPayment("c1"));
+      setAfterQuery(null);
+      check(`opened in between (${status}) answers null, as before: whoever opened it has told the coach or is the coach`, found === null && cohortStatus() === status, found);
+    }
+    {
+      // Cancelled and reopened to a draft in between: the write moved nothing, yet it is a draft.
+      const p = payment("draft");
+      // The reopen's write misses a cohort that reads "cancelled" as it is written; then it is a draft again.
+      afterNextCohortRead(() => {
+        setStatus("cancelled");
+        setAfterQuery((table, op) => {
+          if (table === "cohorts" && op === "update") {
+            setAfterQuery(null);
+            setStatus("draft");
+          }
+        });
+      });
+      const first = await p.deliver();
+      setAfterQuery(null);
+      check("still a draft after a write that moved nothing: the delivery fails, nothing confirms, nobody is emailed", first.threw && cohortStatus() === "draft" && p.sent.length === 0 && p.w.confirmAsked === 0, { first, status: cohortStatus() });
+      const second = await p.deliver();
+      check("…and the next delivery opens it and tells the coach once", !second.threw && cohortStatus() === "inviting" && p.sent.length === 1 && p.sent[0].subject.startsWith("Paid onto a draft, opened again"));
+    }
+    {
+      // The second read fails: thrown, so the delivery is sent again.
+      const p = payment("draft");
+      afterNextCohortRead(() => {
+        setStatus("cancelled");
+        setReadFailure((table) => (table === "cohorts" ? TIMEOUT : null));
+      });
+      const first = await p.deliver();
+      setAfterQuery(null);
+      setReadFailure(null);
+      check("a second read that fails sends the delivery back to Stripe, with nobody emailed yet", first.threw && p.sent.length === 0 && cohortStatus() === "cancelled");
+    }
   }
 
   console.log("\nWiring");

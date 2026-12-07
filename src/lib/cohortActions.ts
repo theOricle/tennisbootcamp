@@ -2323,7 +2323,10 @@ export async function reopenCohort(cohortId: string): Promise<ReopenResult> {
  * draft, the rule the admin guards keep (src/lib/cohortOpening.ts), so the
  * draft goes back to open by a compare-and-set from draft: `reopened` for
  * the one caller that moved it. A cancelled cohort is never reopened here:
- * `cancelled`. Any other status, or no such cohort: null.
+ * `cancelled`. Any other status, or no such cohort: null. When the write
+ * moves nothing (the cohort changed after it was read), the status is read
+ * again: cancelled answers `cancelled`, open answers null, and a cohort
+ * that is still a draft throws.
  *
  * A read that fails throws, as a failed write does, so the webhook's
  * delivery is sent again (fix round 110b). Before, the cohort was read with
@@ -2342,7 +2345,21 @@ export async function reopenDraftForPayment(cohortId: string): Promise<"reopened
   if (cohort.dbStatus !== "draft") return null;
   const flip = await setCohortStatusIf(cohortId, "draft", "inviting");
   if (flip.error) throw new Error(`Reopening a draft with a paid seat failed: ${flip.error}`);
-  if (!flip.moved) return null;
+  if (!flip.moved) {
+    // Something moved the cohort between the read above and this write, so
+    // it is read again (fix round 110b). Before, this answered null whatever
+    // had happened: a Cancel that landed in that instant left a paid spot on
+    // a cancelled cohort and the coach was told nothing.
+    const now = await readCohortOrThrow(cohortId);
+    // Cancelled: reported as any cancelled cohort is.
+    if (now?.dbStatus === "cancelled") return "cancelled";
+    // A draft again (cancelled and reopened in between, say): nothing is
+    // settled, so the delivery is sent again and the next one opens it.
+    if (now?.dbStatus === "draft") throw new Error("Reopening a draft with a paid seat did not move it, and it is still a draft");
+    // Open: whoever opened it is the coach, or another delivery of this
+    // payment, which tells the coach.
+    return null;
+  }
   revalidateCohortPages();
   return "reopened";
 }
