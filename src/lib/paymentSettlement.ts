@@ -19,7 +19,8 @@
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
 //      then a cohort that is not open  a draft goes back to open, guarded on
-//                                    draft; the coach is told (#110)
+//                                    draft; the coach is told (#110), once
+//                                    per payment for a cancelled one too
 //   6. The cohort's confirmation     guarded on draft or inviting
 //
 // Step 4 is also the record that the emails went: of two deliveries at the
@@ -138,6 +139,15 @@ export type SettlementDeps = {
    * test payment. Left out, nothing is done.
    */
   reopenIfDraft?(): Promise<"reopened" | "cancelled" | null>;
+  /**
+   * The once-only record of the cancelled-cohort email (fix round 110b),
+   * asked for on every delivery that finds the cohort cancelled. True: this
+   * delivery wrote it, so it sends the email. False: an earlier delivery
+   * did. Null: no record can be kept (not set up); the email is then the
+   * claiming delivery's, as when this is left out. Throws on a failed
+   * write, so the delivery is sent again.
+   */
+  claimCancelledNotice?(): Promise<boolean | null>;
   /** Tell the coach a payment landed on a cohort that was not open. Never throws. */
   emailClosedCohort?(params: { reopened: boolean }): Promise<void>;
   /** Confirm the cohort when its paid invites reach the minimum; guarded. */
@@ -365,7 +375,10 @@ export async function settleEnrollmentPayment(
   // compare-and-set moved the draft (one caller wins, so once; a delivery
   // that stopped between the claim and here is finished by the retry, email
   // included). A cancelled cohort changes nothing on any delivery, so there
-  // the email is one of the one-time ones: the delivery that made the claim.
+  // the email goes from the delivery that wrote its once-only record
+  // (`claimCancelledNotice`), whichever delivery that is: one that failed
+  // after its claim is finished by the retry, email included (fix round
+  // 110b). Only with no record to keep is it the claiming delivery's.
   const reopenIfDraft = deps.reopenIfDraft;
   // True while the cohort may still be a draft with this paid seat on it:
   // the status check or the reopen threw. The confirmation then waits for
@@ -376,9 +389,12 @@ export async function settleEnrollmentPayment(
       draftUnsettled = true;
       const found = await reopenIfDraft();
       draftUnsettled = false;
-      if (found === "reopened" || (found === "cancelled" && speaks)) {
-        await deps.emailClosedCohort?.({ reopened: found === "reopened" });
+      let tell = found === "reopened";
+      if (found === "cancelled") {
+        const first = deps.claimCancelledNotice ? await deps.claimCancelledNotice() : null;
+        tell = first ?? speaks;
       }
+      if (found && tell) await deps.emailClosedCohort?.({ reopened: found === "reopened" });
       if (found) {
         deps.warn(`[stripe webhook] session ${sessionId}: paid onto a cohort that was ${found === "reopened" ? "a draft (opened again)" : "cancelled (left cancelled)"}: cohort=${cohortId}`);
       }

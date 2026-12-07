@@ -8,7 +8,7 @@
 // database (stub-seat-db.ts): nothing leaves this process, sample people only.
 
 import "./stub-server-only";
-import { rowsOf, setAfterQuery, setFlagsMigrated, setMigrated, setReadFailure, setTables } from "./stub-seat-db";
+import { rowsOf, setAfterQuery, setFlagsMigrated, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
@@ -17,6 +17,8 @@ import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from
 import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies";
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
 import { paymentRowsToMove } from "../lib/enrollGate";
+import { claimCancelledCohortNotice, listOpenPaymentFlags } from "../lib/paymentFlagsDb";
+import { CANCELLED_NOTICE_KIND } from "../lib/paymentFlags";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -27,14 +29,20 @@ function check(name: string, ok: boolean, detail: unknown = "") {
 const ROOT = process.cwd();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
 
-/** Run with the console quiet: the functions under test log stub emails and skipped page refreshes. */
+/**
+ * Run with the console quiet: the functions under test log stub emails and
+ * skipped page refreshes. Two runs at the same moment share one quiet spell.
+ */
+const loud = { log: console.log, warn: console.warn, error: console.error };
+let quietRuns = 0;
 async function quiet<T>(run: () => Promise<T>): Promise<T> {
-  const saved = { log: console.log, warn: console.warn, error: console.error };
+  quietRuns += 1;
   console.log = console.warn = console.error = () => {};
   try {
     return await run();
   } finally {
-    Object.assign(console, saved);
+    quietRuns -= 1;
+    if (quietRuns === 0) Object.assign(console, loud);
   }
 }
 
@@ -77,7 +85,7 @@ function cohortRow(id: string, over: Record<string, unknown> = {}) {
  * minimum. `withRows` false: a checkout that saved no database rows, so its
  * Sheet row is the claim and a step that fails after it is held to the end.
  */
-function payment(status: string, opts: { min?: number; withRows?: boolean } = {}) {
+function payment(status: string, opts: { min?: number; withRows?: boolean; outcome?: "paid" | "test" } = {}) {
   const min = opts.min ?? 3;
   const withRows = opts.withRows ?? true;
   setMigrated(true);
@@ -117,6 +125,7 @@ function payment(status: string, opts: { min?: number; withRows?: boolean } = {}
     notifyAccount: async () => void (w.account += 1),
     // As src/app/api/webhooks/stripe/route.ts wires them.
     reopenIfDraft: () => reopenDraftForPayment("c1"),
+    claimCancelledNotice: () => claimCancelledCohortNotice({ sessionId: "cs_live_late", cohortId: "c1", email: EMAIL }),
     emailClosedCohort: async ({ reopened }) => {
       const playerNames = await participantNamesOf(["e-leo"]).catch(() => []);
       sent.push(buildPaidOntoClosedCohortAdminEmail({ sessionId: "cs_live_late", cohortLabel: "Winter A", cohortId: "c1", payerEmail: EMAIL, playerNames, reopened }));
@@ -128,7 +137,7 @@ function payment(status: string, opts: { min?: number; withRows?: boolean } = {}
     log: () => {},
     warn: () => {},
   };
-  const input: SettlementInput = { sessionId: "cs_live_late", outcome: "paid", cohortId: "c1", contactEmail: EMAIL, sheetRows: [2], enrollmentIds: withRows ? ["e-leo"] : [], creditBookingIds: [], perCreditCents: 0, participantIds: [], holdIds: [] };
+  const input: SettlementInput = { sessionId: "cs_live_late", outcome: opts.outcome ?? "paid", cohortId: "c1", contactEmail: EMAIL, sheetRows: [2], enrollmentIds: withRows ? ["e-leo"] : [], creditBookingIds: [], perCreditCents: 0, participantIds: [], holdIds: [] };
   /** One delivery: its result, or `threw` when it failed (Stripe sends it again). */
   const deliver = async () => {
     try {
@@ -310,6 +319,113 @@ async function main() {
       setReadFailure(null);
       check("a second read that fails sends the delivery back to Stripe, with nobody emailed yet", first.threw && p.sent.length === 0 && cohortStatus() === "cancelled");
     }
+  }
+
+  console.log("\n3. The cancelled-cohort email goes once, whichever delivery gets there");
+  {
+    const CANCELLED = "Paid onto a cancelled cohort: Leo Reyes, Winter A";
+    const notices = () => rowsOf("payment_flags").filter((f) => f.kind === CANCELLED_NOTICE_KIND);
+
+    // The read fails on the delivery that makes the claim.
+    {
+      const p = payment("cancelled", { min: 1 });
+      failCohortReads(1);
+      const first = await p.deliver();
+      setReadFailure(null);
+      check("a failed read on the claiming delivery: it fails with its paid records in place, and nobody is emailed yet", first.threw && leo() === "paid" && p.w.account === 1 && p.sent.length === 0 && notices().length === 0, { first, sent: p.sent.length });
+      const retry = await p.deliver();
+      check("the retry tells the coach, though it made no claim (the email was lost for good)", !retry.threw && retry.result?.stage === "redelivery" && p.sent.length === 1 && p.sent[0].subject === CANCELLED, { retry, sent: p.sent.map((e) => e.subject) });
+      check("…and the cohort stays cancelled, with nothing confirmed", cohortStatus() === "cancelled" && sessions() === 0);
+      await p.deliver();
+      await p.deliver();
+      check("delivered twice more: still one email", p.sent.length === 1 && notices().length === 1);
+    }
+    // A delivery that stopped right after its claim.
+    {
+      const p = payment("cancelled", { min: 1 });
+      await setEnrollmentStatusByIds(["e-leo"], ["pending"], "paid");
+      p.snapshot.rows[0][2] = "paid";
+      const retry = await p.deliver();
+      check("a delivery that stopped right after its claim is finished by the retry, email included", !retry.threw && retry.result?.stage === "redelivery" && p.sent.length === 1 && p.sent[0].subject === CANCELLED && p.w.account === 0, { retry, sent: p.sent.length });
+    }
+    // Two deliveries that both read cancelled.
+    {
+      const p = payment("cancelled", { min: 1 });
+      const both = await Promise.all([p.deliver(), p.deliver()]);
+      check("two deliveries at the same moment that both read cancelled: one email", both.every((d) => !d.threw) && p.sent.length === 1 && notices().length === 1, { sent: p.sent.length, notices: notices().length });
+    }
+    {
+      const p = payment("cancelled", { min: 1 });
+      await p.deliver();
+      await p.deliver();
+      check("…and one after the other: one email, from the first", p.sent.length === 1 && p.sent[0].subject === CANCELLED);
+    }
+    // A payment with no database rows.
+    {
+      const p = payment("cancelled", { min: 1, withRows: false });
+      failCohortReads(1);
+      const first = await p.deliver();
+      setReadFailure(null);
+      const retry = await p.deliver();
+      check("a payment with no database rows, read failed then delivered again: one email", first.threw && !retry.threw && p.sent.length === 1, { first, retry, sent: p.sent.length });
+    }
+    // A Cancel between the read and the reopen (point 2), then delivered again.
+    {
+      const p = payment("draft");
+      let done = false;
+      setAfterQuery((table, op) => {
+        if (done || table !== "cohorts" || op !== "select") return;
+        done = true;
+        rowsOf("cohorts")[0].status = "cancelled";
+      });
+      await p.deliver();
+      setAfterQuery(null);
+      await p.deliver();
+      check("a Cancel that landed mid-delivery, then a redelivery: one email between them", p.sent.length === 1 && p.sent[0].subject === CANCELLED && notices().length === 1);
+    }
+    // The record itself fails to write.
+    {
+      const p = payment("cancelled", { min: 1 });
+      let failures = 1;
+      setWriteFailure((table, op) => (table === "payment_flags" && op === "insert" && failures-- > 0 ? TIMEOUT : null));
+      const first = await p.deliver();
+      setWriteFailure(null);
+      check("a record that fails to write sends the delivery back to Stripe: no email without its record", first.threw && p.sent.length === 0 && notices().length === 0, first);
+      await p.deliver();
+      check("…and the next delivery writes it and sends the one email", p.sent.length === 1 && notices().length === 1);
+    }
+    // What the record is, and that the admin page never lists it.
+    {
+      const p = payment("cancelled", { min: 1 });
+      await p.deliver();
+      const row = notices()[0];
+      check("the record is one row per checkout session, of its own kind", notices().length === 1 && row?.ref === "cs_live_late" && row.stripe_session_id === "cs_live_late" && row.cohort_id === "c1" && row.email === EMAIL && /^[a-z_]{1,40}$/.test(CANCELLED_NOTICE_KIND), row);
+      check("…written already closed, so \"Needs a look\" never lists it", Boolean(row?.resolved_at) && (await listOpenPaymentFlags("c1")).length === 0, row);
+      check("asked again for the same session it answers false; another session is its own", (await claimCancelledCohortNotice({ sessionId: "cs_live_late", cohortId: "c1" })) === false && (await claimCancelledCohortNotice({ sessionId: "cs_live_other", cohortId: "c1" })) === true);
+    }
+    // Before migration 0015: no record to keep, so the claiming delivery sends it, as before.
+    {
+      const p = payment("cancelled", { min: 1 });
+      setFlagsMigrated(false);
+      const first = await p.deliver();
+      const again = await p.deliver();
+      check("with no flags table the email is the claiming delivery's, once, as before", !first.threw && !again.threw && p.sent.length === 1 && (await quiet(() => claimCancelledCohortNotice({ sessionId: "cs_x", cohortId: "c1" }))) === null, { first, again, sent: p.sent.length });
+      setFlagsMigrated(true);
+    }
+    // A draft that is opened again writes no such record, and a test payment asks for nothing.
+    {
+      const p = payment("draft");
+      await p.deliver();
+      check("a draft opened again keeps its own once-only rule and writes no record", p.sent.length === 1 && notices().length === 0);
+      const t = payment("cancelled", { min: 1, outcome: "test" });
+      const result = await t.deliver();
+      check("a test payment onto a cancelled cohort reads nothing, records nothing and emails nobody", !result.threw && leo() === "test_paid" && t.sent.length === 0 && rowsOf("payment_flags").length === 0 && cohortStatus() === "cancelled");
+    }
+    const hook = read("src/app/api/webhooks/stripe/route.ts");
+    check("the webhook asks for the record by its checkout session", /claimCancelledNotice: \(\) =>\s*claimCancelledCohortNotice\(\{ sessionId: session\.id, cohortId, email: contactEmail \}\),/.test(hook));
+    const flagsDb = read("src/lib/paymentFlagsDb.ts");
+    const at = flagsDb.indexOf("export async function claimCancelledCohortNotice(");
+    check("no migration: the record is a row of the flags table that is already live", at > 0 && flagsDb.slice(at, at + 900).includes('.from("payment_flags").insert({') && !/cancelled_cohort_notice/.test(read("supabase/migrations/0016_paid_rows_each_a_seat.sql")));
   }
 
   console.log("\nWiring");

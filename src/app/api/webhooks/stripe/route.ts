@@ -15,7 +15,7 @@ import { flipPaymentRows, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { settleEnrollmentPayment } from "@/lib/paymentSettlement";
 import { reverseCheckoutSession } from "@/lib/paymentReversal";
 import { markSeatHoldsPaid, releaseSeatHolds } from "@/lib/seatHoldsDb";
-import { noteDoublePayments } from "@/lib/paymentFlagsDb";
+import { claimCancelledCohortNotice, noteDoublePayments } from "@/lib/paymentFlagsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import {
   bookingPaid,
@@ -279,6 +279,10 @@ export async function POST(req: NextRequest) {
         // coach is told which cohort and which players. The status is read
         // fresh here, never from the copy read above.
         reopenIfDraft: () => reopenDraftForPayment(cohortId),
+        // The cancelled cohort's email goes once per payment, from whichever
+        // delivery records it first (fix round 110b).
+        claimCancelledNotice: () =>
+          claimCancelledCohortNotice({ sessionId: session.id, cohortId, email: contactEmail }),
         emailClosedCohort: async ({ reopened }) => {
           const cohort = await readCohort();
           const playerNames = await participantNamesOf(paidEnrollmentIds).catch(() => []);

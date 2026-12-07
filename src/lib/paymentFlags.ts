@@ -16,7 +16,16 @@
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { paidInviteHit } from "@/lib/stripeOutcome";
 
-export type PaymentFlagKind = "double_payment" | "credit_not_recorded";
+export type PaymentFlagKind = "double_payment" | "credit_not_recorded" | typeof CANCELLED_NOTICE_KIND;
+
+/**
+ * Not a line for the coach: the record that the coach was emailed about a
+ * card payment that landed on a cancelled cohort, one row per checkout
+ * session (fix round 110b). It is written already closed, so it never shows
+ * under "Needs a look": the email says everything there is to say, and it
+ * has no step the page could offer.
+ */
+export const CANCELLED_NOTICE_KIND = "cancelled_cohort_notice";
 
 /** A row of public.payment_flags, as the admin page reads it. */
 export type PaymentFlag = {

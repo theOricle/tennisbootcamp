@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { ilikePattern } from "@/lib/enrollmentLink";
 import {
+  CANCELLED_NOTICE_KIND,
   doublePaymentDetail,
   doublePaymentRef,
   doublePayments,
@@ -63,6 +64,43 @@ export async function recordPaymentFlag(flag: {
     console.error("Payment flag not written (non-blocking):", err instanceof Error ? err.name : typeof err);
     return null;
   }
+}
+
+/**
+ * The once-only record behind the coach's email about a live card payment
+ * that landed on a cancelled cohort (fix round 110b). A cancelled cohort
+ * changes nothing on any delivery, so nothing else can say whether the email
+ * has gone. Before, only the delivery that made the payment's claim sent it,
+ * and a delivery that failed after its claim lost the email for good.
+ *
+ * One row per checkout session (kind and ref are unique, migration 0015),
+ * written already closed, so it is never listed under "Needs a look". True:
+ * this call wrote it, and its delivery sends the email. False: an earlier
+ * delivery wrote it. Null: flags are not set up (no database, or migration
+ * 0015 not run); the caller then falls back to the claiming delivery, as
+ * before. Any other failed write throws, so the delivery is sent again and
+ * the email is not lost.
+ */
+export async function claimCancelledCohortNotice(input: {
+  sessionId: string;
+  cohortId: string;
+  email?: string | null;
+}): Promise<boolean | null> {
+  if (!configured() || !input.sessionId) return null;
+  const { error } = await createServiceClient().from("payment_flags").insert({
+    kind: CANCELLED_NOTICE_KIND,
+    ref: input.sessionId.slice(0, 300),
+    cohort_id: input.cohortId || null,
+    email: normalizeEmail(input.email ?? "") || null,
+    player_name: null,
+    detail: null,
+    stripe_session_id: input.sessionId,
+    resolved_at: new Date().toISOString(),
+  });
+  if (!error) return true;
+  if (error.code === "23505") return false;
+  if (tableMissing(error)) return null;
+  throw new Error(`Cancelled-cohort notice not recorded: ${error.code ?? "unknown"}`);
 }
 
 /** The open flags of one group, oldest first. Empty when flags are not set up. */
