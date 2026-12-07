@@ -12,11 +12,15 @@
 //
 //   1. The Sheet rows                guarded on cohort, email and status
 //      then the seat holds           paid on live money, released on a test
+//                                    (a test's also when it stops early)
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
 //      then a seat paid twice        recorded once, the coach told once (#108)
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
+//      then a cohort that is not open  a draft goes back to open, guarded on
+//                                    draft; the coach is told (#110), once
+//                                    per payment for a cancelled one too
 //   6. The cohort's confirmation     guarded on draft or inviting
 //
 // Step 4 is also the record that the emails went: of two deliveries at the
@@ -123,6 +127,29 @@ export type SettlementDeps = {
   emailUnmatched(params: { playerIndex: number; playerCount: number }): Promise<void>;
   /** The account email (and the row a checkout without Supabase never saved). Never throws. */
   notifyAccount(params: { rowStatus: string; notify: boolean }): Promise<void>;
+  /**
+   * A live payment has settled; is its cohort still open? (Backlog #110.)
+   * A card payment can land after its hold ran out, and the coach can take
+   * the cohort back to draft, or cancel it, in that gap. A draft goes back
+   * to open here, by a compare-and-set from draft, because a cohort with a
+   * paid seat is never a draft: `reopened` when this call moved it. A
+   * cancelled cohort is left as it is: `cancelled`. Anything else, or no
+   * such cohort: null. Throws on a failed read or write, so the delivery is
+   * sent again. Called on every delivery of a live payment, never for a
+   * test payment. Left out, nothing is done.
+   */
+  reopenIfDraft?(): Promise<"reopened" | "cancelled" | null>;
+  /**
+   * The once-only record of the cancelled-cohort email (fix round 110b),
+   * asked for on every delivery that finds the cohort cancelled. True: this
+   * delivery wrote it, so it sends the email. False: an earlier delivery
+   * did. Null: no record can be kept (not set up); the email is then the
+   * claiming delivery's, as when this is left out. Throws on a failed
+   * write, so the delivery is sent again.
+   */
+  claimCancelledNotice?(): Promise<boolean | null>;
+  /** Tell the coach a payment landed on a cohort that was not open. Never throws. */
+  emailClosedCohort?(params: { reopened: boolean }): Promise<void>;
   /** Confirm the cohort when its paid invites reach the minimum; guarded. */
   confirmCohort(): Promise<void>;
   log(line: string): void;
@@ -162,9 +189,24 @@ export async function settleEnrollmentPayment(
   const from = settleFrom(input.outcome);
   const { cohortId, sessionId } = input;
 
+  // A test payment holds no seat, so its holds go back on every way out of
+  // here (backlog #110), also when the delivery stops below because its rows
+  // read something a test payment never moves: a row waiting on an
+  // e-transfer, or one already paid. Before, that early return kept the
+  // hold, and the seat read taken until the hold ran out on its own. A live
+  // payment's holds are left to the step after the Sheet rows, and to the
+  // refund's or dispute's own event.
+  const releaseTestHolds = async (): Promise<void> => {
+    if (plan.settleInvites) return;
+    if (deps.settleHolds && input.holdIds && input.holdIds.length > 0) {
+      await deps.settleHolds(input.holdIds, false);
+    }
+  };
+
   const statuses =
     input.enrollmentIds.length > 0 ? await deps.readEnrollmentStatuses(input.enrollmentIds) : [];
   if (settlementStage({ statuses, from, to }) === "reversed") {
+    await releaseTestHolds();
     deps.log(`[stripe webhook] session ${sessionId}: its rows were reversed before this event, nothing settled`);
     return { stage: "reversed", spoke: false };
   }
@@ -188,6 +230,7 @@ export async function settleEnrollmentPayment(
     guardReversed: sheetIsClaim,
   });
   if (sheet?.reversed) {
+    await releaseTestHolds();
     deps.log(`[stripe webhook] session ${sessionId}: its Sheet rows were reversed before this event, nothing settled`);
     return { stage: "reversed", spoke: false };
   }
@@ -325,9 +368,42 @@ export async function settleEnrollmentPayment(
     );
   }
 
+  // A live payment that landed on a cohort that is not open (backlog #110).
+  // After the claim, so the paid rows are in place before the cohort shows
+  // again, and before the confirmation, which then runs as usual on the
+  // reopened cohort. The coach is emailed by the delivery whose
+  // compare-and-set moved the draft (one caller wins, so once; a delivery
+  // that stopped between the claim and here is finished by the retry, email
+  // included). A cancelled cohort changes nothing on any delivery, so there
+  // the email goes from the delivery that wrote its once-only record
+  // (`claimCancelledNotice`), whichever delivery that is: one that failed
+  // after its claim is finished by the retry, email included (fix round
+  // 110b). Only with no record to keep is it the claiming delivery's.
+  const reopenIfDraft = deps.reopenIfDraft;
+  // True while the cohort may still be a draft with this paid seat on it:
+  // the status check or the reopen threw. The confirmation then waits for
+  // the next delivery, so it never flips that draft straight to confirmed.
+  let draftUnsettled = false;
+  if (plan.settleInvites && cohortId && reopenIfDraft) {
+    await step(async () => {
+      draftUnsettled = true;
+      const found = await reopenIfDraft();
+      draftUnsettled = false;
+      let tell = found === "reopened";
+      if (found === "cancelled") {
+        const first = deps.claimCancelledNotice ? await deps.claimCancelledNotice() : null;
+        tell = first ?? speaks;
+      }
+      if (found && tell) await deps.emailClosedCohort?.({ reopened: found === "reopened" });
+      if (found) {
+        deps.warn(`[stripe webhook] session ${sessionId}: paid onto a cohort that was ${found === "reopened" ? "a draft (opened again)" : "cancelled (left cancelled)"}: cohort=${cohortId}`);
+      }
+    });
+  }
+
   // 6. The cohort's confirmation, after the rows read paid so its email
   // reaches every player on this payment. Guarded: one caller confirms.
-  if (plan.settleInvites && cohortId) await step(() => deps.confirmCohort());
+  if (plan.settleInvites && cohortId && !draftUnsettled) await step(() => deps.confirmCohort());
 
   // A step failed after the claim was already made (see `step`): everything
   // else is done, and the failure goes back to Stripe so it delivers again.

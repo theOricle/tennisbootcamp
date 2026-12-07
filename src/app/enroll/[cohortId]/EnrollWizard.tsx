@@ -88,6 +88,7 @@ import {
   hintIdFor,
 } from "@/components/ui/Input";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { buttonClass } from "@/components/ui/Button";
 import { TEXT_LINK_LIME, TEXT_LINK_MUTED, TextLink } from "@/components/ui/TextLink";
 import { CreditWaitingNote } from "@/components/account/CreditWaitingNote";
 import { MapLink } from "@/components/locations/LocationLine";
@@ -1861,7 +1862,8 @@ export function EnrollWizard({
                   type="button"
                   onClick={back}
                   disabled={submitting}
-                  className={`min-h-[44px] rounded-full bg-white/10 px-5 py-3 text-sm font-semibold text-white hover:bg-white/15 disabled:cursor-not-allowed disabled:bg-white/5 disabled:text-white/30 ${FOCUS_RING}`}
+                  // The design system's outline secondary (backlog #110): it was a filled grey pill.
+                  className={buttonClass("secondary", "compact")}
                 >
                   Back
                 </button>

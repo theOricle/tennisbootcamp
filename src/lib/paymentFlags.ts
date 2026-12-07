@@ -16,7 +16,16 @@
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { paidInviteHit } from "@/lib/stripeOutcome";
 
-export type PaymentFlagKind = "double_payment" | "credit_not_recorded";
+export type PaymentFlagKind = "double_payment" | "credit_not_recorded" | typeof CANCELLED_NOTICE_KIND;
+
+/**
+ * Not a line for the coach: the record that the coach was emailed about a
+ * card payment that landed on a cancelled cohort, one row per checkout
+ * session (fix round 110b). It is written already closed, so it never shows
+ * under "Needs a look": the email says everything there is to say, and it
+ * has no step the page could offer.
+ */
+export const CANCELLED_NOTICE_KIND = "cancelled_cohort_notice";
 
 /** A row of public.payment_flags, as the admin page reads it. */
 export type PaymentFlag = {
@@ -140,6 +149,46 @@ export const CREDIT_RECORDED_LINE = "The $20 assessment credit is recorded as us
 /** When no unused $20 is left for the seat: nothing was written, and that is the truth. */
 export const CREDIT_NOTHING_LEFT_LINE =
   "No unused $20 is left for this spot, so there was nothing to record. It was already used.";
+
+/**
+ * Where else a seat's $20 came off a price (fix round 110b): the other paid
+ * seat whose own record names the same assessment booking. `cohort` is that
+ * cohort's label and `player` that seat's player, each null when the records
+ * do not hold it; `sameCohort` when it is another seat of this cohort.
+ */
+export type CreditOtherUse = { cohort: string | null; sameCohort?: boolean; player: string | null };
+
+/**
+ * When no unused $20 is left for the seat because another payment used it:
+ * the family had one $20 off two prices, and the coach is told so, with the
+ * other cohort and player when the records name them, and the step that is
+ * theirs. Before, this case read "It was already used" and nothing said the
+ * $20 had come off twice.
+ */
+export function creditUsedTwiceLine(use: CreditOtherUse): string {
+  const player = (use.player ?? "").trim();
+  const cohort = (use.cohort ?? "").trim();
+  const where = use.sameCohort ? "in this cohort" : cohort ? `in ${cohort}` : "";
+  const other = player
+    ? ["this spot and the one for", player, where].filter(Boolean).join(" ")
+    : where
+      ? `this spot and ${use.sameCohort ? "another" : "one"} ${where}`
+      : "";
+  const lead = other
+    ? `This family had the $20 off two prices: ${other}.`
+    : "This family had the $20 off two prices.";
+  return `${lead} The $20 is recorded as used on the other one, so nothing was recorded here. Settle the extra $20 with the family.`;
+}
+
+/**
+ * When another open payment (a card checkout, or an e-transfer on its way)
+ * has that $20 reserved (backlog #110): nothing can be recorded yet, and the
+ * line stays. It read "It was already used" and the line left, while the $20
+ * still read unused and could come off a price again if that payment was
+ * never finished. Shortened in fix round 110b (it ran to 36 words): the
+ * line and its button are still on the page, so it no longer says it stays.
+ */
+export const CREDIT_HELD_BY_PAYMENT_LINE = `An open payment is holding this $20, so nothing was recorded. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`;
 
 /** When the button's write failed too. */
 export const CREDIT_STILL_NOT_RECORDED_LINE =

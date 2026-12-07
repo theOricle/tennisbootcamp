@@ -389,28 +389,41 @@ export function reservedCredits(holds: readonly SeatHold[], now: Date, exceptIds
 
 /** The store a claim goes through: the database (seatHoldsDb.ts), or rows in memory in `npm test`. */
 export type SeatHoldStore = {
-  /** null: holds are not set up (the migration has not run) or could not be reached. */
+  /**
+   * null: holds are not set up (the migration has not run). A claim that
+   * could not be made for any other reason throws (backlog #110).
+   */
   claim(claim: SeatClaim): Promise<{ held: false; by?: SeatBlocker } | { held: true; seats: ClaimedSeat[] } | null>;
 };
 
 export type SeatHoldOutcome =
   /** Not set up: the route goes on as it did before holds, on the paid count alone. */
   | { status: "off" }
+  /**
+   * The claim could not be made: the database answered with an error that is
+   * not "not set up", or the store threw (backlog #110). Holds are set up, so
+   * a payment that went on here would go on with no hold and no second look
+   * at the cohort, as before holds existed. The route refuses it with its
+   * records-unavailable line and gives the try back.
+   */
+  | { status: "failed" }
   /** Other people hold the seats this payment needs: refused before any money moves. */
   | { status: "taken"; by: SeatBlocker }
   | { status: "held"; seats: ClaimedSeat[] };
 
 /**
  * Take the holds for one payment, before any row, coupon or Stripe session
- * exists. A store that throws counts as not set up: the payment goes on
- * exactly as before holds existed, never an error to the person paying.
+ * exists. Only a store that answers "not set up" (null) is `off`: the
+ * payment then goes on exactly as before holds existed. A store that throws
+ * is `failed` (backlog #110): before, it counted as not set up too, so one
+ * database error let a payment through with no hold at the last seat.
  */
 export async function holdSeatsForPayment(store: SeatHoldStore, claim: SeatClaim): Promise<SeatHoldOutcome> {
   let answer: Awaited<ReturnType<SeatHoldStore["claim"]>>;
   try {
     answer = await store.claim(claim);
   } catch {
-    return { status: "off" };
+    return { status: "failed" };
   }
   if (answer === null) return { status: "off" };
   return answer.held ? { status: "held", seats: answer.seats } : { status: "taken", by: answer.by ?? "payment" };

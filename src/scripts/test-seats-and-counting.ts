@@ -268,7 +268,10 @@ async function main() {
     check("a walk-in's paid row is a seat", paidSeatCount([], [walkIn]) === 1);
     check("an invite and the row its payment saved are one seat", paidSeatCount([{ email: "a@example.com", status: "paid", playerName: "Maya Chen" }], [{ contact_email: "A@example.com ", participant_name: "Maya Chen", status: "paid" }]) === 1);
     check("one invite, two children on its payment: two seats", paidSeatCount([{ email: "a@example.com", status: "paid" }], [{ contact_email: "a@example.com", participant_name: "Maya", status: "paid" }, { contact_email: "a@example.com", participant_name: "Leo", status: "paid" }]) === 2);
-    check("a sign-up saved twice for one player is one seat", paidSeatCount([], [walkIn, { ...walkIn, participant_name: " ivy  stone " }]) === 1);
+    // Backlog #110: two paid rows in one name that no invite names were each
+    // paid for by card, so they are two seats (two children with one name).
+    // An invited child's sign-up saved twice is still one (test-payment-records).
+    check("two paid rows in one name that no invite names are two seats", paidSeatCount([], [walkIn, { ...walkIn, participant_name: " ivy  stone " }]) === 2);
     check("a coach-marked invite with no sign-up row is a seat", paidSeatCount([{ email: "c@example.com", status: "paid" }], []) === 1);
     check("a test payment, a pending row and an unpaid invite are no seat", paidSeatCount([{ email: "a@example.com", status: "invited" }], [{ ...walkIn, status: "test_paid" }, { ...walkIn, status: "pending" }, { ...walkIn, status: "refunded" }]) === 0);
     const list = paidSeatList([{ email: "a@example.com", status: "paid", playerName: "Maya Chen" }], [{ contact_email: "a@example.com", participant_name: "Maya Chen", status: "paid" }, walkIn]);
@@ -763,7 +766,8 @@ async function main() {
 
     const off = await quiet(() => holdSeatsForPayment(seatHoldStore, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:maya"], capacityMax: 6, paidSeats: 5, expiresAt: inMinutes(35) }));
     check("no seat is held: the claim answers \"not set up\", not an error", off.status === "off");
-    check("a store that throws is \"not set up\" too", (await holdSeatsForPayment({ claim: async () => { throw new Error("down"); } }, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:x"], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) })).status === "off");
+    // Backlog #110: a store that throws is a claim that failed, never "not set up".
+    check("a store that throws is not \"not set up\": the claim failed", (await holdSeatsForPayment({ claim: async () => { throw new Error("down"); } }, { cohortId: "et", email: "a@example.com", kind: "card", seatKeys: ["n:x"], capacityMax: 6, paidSeats: 0, expiresAt: inMinutes(35) })).status === "failed");
     check("the pages read no holds", (await quiet(() => readHeldSeats(["et"]))) === null);
     check("…so the count is capacity minus paid, as today", seatsFromSnapshot(sheet("et", 5), "et", 6) === 1 && blockSeatsFromSnapshot([{ id: "et", capacityMax: 6 }], sheet("et", 5), null).et === 1);
     check("no $20 reads reserved", (await quiet(() => readReservedCredits())).length === 0);
@@ -817,7 +821,7 @@ async function main() {
     check("card: the paid count, then the hold, then the rows and the Stripe session", order(checkout, "seatsRefuse(seatsRemaining, players.length)", "holdSeatsForPayment(seatHoldStore", "saveEnrollmentToSupabase(", "createCheckoutSession("));
     check("card: a taken seat is a 409 with the reason, and the try is given back", /if \(hold\.status === "taken"\) \{\s*await ticket\.release\(\);\s*return NextResponse\.json\(\{ error: seatHeldError\(cohort, hold\.by\) \}, \{ status: 409 \}\);/.test(checkout));
     check("card: only the $20s the hold kept come off", checkout.includes("seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null") && order(checkout, "holdSeatsForPayment(seatHoldStore", "const discountCents = Math.min("));
-    check("card: the checkout carries the holds and closes in time; a failure or a test run gives them back", checkout.includes("seatHoldIds: heldSeatIds,") && checkout.includes("expiresAt: sessionExpiresAt,") && order(checkout, "to: \"test_paid\",", "await releaseSeatHolds(heldSeatIds);") && /catch \(err\) \{\s*\/\/[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(checkout));
+    check("card: the checkout carries the holds and closes in time; a failure or a test run gives them back", checkout.includes("seatHoldIds: heldSeatIds,") && checkout.includes("expiresAt: sessionExpiresAt,") && order(checkout, "to: \"test_paid\",", "await releaseSeatHolds(heldSeatIds);") && /catch \(err\) \{\s*(\/\/[^\n]*\n\s*)+await giveBackSeatHolds\(heldSeatIds, priorHolds\);/.test(checkout));
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
     check("e-transfer: the hold, then the invite rows, emails and Sheet", order(etransfer, "seatsRefuse(seatsRemaining, players.length)", "holdSeatsForPayment(seatHoldStore", "recordEtransferIntent(", "setEnrollmentStatusByEmail("));
     check("e-transfer: a paid player's hold goes back; the others are tied to their invite", order(etransfer, "if (result.alreadyPaid) {\n          await releaseSeatHolds([holdId]);", "await linkSeatHold(holdId, {"));
