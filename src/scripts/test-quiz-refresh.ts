@@ -128,8 +128,8 @@ async function main() {
     const marked = (store.pendingRevalidatedTags ?? []).map((t) => t.tag);
     // The tags Next gives the quiz's cached page and its share image when it
     // builds them.
-    const quiz = (await getImplicitTags("/intake/page", { pathname: "/intake" }, null)).tags;
-    const share = (await getImplicitTags("/intake/opengraph-image/route", { pathname: "/intake/opengraph-image" }, null)).tags;
+    const quiz = (await getImplicitTags("/intake/page", "/intake", null)).tags;
+    const share = (await getImplicitTags("/intake/opengraph-image/route", "/intake/opengraph-image", null)).tags;
     const reached = (tags: string[]) => marked.filter((t) => tags.includes(t));
     check(
       "in an admin action's store, revalidateCohortPages marks its pages for Next",
