@@ -185,9 +185,10 @@ export function creditUsedTwiceLine(use: CreditOtherUse): string {
  * has that $20 reserved (backlog #110): nothing can be recorded yet, and the
  * line stays. It read "It was already used" and the line left, while the $20
  * still read unused and could come off a price again if that payment was
- * never finished.
+ * never finished. Shortened in fix round 110b (it ran to 36 words): the
+ * line and its button are still on the page, so it no longer says it stays.
  */
-export const CREDIT_HELD_BY_PAYMENT_LINE = `Another payment that is still open is holding this $20, so nothing was recorded. This line stays until the $20 is used. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`;
+export const CREDIT_HELD_BY_PAYMENT_LINE = `An open payment is holding this $20, so nothing was recorded. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`;
 
 /** When the button's write failed too. */
 export const CREDIT_STILL_NOT_RECORDED_LINE =

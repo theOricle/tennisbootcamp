@@ -162,7 +162,7 @@ async function main() {
     check("a $20 that cannot be read keeps its line too", unread.recorded === false && unread.nothingLeft === undefined && (await listOpenPaymentFlags("et")).length === 1, unread);
 
     // What the coach reads.
-    check("the line says what is true and what to do", CREDIT_HELD_BY_PAYMENT_LINE === `Another payment that is still open is holding this $20, so nothing was recorded. This line stays until the $20 is used. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`);
+    check("the line says what is true and what to do", CREDIT_HELD_BY_PAYMENT_LINE === `An open payment is holding this $20, so nothing was recorded. Choose ${RECORD_CREDIT_BUTTON} again once that payment finishes or its hold runs out.`);
     check("…with no dash, no exclamation mark and no claim that it was used", noDash(CREDIT_HELD_BY_PAYMENT_LINE) && !/!/.test(CREDIT_HELD_BY_PAYMENT_LINE) && !CREDIT_HELD_BY_PAYMENT_LINE.includes("already used") && CREDIT_NOTHING_LEFT_LINE.includes("already used"));
     const row = { ...(rowsOf("cohort_invites")[0] as unknown as AdminInviteRow), amountDueCents: null };
     const drawn = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "held" }));

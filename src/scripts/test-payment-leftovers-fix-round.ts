@@ -21,7 +21,7 @@ import { buildPaidOntoClosedCohortAdminEmail } from "../lib/paymentNoticeBodies"
 import { settleEnrollmentPayment, type SettlementDeps, type SettlementInput } from "../lib/paymentSettlement";
 import { paymentRowsToMove } from "../lib/enrollGate";
 import { claimCancelledCohortNotice, listOpenPaymentFlags } from "../lib/paymentFlagsDb";
-import { CANCELLED_NOTICE_KIND, CREDIT_NOTHING_LEFT_LINE, creditUsedTwiceLine } from "../lib/paymentFlags";
+import { CANCELLED_NOTICE_KIND, CREDIT_HELD_BY_PAYMENT_LINE, CREDIT_NOTHING_LEFT_LINE, RECORD_CREDIT_BUTTON, creditUsedTwiceLine } from "../lib/paymentFlags";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -544,6 +544,18 @@ async function main() {
     check("the API hands the page the answer", read("src/app/api/admin/cohorts/[id]/route.ts").includes("usedOn: result.usedOn ?? null,"));
     check("\"Needs a look\" shows the same line in its note", /data\?\.nothingLeft === true\) \{[\s\S]{0,120}setNote\(data\.usedOn \? creditUsedTwiceLine\(data\.usedOn\) : CREDIT_NOTHING_LEFT_LINE\);/.test(read("src/components/admin/PaymentFlags.tsx")));
     check("the cohort page keeps what the answer named", /setCreditUse\(\(data\.usedOn as CreditOtherUse \| null \| undefined\) \?\? null\);/.test(read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx")));
+  }
+
+  console.log("\n5. The held line, shorter");
+  {
+    const HELD = "An open payment is holding this $20, so nothing was recorded. Choose Record the $20 again once that payment finishes or its hold runs out.";
+    check("the held line says the same in 25 words (it ran to 36)", CREDIT_HELD_BY_PAYMENT_LINE === HELD && wordCount(CREDIT_HELD_BY_PAYMENT_LINE) === 25, wordCount(CREDIT_HELD_BY_PAYMENT_LINE));
+    check("…what is true (an open payment holds it, nothing was recorded) and the coach's step, by the button's own name", HELD.includes("An open payment is holding this $20") && HELD.includes("so nothing was recorded") && HELD.includes(`Choose ${RECORD_CREDIT_BUTTON} again`) && HELD.includes("once that payment finishes or its hold runs out"));
+    check("…with no dash, no exclamation mark and no claim that it was used", noDash(HELD) && !HELD.includes("!") && !HELD.includes("already used"));
+    const row = { id: "i-5", cohort_id: "et", email: "parent@example.com", user_id: null, participant_id: null, player_name: "Ana Reyes", token: "t-5", status: "paid", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: null, paid_at: "2026-12-01T10:00:00.000Z", amountDueCents: null } as unknown as AdminInviteRow;
+    const drawn = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "held" }));
+    check("the cohort page shows it in the page's yellow, with the button still under it", words(drawn).includes(HELD) && drawn.includes("border-yellow-400/30 bg-yellow-400/10") && drawn.includes(`>${RECORD_CREDIT_BUTTON}<`));
+    check("\"Needs a look\" shows the same constant", /data\?\.heldByPayment === true\) \{\s*setNote\(CREDIT_HELD_BY_PAYMENT_LINE\);/.test(read("src/components/admin/PaymentFlags.tsx")));
   }
 
   console.log("\nWiring");
