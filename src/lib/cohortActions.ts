@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "crypto";
 import { createServiceClient } from "@/lib/supabase/service";
-import { getCohortById } from "@/lib/cohortsDb";
+import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import type { Cohort } from "@/types/cohort";
 import {
@@ -2323,12 +2323,20 @@ export async function reopenCohort(cohortId: string): Promise<ReopenResult> {
  * draft, the rule the admin guards keep (src/lib/cohortOpening.ts), so the
  * draft goes back to open by a compare-and-set from draft: `reopened` for
  * the one caller that moved it. A cancelled cohort is never reopened here:
- * `cancelled`. Any other status, or a cohort that could not be read: null.
- * Throws on a failed write, so the webhook's delivery is sent again.
+ * `cancelled`. Any other status, or no such cohort: null.
+ *
+ * A read that fails throws, as a failed write does, so the webhook's
+ * delivery is sent again (fix round 110b). Before, the cohort was read with
+ * getCohortById, which answers a failed read as "no cohort": this returned
+ * null, the webhook answered 200 and Stripe never sent the delivery again,
+ * so the coach was told nothing and the confirmation could still flip the
+ * draft straight to confirmed. Only a site with no database at all (local
+ * development) still answers null without a read.
  * Nobody is emailed here; the webhook tells the coach.
  */
 export async function reopenDraftForPayment(cohortId: string): Promise<"reopened" | "cancelled" | null> {
-  const cohort = await getCohortById(cohortId);
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const cohort = await readCohortOrThrow(cohortId);
   if (!cohort?.dbStatus) return null;
   if (cohort.dbStatus === "cancelled") return "cancelled";
   if (cohort.dbStatus !== "draft") return null;

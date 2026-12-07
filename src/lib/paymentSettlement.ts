@@ -132,10 +132,10 @@ export type SettlementDeps = {
    * the cohort back to draft, or cancel it, in that gap. A draft goes back
    * to open here, by a compare-and-set from draft, because a cohort with a
    * paid seat is never a draft: `reopened` when this call moved it. A
-   * cancelled cohort is left as it is: `cancelled`. Anything else, or a
-   * cohort that could not be read: null. Throws on a failed write, so the
-   * delivery is sent again. Called on every delivery of a live payment,
-   * never for a test payment. Left out, nothing is done.
+   * cancelled cohort is left as it is: `cancelled`. Anything else, or no
+   * such cohort: null. Throws on a failed read or write, so the delivery is
+   * sent again. Called on every delivery of a live payment, never for a
+   * test payment. Left out, nothing is done.
    */
   reopenIfDraft?(): Promise<"reopened" | "cancelled" | null>;
   /** Tell the coach a payment landed on a cohort that was not open. Never throws. */
