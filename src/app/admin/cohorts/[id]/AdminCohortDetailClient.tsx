@@ -409,10 +409,14 @@ export function InviteItem({
             </div>
           )}
           {credit === "recorded" && <p className="mt-0.5 text-xs text-white/60">{CREDIT_RECORDED_LINE}</p>}
-          {credit === "nothing-left" && (
-            <p className="mt-0.5 text-xs text-white/60">
-              {creditUse ? creditUsedTwiceLine(creditUse) : CREDIT_NOTHING_LEFT_LINE}
-            </p>
+          {credit === "nothing-left" && !creditUse && (
+            <p className="mt-0.5 text-xs text-white/60">{CREDIT_NOTHING_LEFT_LINE}</p>
+          )}
+          {/* Two prices is the coach's to settle: the yellow of the "Record the $20" line, with no button, since nothing is left to record. */}
+          {credit === "nothing-left" && creditUse && (
+            <div className="mt-2 rounded-lg border border-yellow-400/30 bg-yellow-400/10 px-3 py-2" role="alert">
+              <p className="text-sm text-yellow-200">{creditUsedTwiceLine(creditUse)}</p>
+            </div>
           )}
           {/* The same yellow as its line under "Needs a look": one problem, one colour. */}
           {(credit === "missing" || credit === "failed" || credit === "held") && (

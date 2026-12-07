@@ -2,16 +2,20 @@
 //
 // Backlog #110, fix round 110c. "Record the $20" tells the coach a family had
 // the $20 off two prices only when the other spot is still paid by its own
-// player's row. The real functions run against the in-memory stand-in for the
+// player's row, and when it does, the cohort page shows it as something to
+// act on. The real functions run against the in-memory stand-in for the
 // database (stub-seat-db.ts): nothing leaves this process, sample people only.
 
 import "./stub-server-only";
 import { rowsOf, setFlagsMigrated, setMigrated, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { adminMarkInvitePaid, adminRecordInviteCredit } from "../lib/cohortActions";
+import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
 import { listOpenPaymentFlags } from "../lib/paymentFlagsDb";
-import { creditUsedTwiceLine } from "../lib/paymentFlags";
+import { CREDIT_NOTHING_LEFT_LINE, RECORD_CREDIT_BUTTON, creditUsedTwiceLine } from "../lib/paymentFlags";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: unknown = "") {
@@ -19,6 +23,8 @@ function check(name: string, ok: boolean, detail: unknown = "") {
   if (!ok) failed++;
 }
 
+const words = (html: string) =>
+  html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const inMinutes = (n: number) => new Date(Date.now() + n * 60 * 1000);
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8").replace(/\r\n/g, "\n");
 
@@ -151,6 +157,25 @@ async function main() {
     rowsOf("cohort_invites").push({ id: "i-mia", cohort_id: "b", email: PARENT, status: "paid", token: "t-mia", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: new Date().toISOString(), participant_id: "pM", user_id: "u1", player_name: null });
     const byInvite = await press();
     check("a spot whose own invite still reads paid, with no sign-up row", byInvite.usedOn?.cohort === "Winter B" && byInvite.usedOn.player === "Mia Reyes", byInvite);
+  }
+
+  console.log("\n3. The two-prices answer looks like something to act on");
+  {
+    const row = { id: "i-ana", cohort_id: "et", email: PARENT, user_id: null, participant_id: null, player_name: "Ana Reyes", token: "t-ana", status: "paid", invited_at: "2026-11-29T10:00:00.000Z", expires_at: inMinutes(600).toISOString(), payment_method: "etransfer", payment_note: null, paid_at: "2026-12-01T10:00:00.000Z", amountDueCents: null } as unknown as AdminInviteRow;
+    const LINE = creditUsedTwiceLine({ cohort: "Winter B", player: "Mia Reyes" });
+    const twice = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "nothing-left", initialCreditUse: { cohort: "Winter B", player: "Mia Reyes" } }));
+    const box = /<div class="([^"]*)" role="alert"[^>]*><p class="([^"]*)">([^<]*)<\/p><\/div>/.exec(twice);
+    check("the cohort page shows it in the page's yellow box, as an alert (it was quiet grey)", box !== null && box[1].includes("border-yellow-400/30 bg-yellow-400/10") && box[2] === "text-sm text-yellow-200", twice.slice(0, 400));
+    check("…the same words, unchanged", box !== null && words(box[3]) === LINE && words(twice).includes(LINE), box?.[3]);
+    check("…with no button, since nothing is left to record", !twice.includes(`>${RECORD_CREDIT_BUTTON}<`));
+    check("…and never in the quiet style", !/text-xs text-white\/60">This family had/.test(twice));
+    const held = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "held" }));
+    const heldBox = /<div class="([^"]*)" role="alert"/.exec(held);
+    check("…the same box as the \"Record the $20\" line", box !== null && heldBox !== null && heldBox[1] === box[1] && held.includes(`>${RECORD_CREDIT_BUTTON}<`));
+
+    const plain = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "nothing-left" }));
+    check("today's \"nothing left\" line keeps its quiet style", plain.includes(`<p class="mt-0.5 text-xs text-white/60">${CREDIT_NOTHING_LEFT_LINE}</p>`) && !plain.includes("bg-yellow-400/10") && !plain.includes('role="alert"'), plain.slice(0, 400));
+    check("no wording change", CREDIT_NOTHING_LEFT_LINE === "No unused $20 is left for this spot, so there was nothing to record. It was already used." && LINE === `This family had the $20 off two prices: this spot and the one for Mia Reyes in Winter B. ${TAIL}`);
   }
 
   console.log("\nWiring");
