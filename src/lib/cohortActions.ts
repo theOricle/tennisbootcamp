@@ -1262,9 +1262,12 @@ export async function adminRecordInviteCredit(
  * player (by id, or by the name on the seat). So a seat that was simply
  * paid with its $20 off, by e-transfer or by a card payment of its own, is
  * never called two prices; a seat paid twice has its own line. The other
- * seat must still be paid today (a paid sign-up row under its email, or its
- * paid invite), so a payment that was refunded is not counted. A read that
- * fails finds none, and today's line stays. Never throws.
+ * seat must still be paid today: a paid sign-up row under its email for its
+ * own player (the name typed on the seat, or the account player's name,
+ * matched the way seats match names), or its paid invite. So a payment that
+ * was refunded is not counted, whoever else in the family holds a paid row
+ * in that cohort (fix round 110c: any paid row under the email counted). A
+ * read that fails finds none, and today's line stays. Never throws.
  */
 async function creditOtherUse(
   cohortId: string,
@@ -1309,8 +1312,16 @@ async function creditOtherUse(
         .eq("cohort_id", other.cohort_id)
         .eq("status", "paid");
       if (error) continue;
+      // Its own player's row only: a brother's or sister's paid row in that
+      // cohort, or this seat's own, says nothing about the seat that had the
+      // $20 off.
+      const otherId = playerIdOf(other.seat_key);
+      const wanted = otherId ? normalizeParticipantName(names.get(otherId)) : base(other.seat_key).replace(/^n:/, "");
       const paidRows = ((rows as { contact_email: string | null; participant_name: string | null }[] | null) ?? []).filter(
-        (r) => (r.contact_email ?? "").trim().toLowerCase() === email
+        (r) =>
+          (r.contact_email ?? "").trim().toLowerCase() === email &&
+          wanted !== "" &&
+          normalizeParticipantName(r.participant_name) === wanted
       );
       let stillPaid = paidRows.length > 0;
       if (!stillPaid && other.invite_id) {
@@ -1321,9 +1332,7 @@ async function creditOtherUse(
 
       // The player: the account's player by id, else the name as the family
       // typed it on that seat's paid sign-up row (the key holds it lowercased).
-      const otherId = playerIdOf(other.seat_key);
-      const wanted = base(other.seat_key).replace(/^n:/, "");
-      const typed = otherId ? null : paidRows.find((r) => wanted !== "" && normalizeParticipantName(r.participant_name) === wanted);
+      const typed = otherId ? null : paidRows[0];
       const player = otherId ? (names.get(otherId) ?? null) : ((typed?.participant_name ?? "").trim() || null);
       const sameCohort = other.cohort_id === cohortId;
       const cohort = sameCohort ? null : ((await getCohortById(other.cohort_id))?.label ?? null);
