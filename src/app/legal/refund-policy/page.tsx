@@ -4,12 +4,12 @@ import {
   ASSESSMENT_CREDIT_MONTHS,
   COOLING_OFF_DAYS,
   EFFECTIVE_DATE,
-  MAKEUP_WEEKS_FALL_2026,
 } from "@/content/policies";
 import {
   COHORT_LENGTH,
   COHORT_LENGTH_ADJ,
   COHORT_TOTAL_LABEL,
+  COHORT_WEEKS,
   INSTALMENT_LABEL,
   SESSION_PRICE_LABEL,
 } from "@/content/programs";
@@ -31,10 +31,11 @@ function EmailLink() {
   );
 }
 
-const fallMakeups =
-  MAKEUP_WEEKS_FALL_2026 === 0
-    ? "have none"
-    : `have ${MAKEUP_WEEKS_FALL_2026} week${MAKEUP_WEEKS_FALL_2026 === 1 ? "" : "s"}`;
+// The classes the setting's total buys at the session price: a planned
+// group's count, as its card and the program pages read it ("6 classes").
+// Each block the coach opens sets its own class days, times and price, so
+// the policies state no class length and no classes per week.
+const SETTING_CLASSES = `${COHORT_WEEKS} class${COHORT_WEEKS === 1 ? "" : "es"}`;
 
 export default function RefundPolicyPage() {
   return (
@@ -42,9 +43,9 @@ export default function RefundPolicyPage() {
       <div className="mx-auto max-w-2xl px-6 py-14">
         {/* Interim banner */}
         <div className="mb-8 rounded-xl border border-yellow-400/30 bg-yellow-400/10 px-4 py-3 text-sm italic text-yellow-200">
-          Interim, pending legal review. These policies replace our previously
+          Interim, not yet reviewed by a lawyer. These policies replace our previously
           published refund policy and apply to every program purchased from{" "}
-          {EFFECTIVE_DATE}. Counsel is reviewing them. If anything changes we will
+          {EFFECTIVE_DATE}. If anything changes we will
           email everyone affected, and the change applies going forward, not
           backward.
         </div>
@@ -55,11 +56,11 @@ export default function RefundPolicyPage() {
           <section>
             <h2 className="mb-3 text-base font-semibold text-white">What you&apos;re buying</h2>
             <p>
-              A cohort is a fixed group that meets once a week for {COHORT_LENGTH}. Youth
-              Programs, High Performance and Adult Bootcamps: one 60-minute session a
-              week, {SESSION_PRICE_LABEL} a session, {COHORT_TOTAL_LABEL} for the {COHORT_LENGTH}. Kids&apos; Summer Camp: $499
-              per week, summer only. Six players per court is the standard cap and
-              eight is the maximum.
+              A cohort is a fixed group that trains together for {COHORT_LENGTH}. Every
+              group in Youth Bootcamps and Adult Bootcamps, the High Performance Youth
+              Bootcamp included, costs {SESSION_PRICE_LABEL} a session:{" "}
+              {COHORT_TOTAL_LABEL} for {SETTING_CLASSES}. Six players per court is the
+              standard cap and eight is the maximum.
             </p>
           </section>
 
@@ -107,8 +108,7 @@ export default function RefundPolicyPage() {
             <p>
               Sessions you miss are not refunded. Sessions we cancel are made up
               inside your cohort&apos;s make-up window, which your written agreement
-              states; fall 2026 cohorts {fallMakeups} because the season closes on
-              November 15. Any cancelled session the window can&apos;t hold becomes a
+              states. Any cancelled session the window can&apos;t hold becomes a
               credit on your account rather than a session you lose.
             </p>
           </section>
@@ -137,11 +137,11 @@ export default function RefundPolicyPage() {
           <section>
             <h2 className="mb-3 text-base font-semibold text-white">Club membership</h2>
             <p>
-              We train on the club&apos;s courts. Every player holds a current club
-              membership: $100 for the season, paid by you directly to the club. It is
+              If your group trains at a club that asks players to hold a membership,
+              the group&apos;s sign-up page says so. You pay that membership directly
+              to the club. It is
               not part of our price, we never charge it, and it never goes through our
-              checkout. So a {COHORT_TOTAL_LABEL} cohort costs a non-member {COHORT_TOTAL_LABEL} to us, plus $100 to
-              the club.
+              checkout.
             </p>
           </section>
 

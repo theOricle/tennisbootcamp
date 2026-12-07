@@ -5,14 +5,15 @@
 /** No-reason cancellation window, in days, with no fee of any kind inside it. */
 export const COOLING_OFF_DAYS = 10;
 
-/** Make-up weeks appended after the final week for fall 2026 cohorts (season closes Nov 15). */
-export const MAKEUP_WEEKS_FALL_2026 = 0;
-
-/** Make-up weeks appended after the final week for every other cohort. */
+/**
+ * Make-up weeks appended after a cohort's final week, unless the coach sets
+ * its own cap in admin ("Make-up cap (wks)"; cohorts.makeup_max_weeks, whose
+ * default is the same 2).
+ */
 export const MAKEUP_WEEKS_DEFAULT = 2;
 
 /** How long the $20 assessment credit stays valid, in months. */
 export const ASSESSMENT_CREDIT_MONTHS = 12;
 
 /** Date these policies take effect. Must equal the date the change merges. */
-export const EFFECTIVE_DATE = "October 2, 2026";
+export const EFFECTIVE_DATE = "December 7, 2026";
