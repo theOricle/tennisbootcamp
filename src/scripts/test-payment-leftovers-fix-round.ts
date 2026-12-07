@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { adminMarkInvitePaid, adminRecordInviteCredit, maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
+import { adminMarkInvitePaid, adminMarkInviteUnpaid, adminRecordInviteCredit, maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
 import { InviteItem, type InviteRow as AdminInviteRow } from "../app/admin/cohorts/[id]/AdminCohortDetailClient";
 import { OPENING_ERRORS } from "../lib/cohortOpening";
 import { enrollmentStatuses, participantNamesOf, setEnrollmentStatusByIds } from "../lib/supabase/enrollmentActions";
@@ -556,6 +556,45 @@ async function main() {
     const drawn = renderToStaticMarkup(createElement(InviteItem, { cohortId: "et", invite: row, onChanged: () => {}, initialCredit: "held" }));
     check("the cohort page shows it in the page's yellow, with the button still under it", words(drawn).includes(HELD) && drawn.includes("border-yellow-400/30 bg-yellow-400/10") && drawn.includes(`>${RECORD_CREDIT_BUTTON}<`));
     check("\"Needs a look\" shows the same constant", /data\?\.heldByPayment === true\) \{\s*setNote\(CREDIT_HELD_BY_PAYMENT_LINE\);/.test(read("src/components/admin/PaymentFlags.tsx")));
+  }
+
+  console.log("\n6. The last two dashes");
+  {
+    const CHANGED = "That invite changed state. Refresh and try again.";
+    const seed = (status: "invited" | "paid") => {
+      setMigrated(true);
+      setFlagsMigrated(true);
+      setTables({
+        cohorts: [cohortRow("et", { payment_mode: "etransfer" })],
+        cohort_invites: [{ id: "i-6", cohort_id: "et", email: "parent@example.com", status, token: "t-6", expires_at: inMinutes(600).toISOString(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: status === "paid" ? "2026-12-01T10:00:00.000Z" : null, participant_id: null, user_id: null, player_name: "Ana Reyes" }],
+        participants: [], enrollments: [], assessment_bookings: [], cohort_sessions: [], seat_holds: [], payment_flags: [],
+      });
+    };
+    /**
+     * The coach's press loses a race: after the `n`th read of the invite,
+     * another request moves it, so the guarded write finds nothing to move.
+     */
+    const raced = async (status: "invited" | "paid", movedTo: string, press: () => Promise<{ ok: boolean; error?: string }>) => {
+      const errors: string[] = [];
+      for (let n = 1; n <= 6; n++) {
+        seed(status);
+        let reads = 0;
+        setAfterQuery((table, op) => {
+          if (table === "cohort_invites" && op === "select" && ++reads === n) rowsOf("cohort_invites")[0].status = movedTo;
+        });
+        const result = await quiet(press);
+        setAfterQuery(null);
+        if (!result.ok && result.error) errors.push(result.error);
+      }
+      return errors;
+    };
+    const paidRace = await raced("invited", "released", () => adminMarkInvitePaid("et", "i-6", null));
+    check("Mark paid on an invite that moved under the coach: two plain sentences (it had a dash)", paidRace.includes(CHANGED) && paidRace.every(noDash), paidRace);
+    const unpaidRace = await raced("paid", "invited", () => adminMarkInviteUnpaid("et", "i-6"));
+    check("Undo paid on an invite that moved under the coach: the same line", unpaidRace.includes(CHANGED) && unpaidRace.every(noDash), unpaidRace);
+    const actions = read("src/lib/cohortActions.ts");
+    check("both places say it, and neither keeps the dash", actions.split(`error: "${CHANGED}"`).length === 3 && !actions.includes("changed state —"));
+    check("no dash, no exclamation mark", noDash(CHANGED) && !CHANGED.includes("!"));
   }
 
   console.log("\nWiring");

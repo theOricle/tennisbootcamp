@@ -927,7 +927,7 @@ export async function markInvitePaidAndMaybeConfirm(params: {
       }
       if (!flipped) {
         if (strict) {
-          return { ok: false, error: "That invite changed state — refresh and try again." };
+          return { ok: false, error: "That invite changed state. Refresh and try again." };
         }
       } else {
         seatMarkedPaid = true;
@@ -1765,7 +1765,7 @@ export async function adminMarkInviteUnpaid(
     .select("id")
     .maybeSingle();
   if (error) return { ok: false, error: error.message };
-  if (!flipped) return { ok: false, error: "That invite changed state — refresh and try again." };
+  if (!flipped) return { ok: false, error: "That invite changed state. Refresh and try again." };
 
   if (invite.payment_method === "etransfer") {
     // Only this invite's player's rows go back, never a paid sibling's.
