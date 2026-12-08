@@ -158,41 +158,39 @@ export function decideEnrollGate(input: {
  * How a payment finds the invite it settles onto (webhook and mock checkout).
  *
  *   1. The first player's invite row id from session metadata (backlog #30).
- *   2. The legacy `inviteToken` metadata of a session created before the #30
- *      deploy — branch intact, removal no earlier than 2026-10-12.
- *   3. A named participant: that player's own invite in the cohort, never the
+ *   2. A named participant: that player's own invite in the cohort, never the
  *      email.
- *   4. The email fallback, only for a session that names neither an invite nor
+ *   3. The email fallback, only for a session that names neither an invite nor
  *      a participant (pre-household sessions), and never on a cohort that
  *      requires an invite — the email in metadata is the one the payer typed.
+ *
+ * A session never carries the invite's token (backlog #30), and the old read
+ * of one from metadata is gone (backlog #39): no session that old can still
+ * be delivered.
  *
  * Returns the lookup fields for markInvitePaidAndMaybeConfirm, or null when
  * there is nothing safe to settle by.
  */
 export function inviteSettlement(params: {
   inviteId?: string;
-  legacyInviteToken?: string;
   participantId?: string;
   contactEmail?: string;
   /** cohort.visibility === "private" (or the cohort could not be read). */
   requiresInvite: boolean;
-  /** The invite row (id or token) belongs to the first player only. */
+  /** The invite row belongs to the first player only. */
   isFirstPlayer: boolean;
   /**
    * An earlier player in this same session settled onto an invite row in
-   * this cohort by id or token. The payer has then proved they hold an invite
+   * this cohort by its id. The payer has then proved they hold an invite
    * here, so a later signed-out player with no participant may still settle
    * by the email fallback on a private cohort (a parent paying for two
    * children off one invite link).
    */
   priorInviteProof?: boolean;
-}): { inviteId?: string; inviteToken?: string; participantId?: string; email?: string } | null {
-  const { inviteId, legacyInviteToken, participantId, contactEmail, requiresInvite } = params;
+}): { inviteId?: string; participantId?: string; email?: string } | null {
+  const { inviteId, participantId, contactEmail, requiresInvite } = params;
   const email = (contactEmail ?? "").trim() || undefined;
   if (params.isFirstPlayer && inviteId) return { inviteId };
-  if (params.isFirstPlayer && legacyInviteToken) {
-    return { inviteToken: legacyInviteToken, email };
-  }
   if (participantId) return { participantId };
   if ((!requiresInvite || params.priorInviteProof) && email) return { email };
   return null;
@@ -207,12 +205,12 @@ export function cohortRequiresInvite(cohort: Cohort | null | undefined): boolean
   return cohort.visibility === "private";
 }
 
-/** Did a settlement by invite id or token land on a row in this cohort? */
+/** Did a settlement by invite id land on a row in this cohort? */
 export function settledByInvite(
-  by: { inviteId?: string; inviteToken?: string } | null,
+  by: { inviteId?: string } | null,
   matched: boolean
 ): boolean {
-  return Boolean(by && (by.inviteId || by.inviteToken) && matched);
+  return Boolean(by && by.inviteId && matched);
 }
 
 // ─── Participant ownership ────────────────────────────────────────────────────
@@ -603,6 +601,32 @@ export function priceRefusal(
   return cohort && blockHasPrice(cohort) ? null : { error: PRICE_NOT_SET_ERROR, status: 409 };
 }
 
+/** Sent back with a 409 when the $20 from an assessment leaves a seat with nothing to pay by card. */
+export const NOTHING_TO_PAY_ERROR =
+  "After the $20 from the assessment comes off, there is nothing left to pay for a spot in this group, so we didn't start a card payment and nothing was charged. Email info@tennisbootcamp.ca and our coaches will finish your enrollment with you.";
+
+/**
+ * A seat whose price the $20 covers in full takes no card payment (backlog
+ * #83). Stripe cannot charge $0, and a made-up amount in its place (it was
+ * once $1) is money nobody owes; a $0 Checkout session would also complete
+ * with nothing paid, so the webhook, which settles only paid money, would
+ * mark no seat. So the card route refuses before any hold, row or Stripe
+ * session, exactly as both routes refuse a block with no price
+ * (priceRefusal): nothing is charged, and the coach finishes the enrollment.
+ * That is where the e-transfer path already ends for the same seat: the
+ * spot is the coach's to mark paid, with no money sent, and the seat counts
+ * from that mark. `creditCents`: what each seat takes off, in the order of
+ * the seats (0 for none).
+ */
+export function nothingToPayRefusal(
+  seatCents: number,
+  creditCents: readonly number[]
+): { error: string; status: 409 } | null {
+  return creditCents.some((credit) => credit > 0 && seatCents - credit <= 0)
+    ? { error: NOTHING_TO_PAY_ERROR, status: 409 }
+    : null;
+}
+
 /** What card checkout answers on an e-transfer block while card payments are not live. */
 export const ETRANSFER_ONLY_ERROR =
   "This group is paid by e-transfer, so we didn't start a card payment and nothing was charged. Send your e-transfer with the amount, address and message shown on the e-transfer step.";
@@ -768,6 +792,38 @@ export function etransferRowPlan(params: {
   else steps.push("reuse");
   steps.push("create");
   return steps;
+}
+
+/**
+ * The "pay by card instead" link in the e-transfer instructions email, or
+ * null while card payments are not live (backlog #101). It carries an
+ * invitation's token only when the token the request sent matched an
+ * invitation for this block and for the address the email goes to (backlog
+ * #83), and then the token is the row's own, never the request's text.
+ * Before, whatever the request sent as its token was written into the link,
+ * matched or not, so a request made by hand could put text of its choosing
+ * into an email the site sends. Anything else gets the block's plain sign-up
+ * address.
+ */
+export function etransferCardUrl(params: {
+  cardLive: boolean;
+  siteUrl: string;
+  cohortId: string;
+  /** The address the email goes to. */
+  email: string;
+  /** The invitation the request's token matched, as stored; null when it matched none. */
+  tokenInvite: { token: string; cohortId: string; email: string } | null;
+}): string | null {
+  if (!params.cardLive) return null;
+  const base = `${params.siteUrl}/enroll/${params.cohortId}`;
+  const invite = params.tokenInvite;
+  const own =
+    invite !== null &&
+    Boolean(invite.token) &&
+    invite.cohortId === params.cohortId &&
+    normalizeEmail(invite.email) !== "" &&
+    normalizeEmail(invite.email) === normalizeEmail(params.email);
+  return own ? `${base}?invite=${encodeURIComponent(invite.token)}` : base;
 }
 
 /** The slice of an invite row the e-transfer match reads. */

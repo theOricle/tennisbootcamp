@@ -454,8 +454,12 @@ async function main() {
     // Backlog #87: a seat someone else holds is the route's own refusal too,
     // like a full cohort, so it gives the try back; that makes four. Backlog
     // #110: a seat claim that could not be made is a fifth (the records
-    // could not be reached, as with the Sheet).
-    check("checkout: its five other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 5);
+    // could not be reached, as with the Sheet). Backlog #83: a player outside
+    // the group's ages (or under 18 with no guardian named) and a spot with
+    // nothing left to pay are the route's own refusals too; that makes seven.
+    check("checkout: its seven other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 7);
+    check("checkout: a sign-up the age check refuses takes the try back", /if \(facts\.refusal\) \{\s*await ticket\.release\(\);/.test(checkout));
+    check("checkout: a spot with nothing left to pay takes the try back", /if \(covered\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat claim that failed takes the try back", /hold\.status === "failed"\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat held by someone else takes the try back", /hold\.status === "taken"\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a declined invite takes the try back", /decision\.kind === "refuse"\) \{\s*await ticket\.release\(\);/.test(checkout));

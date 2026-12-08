@@ -14,6 +14,7 @@ import {
   closedSinceHold,
   contactEmailRefusal,
   gateRefusal,
+  nothingToPayRefusal,
   priceRefusal,
   requestedParticipantIds,
   resolveEnrollGate,
@@ -40,7 +41,9 @@ import {
 } from "@/lib/seatHoldsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
-import { listParticipantsForAccount } from "@/lib/players";
+import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
+import { guardianKept, programTitleFor, signupFacts } from "@/lib/enrollServerFacts";
+import { ownOrigin, pathOnly } from "@/lib/siteUrl";
 import {
   checkoutInviteLink,
   enrollReturnUrls,
@@ -63,11 +66,12 @@ import { flipPaymentRows } from "@/lib/enrollmentSheet";
 import { settleFrom } from "@/lib/stripeOutcome";
 import { ROW_PROOF_ERROR, rowsWithoutProof } from "@/lib/enrollRowToken";
 
+// Neither type carries an under-18 flag, and the body's program title is
+// not read (backlog #83): both come from the server's own records.
 type CheckoutParticipant = {
   name?: string;
   participantId?: string | null;
   rowNumber?: number | null;
-  isMinor?: boolean;
   dob?: string;
 };
 
@@ -75,7 +79,6 @@ type EnrollmentMeta = {
   contactEmail: string;
   participantName?: string;
   participantDob?: string;
-  isMinor?: boolean;
   contactPhone?: string;
   guardianName?: string;
   guardianEmail?: string;
@@ -117,14 +120,12 @@ export async function POST(req: NextRequest) {
     }
     const {
       cohortId,
-      programTitle,
       inviteToken,
       enrollmentRowNumber,
       rowToken,
       enrollmentMeta,
     }: {
       cohortId: string;
-      programTitle?: string;
       inviteToken?: string;
       enrollmentRowNumber: number;
       /** The enroll step's proof that this browser saved the rows (backlog #108). */
@@ -209,6 +210,7 @@ export async function POST(req: NextRequest) {
         : [
             {
               name: enrollmentMeta?.participantName,
+              dob: enrollmentMeta?.participantDob,
               rowNumber: enrollmentRowNumber,
             },
           ];
@@ -236,8 +238,8 @@ export async function POST(req: NextRequest) {
     if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
     }
-    const owned = signedIn
-      ? new Set(
+    const onFile = signedIn
+      ? new Map(
           (
             await listParticipantsForAccount(signedIn.id).catch((err) => {
               console.error(
@@ -246,10 +248,36 @@ export async function POST(req: NextRequest) {
               );
               return [];
             })
-          ).map((p) => p.id)
+          ).map((p) => [p.id, p])
         )
       : null;
+    const owned = onFile ? new Set(onFile.keys()) : null;
     const players = scrubParticipantIds(sent, owned);
+    // Backlog #83, #16: the server's own reading of who is paying for whom,
+    // before any row, credit, hold or Stripe session. Under 18 is the
+    // player's age band on file and the date of birth, never a flag in the
+    // request; and the sign-up page's age check runs again here (the same
+    // function), so a request sent past the page is stopped with the line
+    // the page shows. That refusal gives the try back.
+    const facts = signupFacts({
+      cohort,
+      signedIn: Boolean(signedIn),
+      players: players.map((p) => {
+        const record = p.participantId ? onFile?.get(p.participantId) : undefined;
+        return {
+          name: p.name ?? enrollmentMeta?.participantName,
+          dob: p.dob ?? enrollmentMeta?.participantDob,
+          onFile: record ? { ageBand: record.age_band ?? null, isMinor: playerIsMinor(record) } : null,
+        };
+      }),
+      guardianName: enrollmentMeta?.guardianName,
+    });
+    if (facts.refusal) {
+      await ticket.release();
+      return NextResponse.json({ error: facts.refusal.error }, { status: facts.refusal.status });
+    }
+    // The guardian's details are kept only when the sign-up needs a guardian.
+    const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // the property of the account that exists for it; the row links when the
@@ -258,7 +286,6 @@ export async function POST(req: NextRequest) {
     const rowNumbers = players
       .map((p) => p.rowNumber ?? null)
       .filter((n): n is number => typeof n === "number" && n > 0);
-    const chargeCents = seatCents * players.length;
 
     // Backlog #108: signed out, the contact email is only typed, so the rows
     // this payment would mark paid must be shown to be this browser's own:
@@ -332,10 +359,21 @@ export async function POST(req: NextRequest) {
       ? await creditsForSeats({ accountId: signedIn.id, seats: creditFor, claimed: reserved })
       : creditFor.map(() => null);
 
-    const origin =
-      req.headers.get("origin") ??
-      process.env.NEXT_PUBLIC_SITE_URL ??
-      "https://tennisbootcamp-seven.vercel.app";
+    // A seat the $20 covers in full takes no card payment (backlog #83):
+    // refused here, before any hold, row or Stripe session, so Stripe is
+    // never asked for $0, or for a made-up amount in its place. The holds
+    // below can only drop a $20, never add one, so this is the last look
+    // that is needed.
+    const covered = nothingToPayRefusal(seatCents, decided.map((seat) => seat?.creditCents ?? 0));
+    if (covered) {
+      await ticket.release();
+      return NextResponse.json({ error: covered.error }, { status: covered.status });
+    }
+
+    // Where Stripe sends the person back: this site's own address, from the
+    // server's settings (backlog #83). The request's Origin and Host headers
+    // and its body are never read for it.
+    const origin = ownOrigin();
 
     // Backlog #30: Stripe gets the invite's row id, never the token, so a
     // hold that lapsed since the page loaded still settles onto its own row;
@@ -440,11 +478,10 @@ export async function POST(req: NextRequest) {
         ? [{ rowNumber: players[i].rowNumber ?? null, bookingId: seat.bookingId, cents: seat.creditCents }]
         : []
     );
-    const discountCents = Math.min(
-      credits.reduce((sum, c) => sum + c.cents, 0),
-      chargeCents
-    );
     const credit = credits[0] ?? null;
+    // The block's own program, from its row (backlog #83): the request's
+    // `programTitle` is never read.
+    const programTitle = programTitleFor(cohort);
 
     const { successUrl, cancelUrl } = enrollReturnUrls({
       origin,
@@ -463,19 +500,20 @@ export async function POST(req: NextRequest) {
     let supabaseEnrollmentId: string | null = null;
     const supabaseEnrollmentIds: string[] = [];
     if (enrollmentMeta?.contactEmail) {
-      for (const p of players) {
+      for (const [i, p] of players.entries()) {
         const id = await saveEnrollmentToSupabase({
           cohortId,
           program: programTitle,
           location: enrollmentMeta.location,
           participantName: p.name ?? enrollmentMeta.participantName,
           participantDob: p.dob ?? enrollmentMeta.participantDob,
-          isMinor: p.isMinor ?? enrollmentMeta.isMinor,
+          // The server's own flag (signupFacts above), never the request's.
+          isMinor: facts.minors[i] === true,
           contactEmail: enrollmentMeta.contactEmail,
           contactPhone: enrollmentMeta.contactPhone,
-          guardianName: enrollmentMeta.guardianName,
-          guardianEmail: enrollmentMeta.guardianEmail,
-          guardianPhone: enrollmentMeta.guardianPhone,
+          guardianName: guardian.guardianName,
+          guardianEmail: guardian.guardianEmail,
+          guardianPhone: guardian.guardianPhone,
           consentSignedName: enrollmentMeta.consentSignedName,
           consentAgreedAt: enrollmentMeta.consentAgreedAt,
           waiverVersion: enrollmentMeta.waiverVersion,
@@ -489,7 +527,7 @@ export async function POST(req: NextRequest) {
 
     const { sessionUrl } = await createCheckoutSession({
       cohortId,
-      programTitle: programTitle ?? "Tennis Bootcamp",
+      programTitle,
       priceCents: seatCents,
       quantity: players.length,
       enrollmentRowNumber,
@@ -500,7 +538,9 @@ export async function POST(req: NextRequest) {
       supabaseEnrollmentId: supabaseEnrollmentId ?? undefined,
       // Every player's row, so the webhook marks each one paid (audit M25).
       supabaseEnrollmentIds,
-      discountCents,
+      // The $20 each credited seat takes off: that seat's own line carries
+      // the lower price, so no coupon is made (src/lib/payments.ts).
+      seatCreditCents: credits.map((c) => c.cents),
       assessmentBookingId: credit?.bookingId,
       assessmentBookingIds: credits.map((c) => c.bookingId),
       participantIds: players
@@ -532,7 +572,10 @@ export async function POST(req: NextRequest) {
       heldSeatIds = [];
     }
 
-    const res = NextResponse.json({ sessionUrl });
+    // A test run with no Stripe key goes straight on to the page after, with
+    // no payment page in between: the answer is that page's path, so the
+    // person stays on the host they are on.
+    const res = NextResponse.json({ sessionUrl: rail === "mock" ? pathOnly(sessionUrl) : sessionUrl });
     if (heldSeatIds.length > 0) {
       // The group cards show the seat as taken now; and this browser's own
       // sign-up page, should the person come back, does not count their own

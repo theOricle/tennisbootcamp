@@ -462,24 +462,26 @@ console.log("inviteSettlement — how a payment finds its invite");
     inviteSettlement({ contactEmail: "anyone@example.com", requiresInvite: true, isFirstPlayer: true }),
     null
   );
+  // Backlog #39: the old token read is gone. A token handed in is not a
+  // way to settle: on a private cohort such a session settles by nothing.
   check(
-    "legacy inviteToken session still settles by token (removal no earlier than 2026-10-12)",
+    "a token is no way to settle any more: a private cohort's session with only one settles by nothing",
     inviteSettlement({
       legacyInviteToken: "tok_8f3a9c2e5b7d4a1f",
       contactEmail: "payer@example.com",
       requiresInvite: true,
       isFirstPlayer: true,
-    }),
-    { inviteToken: "tok_8f3a9c2e5b7d4a1f", email: "payer@example.com" }
+    } as Parameters<typeof inviteSettlement>[0]),
+    null
   );
   check(
-    "invite id wins over the legacy token",
+    "the invite id settles, whatever else is handed in",
     inviteSettlement({
       inviteId: INVITE_ID,
       legacyInviteToken: "tok_8f3a9c2e5b7d4a1f",
       requiresInvite: true,
       isFirstPlayer: true,
-    }),
+    } as Parameters<typeof inviteSettlement>[0]),
     { inviteId: INVITE_ID }
   );
   check(
@@ -528,7 +530,7 @@ console.log("inviteSettlement — later players once the first proved an invite 
     { participantId: "p_2" }
   );
   check("settled by id and matched → proof", settledByInvite({ inviteId: INVITE_ID }, true), true);
-  check("settled by legacy token and matched → proof", settledByInvite({ inviteToken: "tok" }, true), true);
+  check("a token is no proof of an invite any more (backlog #39)", settledByInvite({ inviteToken: "tok" } as { inviteId?: string }, true), false);
   check("settled by id but no row matched → no proof", settledByInvite({ inviteId: INVITE_ID }, false), false);
   check("settled by participant → no proof", settledByInvite({ participantId: "p_1" } as { inviteId?: string }, true), false);
   check("nothing to settle by → no proof", settledByInvite(null, true), false);

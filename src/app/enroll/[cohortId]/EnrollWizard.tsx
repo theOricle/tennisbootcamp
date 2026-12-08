@@ -36,6 +36,9 @@ import {
   asksHolderName,
   computeAge,
   dobAgeError,
+  dobIssue,
+  GUARDIAN_NAME_MISSING,
+  signupNeedsGuardian,
   dobIsMinor,
   groupAgesLabel,
   guardianContact,
@@ -1248,9 +1251,13 @@ export function EnrollWizard({
   // signature on the waiver. Signed out on a youth group it is there from
   // the start of step 2 (backlog #97): the group takes no one 18 or over,
   // and step 2's date-of-birth check holds every player to its ages.
-  const isMinor =
-    (!household.signedIn && youthGroup) ||
-    players.some((p) => p.isMinor || ((a) => a !== null && a < 18)(computeAge(p.dob)));
+  // One rule with the routes (signupNeedsGuardian, backlog #83): they keep
+  // or drop the guardian's details by it, whatever a request says.
+  const isMinor = signupNeedsGuardian({
+    signedIn: household.signedIn,
+    group,
+    minors: players.map((p) => p.isMinor || ((a) => a !== null && a < 18)(computeAge(p.dob))),
+  });
 
   // Who on the account cannot take a seat here, and why (owner, 2026-10-12):
   // already in this cohort, outside the group's ages, or not the player the
@@ -1323,15 +1330,11 @@ export function EnrollWizard({
         if (!p.name.trim()) {
           out.push({ id: FIELD_IDS.player(p.key), message: FIELD_MESSAGES.playerNameMissing });
         }
-        const id = FIELD_IDS.dob(p.key);
-        const age = computeAge(p.dob);
-        if (!p.dob) out.push({ id, message: FIELD_MESSAGES.dobMissing });
-        else if (age === null) out.push({ id, message: FIELD_MESSAGES.dobInvalid });
-        else {
-          // The exact age against the group's range (owner, 2026-10-12).
-          const outside = dobAgeError(group, age);
-          if (outside) out.push({ id, message: outside });
-        }
+        // None typed, not a date, or an exact age outside the group's range
+        // (owner, 2026-10-12): one rule with the sign-up routes, which run
+        // it again on what they are sent (dobIssue, backlog #16).
+        const dob = dobIssue(group, p.dob);
+        if (dob) out.push({ id: FIELD_IDS.dob(p.key), message: dob });
       }
       // The holder's own name, once the guardian is someone else (#102):
       // first in the Account holder block, so first of its problems.
@@ -1346,7 +1349,7 @@ export function EnrollWizard({
       const ph = phoneError(form.contactPhone);
       if (ph) out.push({ id: FIELD_IDS.phone, message: ph });
       if (isMinor) {
-        const gn = requiredError(form.guardianName, "Add the guardian's full name.");
+        const gn = requiredError(form.guardianName, GUARDIAN_NAME_MISSING);
         if (gn) out.push({ id: FIELD_IDS.guardianName, message: gn });
         // Taken from the holder's, they were checked above, where they show.
         if (!guardian.fromHolder) {

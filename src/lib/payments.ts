@@ -109,10 +109,15 @@ export type EnrollmentCheckoutParams = {
   cancelUrl: string;
   contactEmail?: string;
   supabaseEnrollmentId?: string;
-  // Phase 3: $20 assessment credit applied as a Checkout discount, and the
-  // invite row id carried through so the webhook can mark the invite paid.
-  // Never the token itself (backlog #30): Stripe only sees an identifier.
-  discountCents?: number;
+  /**
+   * The $20 from an assessment, one entry for each seat that takes one off,
+   * in cents (backlog #83). Each such seat is its own line at the lower
+   * price, so no coupon is made. A seat it would leave with nothing to pay
+   * never gets here: the route refuses first (nothingToPayRefusal).
+   */
+  seatCreditCents?: readonly number[];
+  // The invite row id is carried through so the webhook can mark the invite
+  // paid. Never the token itself (backlog #30): Stripe only sees an identifier.
   assessmentBookingId?: string;
   inviteId?: string;
   // Household accounts (backlog #11): one payer, several players. Each player
@@ -153,45 +158,96 @@ function assertPriced(priceCents: number): void {
   }
 }
 
-/** The seat count and the discount Stripe is asked for, after clamping. */
-export function enrollmentCheckoutTotals(params: EnrollmentCheckoutParams): {
+/** One line of the Checkout session: so many seats at one price. */
+export type EnrollmentCheckoutLine = {
+  /** What one seat on this line costs, in cents. Always more than zero. */
+  unitCents: number;
   quantity: number;
-  discountCents: number;
-} {
-  const quantity = Math.max(1, params.quantity ?? 1);
-  const totalCents = (params.priceCents > 0 ? params.priceCents : 0) * quantity;
-  const discountCents = Math.min(params.discountCents ?? 0, totalCents);
-  return { quantity, discountCents };
+  /** What an assessment took off each seat on this line, in cents; 0 for none. */
+  creditCents: number;
+};
+
+/** "$20", "$20.50": the amount in a line's name. */
+function dollars(cents: number): string {
+  return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+}
+
+/** What a line is called on the payment page and the receipt. */
+export function enrollmentLineName(programTitle: string, creditCents: number): string {
+  return creditCents > 0 ? `${programTitle}, ${dollars(creditCents)} off for the assessment` : programTitle;
 }
 
 /**
- * Everything the enrollment Checkout session is created with, minus the
- * coupon (which needs a Stripe round-trip first). Pure, so `npm test` can pin
- * that nothing sent to Stripe carries the invite token.
+ * The seats and the amounts Stripe is asked for (backlog #83). A seat with
+ * no $20 is on the full-price line; a seat that takes one off is on a line
+ * of its own at the lower price, named for it. So the amount is ours alone,
+ * line by line, and Stripe holds no coupon for it: before, every checkout
+ * with a $20 made a new single-use coupon in the Stripe account, an extra
+ * call that could fail before the session and an object nothing ever
+ * removed. A reusable coupon would have to be found again each time and
+ * trusted to still say $20, once for each count of seats; a line price needs
+ * neither, the receipt reads "…, $20 off for the assessment" on the seat it
+ * belongs to, and the webhook settles from the session's metadata exactly
+ * as before (it never read the discount).
+ *
+ * Never a seat or a total of $0: that is refused, here as the last line
+ * (the routes refuse first), so Stripe is never asked for nothing, or for a
+ * made-up amount in its place.
+ */
+export function enrollmentCheckoutTotals(params: EnrollmentCheckoutParams): {
+  quantity: number;
+  /** Everything the $20s take off, in cents. */
+  discountCents: number;
+  /** What the card is charged, in cents. */
+  totalCents: number;
+  lines: EnrollmentCheckoutLine[];
+} {
+  assertPriced(params.priceCents);
+  const quantity = Math.max(1, params.quantity ?? 1);
+  const credits = (params.seatCreditCents ?? [])
+    .filter((cents) => Number.isFinite(cents) && cents > 0)
+    .map((cents) => Math.round(cents))
+    .slice(0, quantity);
+  if (credits.some((cents) => cents >= params.priceCents)) {
+    throw new Error("Enrollment checkout refused: a seat has nothing left to pay");
+  }
+  const lines: EnrollmentCheckoutLine[] = [];
+  const full = quantity - credits.length;
+  if (full > 0) lines.push({ unitCents: params.priceCents, quantity: full, creditCents: 0 });
+  for (const cents of Array.from(new Set(credits))) {
+    lines.push({
+      unitCents: params.priceCents - cents,
+      quantity: credits.filter((c) => c === cents).length,
+      creditCents: cents,
+    });
+  }
+  const discountCents = credits.reduce((sum, cents) => sum + cents, 0);
+  return { quantity, discountCents, totalCents: params.priceCents * quantity - discountCents, lines };
+}
+
+/**
+ * Everything the enrollment Checkout session is created with. Pure, so
+ * `npm test` can pin that nothing sent to Stripe carries the invite token,
+ * a coupon or an amount of $0.
  */
 export function enrollmentSessionParams(
-  params: EnrollmentCheckoutParams,
-  discounts?: { coupon: string }[]
+  params: EnrollmentCheckoutParams
 ): Stripe.Checkout.SessionCreateParams {
-  assertPriced(params.priceCents);
-  const { quantity, discountCents } = enrollmentCheckoutTotals(params);
+  const { discountCents, lines } = enrollmentCheckoutTotals(params);
   return {
     mode: "payment",
     // Card only (backlog #84): the payment is settled when the session
     // completes, so nothing can arrive later and "paid" means paid.
     payment_method_types: ["card"],
-    line_items: [
-      {
-        price_data: {
-          currency: "cad",
-          product_data: { name: params.programTitle },
-          // The cohort's own price, never a placeholder.
-          unit_amount: params.priceCents,
-        },
-        quantity,
+    line_items: lines.map((line) => ({
+      price_data: {
+        currency: "cad",
+        product_data: { name: enrollmentLineName(params.programTitle, line.creditCents) },
+        // The cohort's own price, less this seat's own $20: never a placeholder.
+        unit_amount: line.unitCents,
       },
-    ],
-    discounts,
+      quantity: line.quantity,
+    })),
     metadata: {
       cohortId: params.cohortId,
       enrollmentRowNumber: String(params.enrollmentRowNumber),
@@ -218,32 +274,18 @@ export function enrollmentSessionParams(
 export async function createCheckoutSession(
   params: EnrollmentCheckoutParams
 ): Promise<{ sessionUrl: string }> {
-  // Before the mock branch too: a test run refuses what a live one would.
-  assertPriced(params.priceCents);
+  // Before the mock branch too: a test run refuses what a live one would,
+  // a block with no price and a seat with nothing left to pay alike.
+  const session = enrollmentSessionParams(params);
   if (assertNotRefused() === "mock") {
     return { sessionUrl: params.successUrl };
   }
 
-  const stripe = getStripe();
-  const { discountCents } = enrollmentCheckoutTotals(params);
+  // One call: the lines carry every amount, so nothing is made first.
+  const created = await getStripe().checkout.sessions.create(session);
 
-  let discounts: { coupon: string }[] | undefined;
-  if (discountCents > 0) {
-    const coupon = await stripe.coupons.create({
-      amount_off: discountCents,
-      currency: "cad",
-      duration: "once",
-      name: "Assessment credit",
-    });
-    discounts = [{ coupon: coupon.id }];
-  }
-
-  const session = await stripe.checkout.sessions.create(
-    enrollmentSessionParams(params, discounts)
-  );
-
-  if (!session.url) throw new Error("Stripe did not return a checkout URL");
-  return { sessionUrl: session.url };
+  if (!created.url) throw new Error("Stripe did not return a checkout URL");
+  return { sessionUrl: created.url };
 }
 
 // ─── Assessment checkout (Phase 1) ────────────────────────────────────────────
@@ -258,10 +300,24 @@ export type AssessmentCheckoutParams = {
   contactEmail?: string;
 };
 
+/**
+ * An assessment's card payment is never built without a price (backlog
+ * #83). A free assessment ($0, ASSESSMENT_PRICE_CENTS=0) takes no payment:
+ * the booking route books it there and then and never gets here. This is
+ * the last line. Before it, a price of $0 reaching this point was sent to
+ * Stripe as $1.
+ */
+function assertAssessmentPriced(priceCents: number): void {
+  if (!(Number.isFinite(priceCents) && priceCents > 0)) {
+    throw new Error("Assessment checkout refused: a free assessment takes no payment");
+  }
+}
+
 /** The assessment Checkout session, as Stripe is asked for it. Pure, for npm test. */
 export function assessmentSessionParams(
   params: AssessmentCheckoutParams
 ): Stripe.Checkout.SessionCreateParams {
+  assertAssessmentPriced(params.priceCents);
   return {
     mode: "payment",
     // Card only (backlog #84), as for enrollments.
@@ -271,7 +327,8 @@ export function assessmentSessionParams(
         price_data: {
           currency: "cad",
           product_data: { name: "20-Minute Player Assessment" },
-          unit_amount: params.priceCents > 0 ? params.priceCents : 100,
+          // The assessment's own price, never a placeholder.
+          unit_amount: params.priceCents,
         },
         quantity: 1,
       },
@@ -290,6 +347,8 @@ export function assessmentSessionParams(
 export async function createAssessmentCheckoutSession(
   params: AssessmentCheckoutParams
 ): Promise<{ sessionUrl: string; stripeSessionId: string | null }> {
+  // Before the mock branch too: a test run refuses what a live one would.
+  assertAssessmentPriced(params.priceCents);
   if (assertNotRefused() === "mock") {
     return { sessionUrl: params.successUrl, stripeSessionId: null };
   }
