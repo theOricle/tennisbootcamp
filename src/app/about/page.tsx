@@ -7,7 +7,6 @@ import { Heading } from "@/components/ui/Heading";
 import { TierLine } from "@/components/tiers";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
 import { CLASS_IDEA } from "@/content/bootcamp";
-import { coaches } from "@/content/coaches";
 import { ABOUT_DESCRIPTION } from "@/content/site";
 import { TIER_COUNT_WORD, TIER_LADDER_SPAN } from "@/lib/tiers";
 import {
@@ -39,9 +38,6 @@ export const metadata: Metadata = {
 const TITLE_SENTENCE = "inline-block";
 
 export default async function AboutPage() {
-  // The founder section is the coach card: the one place the name and title
-  // show (owner, 2026-10-12). Both come from src/content/coaches.ts.
-  const lead = coaches[0];
   // Whether any group has a block open to join, read as /programs reads it:
   // the closing says "Groups are open to join." only then (backlog #115).
   const open = openBlockCards(groupCards(programGroups, await getPublicCohorts())).length > 0;
@@ -136,9 +132,14 @@ export default async function AboutPage() {
                   "Clinics fill seats. Cohorts build players. When the group stays consistent week over week, every drill builds on the one before it — and your coach tracks each player&apos;s trajectory, not just the session.",
               },
               {
+                // Only what the site states elsewhere (backlog #75): a block's
+                // dates run from its first class to its last (src/lib/groupBlocks.ts),
+                // and our coaches set each player's level ("Set by our coaches",
+                // the dashboard). No move-up rule is on file (TIER_RERATE_LINE
+                // in src/lib/tiers.ts is null), so the card promises none.
                 heading: "Not an ongoing membership class",
                 body:
-                  `Recreational programs keep you comfortable. This program keeps you challenged. Each ${COHORT_LENGTH_ADJ} block has defined objectives — at the end you move to a harder block, not the same one again.`,
+                  `Recreational programs keep you comfortable. This program keeps you challenged. Each ${COHORT_LENGTH_ADJ} block has a start date and an end date, and our coaches set each player's level.`,
               },
               {
                 heading: "Serious at every level",
@@ -178,31 +179,11 @@ export default async function AboutPage() {
         </Container>
       </section>
 
-      {/* ── Founder ───────────────────────────────────────────────────────── */}
-      <section className="border-t border-white/10">
-        <Container className="py-16">
-          <div className="border-l-2 border-[#B4E655] pl-6">
-            <Heading>{lead.name}</Heading>
-            <p className="mt-1 text-sm text-[#B4E655]">{lead.role}</p>
-          </div>
-
-          <div className="mt-8 max-w-3xl space-y-5 text-white/70">
-            <p>
-              Sina Kassaian built Tennis Bootcamp on a single conviction: that the gap
-              between recreational club tennis and competitive performance is a
-              coaching and structure problem, not a talent problem. Most players who
-              want to compete are training in the wrong environment — too casual, too
-              unfocused, too comfortable. The bootcamp model exists to close that gap.
-            </p>
-            <p>
-              His coaching is built around four pillars: technique, strategy,
-              physical conditioning, and mental toughness. Every session
-              addresses all four — in combination, the way they show up in a
-              match.
-            </p>
-          </div>
-        </Container>
-      </section>
+      {/* No coach section until the coach's own bio is ready (backlog #75):
+          the founder paragraphs that stood here spoke for him in words he
+          did not write, and his name and title alone would be a heading over
+          nothing. His name and title still show in the home page's Coaching
+          column and the site's structured data. */}
 
       {/* ── Closing CTA: the main action (owner, 2026-11-16) ─────────────────
           The lime main button and the quiz as a side line, the same
