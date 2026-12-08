@@ -907,8 +907,11 @@ export default function BookAssessmentPage() {
                 </p>
               </form>
             )}
+            {/* The footnote names only what the Program Policies' "$20
+                assessment" section holds: weather rebooking and the credit,
+                no refund rule (backlog #61). */}
             <p className="mt-6 text-center text-xs text-white/60 lg:hidden">
-              Refunds, weather rebooking and the $20 credit are set out in our{" "}
+              Weather rebooking and the $20 credit are set out in our{" "}
               <Link
                 href="/legal/refund-policy"
                 className="text-[#B4E655] underline-offset-2 hover:underline"
@@ -951,7 +954,7 @@ export default function BookAssessmentPage() {
               </dl>
               <LeaveWith className="mt-6 border-t border-white/10 pt-4" />
               <p className="mt-6 border-t border-white/10 pt-4 text-xs leading-relaxed text-white/60">
-                Refunds, weather rebooking and the $20 credit are set out in our{" "}
+                Weather rebooking and the $20 credit are set out in our{" "}
                 <Link
                   href="/legal/refund-policy"
                   className="text-[#B4E655] underline-offset-2 hover:underline"
