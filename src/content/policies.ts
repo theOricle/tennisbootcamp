@@ -16,4 +16,4 @@ export const MAKEUP_WEEKS_DEFAULT = 2;
 export const ASSESSMENT_CREDIT_MONTHS = 12;
 
 /** Date these policies take effect. Must equal the date the change merges. */
-export const EFFECTIVE_DATE = "December 7, 2026";
+export const EFFECTIVE_DATE = "December 8, 2026";

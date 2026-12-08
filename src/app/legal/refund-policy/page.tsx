@@ -94,10 +94,12 @@ export default function RefundPolicyPage() {
               If a cohort doesn&apos;t run
             </h2>
             <p>
-              A cohort runs once at least five players have paid. If we can&apos;t
-              reach five, you choose: a full refund, or your payment moved to another
-              cohort. We tell you which it is as soon as the invite hold ends, and
-              always before the scheduled first session.
+              A cohort runs once enough players have paid to meet its own minimum:
+              the first number in the player range on its sign-up page
+              (&ldquo;3–6 players&rdquo; means a minimum of 3). If it doesn&apos;t
+              reach that minimum, you choose: a full refund, or your payment moved to
+              another cohort. We tell you which it is as soon as the invite hold
+              ends, and always before the scheduled first session.
             </p>
           </section>
 
@@ -138,10 +140,8 @@ export default function RefundPolicyPage() {
             <h2 className="mb-3 text-base font-semibold text-white">Club membership</h2>
             <p>
               If your group trains at a club that asks players to hold a membership,
-              the group&apos;s sign-up page says so. You pay that membership directly
-              to the club. It is
-              not part of our price, we never charge it, and it never goes through our
-              checkout.
+              you pay that membership directly to the club. It is not part of our
+              price, we never charge it, and it never goes through our checkout.
             </p>
           </section>
 
