@@ -31,7 +31,7 @@ export const INLINE_LIME_LINK = `${LIME_LINK_TEXT} ${FOCUS_RING}`;
  * everything around it, where it was. The focus ring is the one ring, drawn
  * on a pseudo-element inset by that padding, so it hugs the words instead of
  * crossing the line above or below. The quiz side line and the program
- * titles on /programs use it.
+ * titles on /programs and /locations use it.
  */
 export const PADDED_INLINE_LINK =
   "relative py-[13px] focus:outline-none " +

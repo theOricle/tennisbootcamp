@@ -59,7 +59,8 @@ async function main() {
   const reval = read("src/lib/cohortRevalidate.ts");
   // Re-pinned for backlog #100: /locations lists the open blocks as /programs does, so it is rebuilt with it.
   // Re-pinned for backlog #106: the quiz's layout reads them too (test-quiz-refresh.ts).
-  check("revalidation covers home, /programs, /locations, the quiz and every program page", reval.includes('["/", "/programs", "/locations", "/intake"]') && reval.includes('"/programs/[slug]"') && reval.includes('revalidatePath(COHORT_DETAIL_ROUTE, "page")'));
+  // Re-pinned for backlog #115: About's closing reads whether a block is open (test-live-check-fixes.ts).
+  check("revalidation covers home, /programs, /locations, the quiz, About and every program page", reval.includes('["/", "/programs", "/locations", "/intake", "/about"]') && reval.includes('"/programs/[slug]"') && reval.includes('revalidatePath(COHORT_DETAIL_ROUTE, "page")'));
   check("revalidation never throws", reval.includes("} catch (err) {"));
 
   // ── M40: the SDK off the header's critical path ───────────────────────────

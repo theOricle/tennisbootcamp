@@ -7,6 +7,7 @@ import type { Program } from "@/types/program";
 import { EmailCapture } from "@/components/sections/EmailCapture";
 import { GoodToKnow } from "@/components/sections/GoodToKnow";
 import { JoinClosing } from "@/components/sections/JoinClosing";
+import { LessonsClosing } from "@/components/sections/LessonsClosing";
 import { ProgramGroupCard, TimesKeptWhole } from "@/components/sections/ProgramGroupCard";
 import { CHIP_NEUTRAL } from "@/components/sections/ProgramCard";
 import { Container } from "@/components/layout/Container";
@@ -27,6 +28,7 @@ import {
   cardsPrice,
   cardsScheduleLine,
   groupCards,
+  openBlockCards,
   type GroupCard,
 } from "@/lib/groupBlocks";
 import { seatsFromSnapshot } from "@/lib/seatCount";
@@ -134,6 +136,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // reads these cards, never the planned lineup alone (fix round, #85),
   // which sets no place, day or time (owner, 2026-11-30).
   const cards = groupCards(groups, openCohorts, seatCounts).filter((c) => !isArrangedGroup(c.group));
+  // Whether one of these cards shows an open block: the closing's button
+  // scrolls to them, so it says "Groups are open to join." only then
+  // (backlog #115), and that dates are coming while none does.
+  const open = openBlockCards(cards).length > 0;
   // Where the program's groups train: each place its open blocks name, once,
   // and "Location to be announced" for the groups with none; a program with
   // no fixed class has none set either.
@@ -291,7 +297,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   it, for this program. A program booked by arrangement has
                   no group to join: its lime button asks about lessons by
                   email, the subject filled in (backlog #103; it opened the
-                  quiz until then, whose steps are about groups). Then the
+                  quiz until then, whose steps are about groups), and the
+                  address is under it as plain text, for a visitor with no
+                  mail app: the one button to that email (backlog #115), as
+                  on the program's row on /programs. Then the
                   optional assessment as an outline pill at 44px, not 12px
                   grey text (audit M12), for a scheduled program. A signed-in
                   holder is already on our list: the panel shows them their
@@ -305,16 +314,19 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                     <QuizSideLine source="program-detail" quizHref={quizHref} className="mt-3 text-center" />
                   </>
                 ) : (
-                  <TrackedButton
-                    variant="primary"
-                    href={ASK_ABOUT_LESSONS_HREF}
-                    track="lessons"
-                    source="program-detail"
-                    className="mt-4 w-full"
-                    data-main-cta
-                  >
-                    Ask about lessons
-                  </TrackedButton>
+                  <>
+                    <TrackedButton
+                      variant="primary"
+                      href={ASK_ABOUT_LESSONS_HREF}
+                      track="lessons"
+                      source="program-detail"
+                      className="mt-4 w-full"
+                      data-main-cta
+                    >
+                      Ask about lessons
+                    </TrackedButton>
+                    <p className="mt-2 select-all text-center text-[13px] text-white/60">{CONTACT_EMAIL}</p>
+                  </>
                 )}
                 {!arranged && (
                   <>
@@ -335,17 +347,6 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   </>
                 )}
               </ProgramViewerPanel>
-              {/* A program booked by arrangement offers the inbox to
-                  everyone, so it sits outside the panel: a signed-in holder,
-                  whose panel replaces Ask about lessons, still has a way to
-                  ask for a lesson, and a visitor with no mail app reads the
-                  address right under that button. It opens the same email,
-                  the subject filled in (backlog #103). */}
-              {arranged && (
-                <Button variant="secondary" href={ASK_ABOUT_LESSONS_HREF} className="mt-3 w-full">
-                  Email {CONTACT_EMAIL}
-                </Button>
-              )}
             </div>
           </div>
         </div>
@@ -474,10 +475,11 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                 <h2 className="text-xl font-semibold text-white">
                   Upcoming cohorts
                 </h2>
-                {/* The groups above are real and open to join; the dated
-                    cohorts are not public yet. The line says only that:
-                    "Groups are forming." left it, because the closing one
-                    block below reads "Groups are open to join." */}
+                {/* The groups above are real; the dated cohorts are not
+                    public yet. The line says only that ("Groups are
+                    forming." left it while the closing below read "Groups
+                    are open to join."; with no block open the closing now
+                    says dates are coming, backlog #115). */}
                 <p className="mt-3 max-w-lg text-sm leading-relaxed text-white/60">
                   Cohort dates aren&apos;t public yet.{" "}
                   <ViewerSwap
@@ -520,15 +522,28 @@ export default async function ProgramDetailPage({ params }: PageProps) {
 
         {/* The page closes on the main action, not a newsletter box (audit
             M13) — for a visitor: the button goes to this page's group list
-            where it has one, and the side line to this program's quiz. A
-            signed-in holder is on our list already (audit M32); their next
-            step sits in the panel. */}
-        <ViewerSwap
-          guest={
-            <JoinClosing className="mt-12" source="program-closing" quizHref={quizHref} href={groupListHref} />
-          }
-          member={null}
-        />
+            where it has one, and the side line to this program's quiz; its
+            line says groups are open only while one of them is (backlog
+            #115). A signed-in holder is on our list already (audit M32);
+            their next step sits in the panel. A program booked by
+            arrangement closes on its own ask instead, for everyone, never
+            on group bootcamps (backlog #115). */}
+        {arranged ? (
+          <LessonsClosing className="mt-12" />
+        ) : (
+          <ViewerSwap
+            guest={
+              <JoinClosing
+                className="mt-12"
+                source="program-closing"
+                open={open}
+                quizHref={quizHref}
+                href={groupListHref}
+              />
+            }
+            member={null}
+          />
+        )}
 
         <div className="mt-6">
           <Link

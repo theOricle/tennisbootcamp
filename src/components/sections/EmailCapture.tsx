@@ -28,9 +28,16 @@ type EmailCaptureProps = {
   variant?: "band" | "line";
 };
 
+/**
+ * The email field. Its placeholder is the only words a sighted visitor reads
+ * in it (the label is for screen readers), so it is text, at 4.5:1 or more on
+ * both fields: white/50 is 5.1:1 on the footer line's white/5 field and
+ * 5.3:1 on the band's navy one (backlog #115; design-system.md, Contrast
+ * floor).
+ */
 const FIELD =
   "min-h-[44px] w-full min-w-0 border border-white/35 px-4 py-3 text-base text-white " +
-  `placeholder:text-white/45 aria-[invalid=true]:border-red-400 ${FOCUS_RING} md:text-sm`;
+  `placeholder:text-white/50 aria-[invalid=true]:border-red-400 ${FOCUS_RING} md:text-sm`;
 
 /**
  * The newsletter signup: the tertiary CTA (brand.md), so an outline button,

@@ -13,7 +13,7 @@ import {
 import { programGroups } from "@/content/programs";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readBlockSeats } from "@/lib/groupSeats";
-import { groupCards } from "@/lib/groupBlocks";
+import { groupCards, openBlockCards } from "@/lib/groupBlocks";
 import { catalogHref, EMPTY_QUERY } from "@/lib/programFilters";
 import { cardWhen, cardsByPlace } from "@/lib/locationCatalog";
 import { membershipNoteFor } from "@/lib/membership";
@@ -21,7 +21,7 @@ import { Container } from "@/components/layout/Container";
 import { PageStack } from "@/components/layout/PageStack";
 import { Heading } from "@/components/ui/Heading";
 import { Button } from "@/components/ui/Button";
-import { FOCUS_RING } from "@/components/ui/focus";
+import { PADDED_INLINE_LINK } from "@/components/ui/MainAction";
 import { JoinClosing } from "@/components/sections/JoinClosing";
 import { MapLink, PinIcon } from "@/components/locations/LocationLine";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
@@ -74,7 +74,12 @@ export const metadata: Metadata = {
   alternates: { canonical: "/locations" },
 };
 
-const PROGRAM_LINK = `rounded underline-offset-4 hover:underline ${FOCUS_RING}`;
+/**
+ * A program's title, a link on its own line: a 44px target on a phone
+ * (design system; backlog #115) by inline padding, as the program titles on
+ * /programs, so the line and its look stay as they were at every width.
+ */
+const PROGRAM_LINK = `underline-offset-4 hover:underline ${PADDED_INLINE_LINK}`;
 
 /** A part that ends with a class's time: "12–1pm", "11am–12pm", "6:30–7:30pm" (formatClassHours). */
 const ENDS_WITH_TIME = /\d(?:am|pm)?–\d\S*$/;
@@ -140,6 +145,9 @@ export default async function LocationsPage() {
   const cards = groupCards(programGroups, publicCohorts, seats);
   // Each place the cards train at, the groups with none yet last.
   const places = cardsByPlace(cards);
+  // The closing says "Groups are open to join." only while a card shows an
+  // open block, as /programs reads it (backlog #115).
+  const open = openBlockCards(cards).length > 0;
   return (
     <main className="min-h-screen bg-[#061427] text-white">
       <div className="tb-gradient">
@@ -266,7 +274,7 @@ export default async function LocationsPage() {
           </ul>
         </div>
 
-        <JoinClosing source="locations-closing" />
+        <JoinClosing source="locations-closing" open={open} />
       </PageStack>
     </main>
   );
