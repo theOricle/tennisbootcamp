@@ -25,7 +25,7 @@ const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "How do groups form after?",
-    a: "The coach assigns your level on court. We then group players at the same level who share free times, and invite you to a private group that fits both — no guesswork, no mismatched sessions.",
+    a: "The coach assigns your level on court. We then group players at the same level who share free times, and invite you to a private group that fits both.",
   },
 ];
 
@@ -58,8 +58,13 @@ export default function AssessmentLandingPage() {
           <h1 className="mt-4 text-3xl font-semibold leading-tight text-white sm:text-4xl md:text-5xl">
             Want your level confirmed on court first?
           </h1>
-          <p className="mt-6 text-base leading-relaxed text-white/70 sm:text-lg">
-            Our coaches place every player from the 2-minute quiz. The assessment is
+          {/* The quiz gives a likely level; our coaches set the level on
+              court, at the assessment or in week one (backlog #75). The first
+              sentence is About's and the program pages' own. text-pretty keeps
+              the longer paragraph from ending on one word on a computer. */}
+          <p className="mt-6 text-pretty text-base leading-relaxed text-white/70 sm:text-lg">
+            Every group trains at one level, and your coach confirms yours on court
+            in week one. The assessment is
             optional: 20&nbsp;minutes hitting with the coach — a short rally,
             groundstrokes under a little pressure, a few serves. You leave with
             your level, a written note on your game, and a group recommendation
@@ -145,10 +150,14 @@ export default function AssessmentLandingPage() {
           <h2 className="text-xl font-semibold text-white sm:text-2xl">
             The ladder you&apos;re climbing
           </h2>
+          {/* Levels, never rungs, and the count and span from tiers.ts
+              (backlog #75): the quiz gives a likely level, and our coaches
+              set it on court. How and when a level moves is not said until
+              the owner gives the line (TIER_RERATE_LINE, below). */}
           <p className="mt-3 text-sm leading-relaxed text-white/65 sm:text-base">
-            Your level places you on a {TIER_COUNT_WORD}-rung ladder, {TIER_LADDER_SPAN}.
-            Every player starts on one rung and climbs from there — the
-            assessment confirms which rung you&apos;re on. The top rung, High
+            Your level is one of {TIER_COUNT_WORD}, {TIER_LADDER_SPAN}.
+            The 2-minute quiz gives a likely level, and our coaches set yours
+            on court, at the assessment or in week one. The top level, High
             Performance, runs from 5.0 to 7.0, so the climb carries on inside it.
           </p>
           <div className="mt-6 md:mt-8">
