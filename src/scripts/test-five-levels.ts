@@ -312,7 +312,10 @@ async function main() {
   // The home band became the five-levels strip (backlog #69), on home and /programs.
   const strip = read("src/components/sections/LevelsStrip.tsx");
   check("the levels strip: Five levels, the five names from tiers.ts", strip.includes("{COUNT} levels.") && strip.includes("TIER_COUNT_WORD") && strip.includes("{TIERS.map((tier, i) => (") && render(createElement(TierLine, { variant: "ladder", orientation: "horizontal", density: "compact" })).includes("High Performance"));
-  check("/assessment: a five-rung ladder, and the top rung's range explained", read("src/app/assessment/page.tsx").includes("{TIER_COUNT_WORD}-rung ladder") && read("src/app/assessment/page.tsx").includes("runs from 5.0 to 7.0"));
+  // Re-pinned for backlog #75: the paragraph read "a {TIER_COUNT_WORD}-rung
+  // ladder" and "the top rung"; the page says levels, never rungs.
+  const ladderSrc = withoutComments(read("src/app/assessment/page.tsx"));
+  check("/assessment: one of five levels, the count and span from tiers.ts, no rung, and the top level's range explained", ladderSrc.includes("Your level is one of {TIER_COUNT_WORD}, {TIER_LADDER_SPAN}.") && !/\brungs?\b/i.test(ladderSrc) && ladderSrc.includes("The top level, High") && ladderSrc.includes("runs from 5.0 to 7.0"));
   check("/about, /programs (through the strip) and the booking page read the count from tiers.ts", read("src/app/about/page.tsx").includes("The {TIER_COUNT_WORD} tiers") && read("src/app/programs/page.tsx").includes("<LevelsStrip") && strip.includes("TIER_COUNT_WORD") && !/>\s*Five (levels|tiers)/.test(read("src/app/programs/page.tsx")) &&read("src/app/assessment/book/page.tsx").includes("one of {TIER_COUNT_WORD}"));
   // Backlog #105: the dashboard shows a level as one line beside the emblem, so its skeleton draws no rail.
   const ghost = read("src/app/dashboard/DashboardStates.tsx");

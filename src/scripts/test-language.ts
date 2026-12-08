@@ -162,15 +162,15 @@ check(
 
 // ── 2. Staff wording ────────────────────────────────────────────────────────
 console.log("Staff wording: no coach is named outside the coach card and legal lines");
-// The coach card (coaches.ts, read by the home card and the About founder
-// section), the CASL supplier name (business.ts) and legal text keep the name.
-// The admin is the coach's own tool.
+// The coach card (coaches.ts, read by the home page's Coaching column), the
+// CASL supplier name (business.ts) and legal text keep the name. The admin is
+// the coach's own tool. Re-pinned for backlog #75: About's founder section
+// left the page until the coach's own bio, so About is no longer allowed it.
 const NAME_ALLOWED = (f: string) =>
   f === "src/content/coaches.ts" ||
   f === "src/content/business.ts" ||
   f.startsWith("src/app/legal/") ||
-  f.startsWith("src/app/admin/") ||
-  f === "src/app/about/page.tsx";
+  f.startsWith("src/app/admin/");
 const nameHits = USER_FACING.filter((f) => !NAME_ALLOWED(f)).flatMap((f) =>
   withoutComments(read(f))
     .split("\n")
@@ -179,13 +179,16 @@ const nameHits = USER_FACING.filter((f) => !NAME_ALLOWED(f)).flatMap((f) =>
 );
 check("no Sina, Kassaian or Head Coach in user-facing code", nameHits.length === 0, nameHits.join(" | "));
 {
-  // On About, the name appears only inside the founder section (the coach card).
-  const about = read("src/app/about/page.tsx");
-  const start = about.indexOf("── Founder");
-  const end = about.indexOf("── Closing CTA");
-  const outside = withoutComments(about.slice(0, start) + about.slice(end));
-  check("About: the name only in the founder section", start > 0 && end > start && !/\bSina\b|Head Coach/.test(outside));
-  check("About: the founder heading and title come from coaches.ts", about.includes("{lead.name}") && about.includes("{lead.role}"));
+  // Re-pinned for backlog #75. It read "About: the name only in the founder
+  // section" and "About: the founder heading and title come from coaches.ts".
+  // The founder section (the coach's name, his title and two paragraphs in
+  // words he did not write) left About until his own bio, so About names no
+  // coach; the home page's Coaching column still shows his name and title.
+  const about = withoutComments(read("src/app/about/page.tsx"));
+  check(
+    "About: names no coach until his own bio: no founder section, no name, no title",
+    !about.includes("{lead.name}") && !about.includes("{lead.role}") && !about.includes("@/content/coaches") && !/\b(Sina|Kassaian)\b|Head Coach/.test(about) && !about.includes(coaches[0].role)
+  );
 }
 // The trust bar left the home page (backlog #69); where the site still says who places a player, it is the team.
 check("the placement line is the team's", read("src/components/sections/ProgramCatalog.tsx").includes("and our coaches place you.") && read("src/components/sections/ProgramCatalog.tsx").includes("and our coaches place you from them."));
