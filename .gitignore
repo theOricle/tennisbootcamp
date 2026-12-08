@@ -45,3 +45,6 @@ next-env.d.ts
 
 # local Claude Code permissions (machine-specific, never commit)
 .claude/settings.local.json
+
+# AGENTS.md from next dev (turned off in next.config.ts), never commit
+/AGENTS.md
