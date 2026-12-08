@@ -743,10 +743,15 @@ check(
     !aboutPage.includes("Browse Programs") &&
     !aboutPage.includes("Not sure where you fit?")
 );
-check("About: on the one Container and the one heading scale", !aboutSrc.includes("max-w-6xl") && count(aboutSrc, "<Heading") === 4 && !/<h[12][ >]/.test(aboutSrc) && count(aboutPage, "<h1") === 1);
+// Re-pinned for backlog #75: it counted four headings. The founder section's
+// (the coach's name) left the page until his own bio.
+check("About: on the one Container and the one heading scale", !aboutSrc.includes("max-w-6xl") && count(aboutSrc, "<Heading") === 3 && !/<h[12][ >]/.test(aboutSrc) && count(aboutPage, "<h1") === 1);
+// Re-pinned for backlog #75: it read "the founder paragraphs and the tier
+// ladder are as they were". The founder paragraphs spoke for the coach in
+// words he did not write, so they left the page until his own bio.
 check(
-  "About: the founder paragraphs and the tier ladder are as they were",
-  aboutSrc.includes("built Tennis Bootcamp on a single conviction") && aboutSrc.includes("His coaching is built around four pillars: technique, strategy,") && aboutSrc.includes('variant="ladder"')
+  "About: the tier ladder is as it was, and the founder paragraphs are gone",
+  !aboutSrc.includes("single conviction") && !aboutSrc.includes("four pillars") && aboutSrc.includes('variant="ladder"')
 );
 // Fix round, 2026-11-17: beside "Pick your group and join", the card no longer says our coaches place every player.
 check(
