@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/legal/privacy" },
 };
 
-const EFFECTIVE_DATE = "December 7, 2026";
+const EFFECTIVE_DATE = "December 8, 2026";
 
 function Email() {
   return (

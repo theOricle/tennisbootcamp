@@ -173,7 +173,7 @@ console.log("The privacy page describes what the site sets today");
   check("it names what sits in the browser's storage", section.includes("how you first found the site") && section.includes("Quiz answers you have not sent yet") && section.includes("e-transfer instructions") && section.includes("assessment booking was counted"));
   check("and how to clear them", section.includes("Clearing your browser&apos;s cookies and site data removes all of these."));
   check("the facts behind it still hold: 24 hours, 90 days, the sign-up page's path", read("src/lib/checkoutInvite.ts").includes("INVITE_RESUME_MAX_AGE_SECONDS = 24 * 60 * 60") && read("src/lib/leadSource.ts").includes("FIRST_TOUCH_TTL_DAYS = 90") && (read("src/lib/seatHolds.ts").match(/path: `\/enroll\/\$\{cohortId\}`/g) ?? []).length === 1 && read("src/lib/checkoutInvite.ts").includes("path: `/enroll/${cohortId}`"));
-  check("the effective date is the day the text changed", page.includes('const EFFECTIVE_DATE = "December 7, 2026";'));
+  check("the effective date is the day the text changed", page.includes('const EFFECTIVE_DATE = "December 8, 2026";'));
 }
 
 if (failures > 0) {
