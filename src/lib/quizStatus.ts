@@ -13,30 +13,58 @@
 //     cannot tell who is at it, so a browser that once sent the quiz is never
 //     greeted as a quiz-taker.
 //
-// The device flag (a first-party cookie plus a localStorage mirror, the
-// helpers below) is still written: /api/intake sets the cookie on a
-// submission it wrote, and the quiz page mirrors it (rememberQuizTaken in
-// src/lib/useQuizStatus.ts). Nothing reads it to decide anything; a later
-// item removes the writes.
+// The device flag is retired (backlog #73). The site once left a `tb_quiz`
+// cookie and a localStorage value of the same name after a quiz; nothing
+// writes either any more: not /api/intake, not the quiz page. The name stays
+// here for one job only: clearRetiredQuizFlag below expires the cookie and
+// removes the stored value in any browser that still holds them, called once
+// per page load by src/lib/useQuizStatus.ts. Nothing reads the flag's value.
 //
 // Pure and client-safe: the hook (src/lib/useQuizStatus.ts), the route
 // (src/app/api/quiz-status/route.ts) and src/scripts/test-quiz-state.ts all
-// read this one file. Nothing here touches React, Next or Supabase.
+// read this one file. Nothing here touches React, Next or Supabase, and the
+// browser is only ever handed in.
 
-import { AGE_BAND_QUERIES } from "@/lib/programFilters";
-import { isAgeBand, type AgeBand } from "@/lib/ageBand";
 import { hasAnyAvailability } from "@/lib/availability";
-import { hasLevel, TIERS } from "@/lib/tiers";
-import { catalogTierFor } from "@/lib/level";
+import { hasLevel } from "@/lib/tiers";
 
-/** The device flag's cookie, also its localStorage key. First-party, functional. */
-export const QUIZ_FLAG_COOKIE = "tb_quiz";
+/**
+ * The retired device flag's cookie name, also its localStorage key. Never
+ * set; kept so the hook can expire it in browsers that hold it (#73).
+ */
+export const RETIRED_QUIZ_FLAG = "tb_quiz";
 
-/** About a year: long enough that a returning visitor is not asked twice. */
-export const QUIZ_FLAG_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
+/** The slice of the browser the clean-up touches; handed in so `npm test` can stand in for it. */
+export type QuizFlagBrowser = {
+  document: { cookie: string };
+  window: { location: { protocol: string }; localStorage: { removeItem(key: string): void } };
+};
+
+/**
+ * Clears the retired device flag from a browser that still holds it: expires
+ * the cookie (same name and Path as it was set with, Max-Age=0; it was never
+ * HttpOnly, so the page can see and expire it) and removes the localStorage
+ * value of the same name. Writes no cookie when none is held, and never
+ * throws: a browser that blocks cookies or storage has nothing of ours to
+ * clear.
+ */
+export function clearRetiredQuizFlag(browser: QuizFlagBrowser): void {
+  try {
+    if (browser.document.cookie.includes(`${RETIRED_QUIZ_FLAG}=`)) {
+      const secure = browser.window.location.protocol === "https:" ? "; Secure" : "";
+      browser.document.cookie = `${RETIRED_QUIZ_FLAG}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+    }
+  } catch {
+    // Cookies blocked: nothing to expire.
+  }
+  try {
+    browser.window.localStorage.removeItem(RETIRED_QUIZ_FLAG);
+  } catch {
+    // Storage blocked: nothing to remove.
+  }
+}
 
 /** The labels every quiz-taker surface shares (voice.md rule 7: one name per thing). */
-export const SEE_GROUPS_LABEL = "See your groups";
 export const OPEN_DASHBOARD_LABEL = "Open your dashboard";
 export const RETAKE_QUIZ_LABEL = "Retake the quiz";
 
@@ -51,108 +79,6 @@ export function retakeQuizHref(href: string = "/intake"): string {
   return `${href}${href.includes("?") ? "&" : "?"}retake=1`;
 }
 export const ADD_PLAYER_LABEL = "Add another player";
-
-/** What the device remembers about the quiz: enough to link to the matched groups, no name, no email. */
-export type QuizFlag = {
-  /** How many players the quiz was about. */
-  playerCount: number;
-  /** The first player's age band, when one was answered. */
-  ageBand: AgeBand | null;
-  /**
-   * The tier the first player's "See your groups" filters to (its slug):
-   * their provisional tier when the quiz could name one, and none for a
-   * competitive or tournament youth, whose High Performance group the exact
-   * level filter would hide (catalogTierFor).
-   */
-  tierSlug: string | null;
-};
-
-/**
- * The cookie value: `v1.<count>.<age>.<tier>` with blanks for what is not
- * known, e.g. `v1.1.junior.novice` or `v1.2..`. Only vocabulary words and
- * a count ever go in, so a tampered value decodes to "taken" at most.
- */
-export function encodeQuizFlag(flag: QuizFlag): string {
-  const count = Number.isInteger(flag.playerCount) && flag.playerCount > 0 ? flag.playerCount : 1;
-  const age = flag.ageBand && isAgeBand(flag.ageBand) ? flag.ageBand : "";
-  const tier = flag.tierSlug && TIERS.some((t) => t.slug === flag.tierSlug) ? flag.tierSlug : "";
-  return `v1.${Math.min(count, 12)}.${age}.${tier}`;
-}
-
-/**
- * The flag a stored value describes, or null for anything that is not one
- * of ours: every part must be blank or a vocabulary word, so a tampered
- * value reads as "new", never as a half-trusted "taken".
- */
-export function decodeQuizFlag(value: string | null | undefined): QuizFlag | null {
-  if (!value) return null;
-  const parts = value.trim().split(".");
-  if (parts.length !== 4 || parts[0] !== "v1") return null;
-  const count = Number(parts[1]);
-  if (!/^\d{1,2}$/.test(parts[1]) || !Number.isInteger(count) || count < 1 || count > 12) return null;
-  if (parts[2] !== "" && !isAgeBand(parts[2])) return null;
-  if (parts[3] !== "" && !TIERS.some((t) => t.slug === parts[3])) return null;
-  return {
-    playerCount: count,
-    ageBand: parts[2] ? (parts[2] as AgeBand) : null,
-    tierSlug: parts[3] || null,
-  };
-}
-
-/** The flag the quiz writes for a submission: the first player's band and likely tier. */
-export function quizFlagFor(input: {
-  playerCount: number;
-  ageBand?: unknown;
-  /** The first player's self-estimate ("new", "rally", …), as the Sheet stores it. */
-  selfLevel?: unknown;
-}): QuizFlag {
-  const ageBand = isAgeBand(input.ageBand) ? input.ageBand : null;
-  const selfLevel = typeof input.selfLevel === "string" ? input.selfLevel : null;
-  return {
-    playerCount: Math.max(1, input.playerCount),
-    ageBand,
-    tierSlug: catalogTierFor(ageBand, selfLevel)?.slug ?? null,
-  };
-}
-
-/** The `Set-Cookie` the quiz route answers with (never HttpOnly: the page reads it). */
-export function quizFlagCookie(flag: QuizFlag, opts: { secure: boolean }): {
-  name: string;
-  value: string;
-  path: "/";
-  maxAge: number;
-  sameSite: "lax";
-  secure: boolean;
-  httpOnly: false;
-} {
-  return {
-    name: QUIZ_FLAG_COOKIE,
-    value: encodeQuizFlag(flag),
-    path: "/",
-    maxAge: QUIZ_FLAG_MAX_AGE_SECONDS,
-    sameSite: "lax",
-    secure: opts.secure,
-    httpOnly: false,
-  };
-}
-
-/** The flag inside a `document.cookie` string, or null. */
-export function readQuizFlagFromCookies(cookieHeader: string | null | undefined): QuizFlag | null {
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(";")) {
-    const [rawName, ...rest] = part.split("=");
-    if (rawName.trim() !== QUIZ_FLAG_COOKIE) continue;
-    const raw = rest.join("=").trim();
-    let value = raw;
-    try {
-      value = decodeURIComponent(raw);
-    } catch {
-      // Not encoded; read as is.
-    }
-    return decodeQuizFlag(value);
-  }
-  return null;
-}
 
 // ─── Signed in: the account's own data ───────────────────────────────────────
 
@@ -184,56 +110,27 @@ export type QuizStatus = {
   taken: boolean;
   /** Players the account knows about. */
   playerCount: number;
-  /** Where "See your groups" lands: the catalog filtered to the player, or the whole catalog. */
-  matchedHref: string;
 };
 
 /**
  * The quiz status of a signed-in account: taken if the holder or any
  * participant has been through the quiz (a quiz taken for a child only still
- * counts for the household). The matched link follows the first player with
- * a band: a household with mixed ages gets the whole catalog.
+ * counts for the household).
  */
 export function accountQuizStatus(players: readonly QuizEvidencePlayer[]): QuizStatus {
-  const takers = players.filter(playerTookQuiz);
-  if (takers.length === 0) {
-    return { taken: false, playerCount: players.length, matchedHref: matchedGroupsHref(null, null) };
-  }
-  const bands = new Set(takers.map((p) => p.age_band).filter(isAgeBand));
-  const first = takers.find((p) => isAgeBand(p.age_band));
-  const ageBand = bands.size === 1 && first ? (first.age_band as AgeBand) : null;
-  const tierSlug =
-    takers.length === 1 && first?.self_level ? catalogTierFor(ageBand, first.self_level)?.slug ?? null : null;
-  return { taken: true, playerCount: players.length, matchedHref: matchedGroupsHref(ageBand, tierSlug) };
+  return { taken: players.some(playerTookQuiz), playerCount: players.length };
 }
 
 // ─── Where a quiz-taker goes next ────────────────────────────────────────────
 
-/**
- * The catalog filtered to the player's age band and likely tier. It named
- * the one club too (item N, "?location=newtonbrook") until the owner's word
- * of 2026-11-30: no group trains at a club by default now, so a location in
- * the link would hide the planned groups. /programs itself stays canonical
- * for everyone else; this link is a personal one.
- */
-export function matchedGroupsHref(ageBand: AgeBand | null, tierSlug: string | null): string {
-  const params = new URLSearchParams();
-  if (ageBand) params.set("age", AGE_BAND_QUERIES[ageBand].value);
-  if (tierSlug && TIERS.some((t) => t.slug === tierSlug)) params.set("level", tierSlug);
-  const qs = params.toString();
-  return qs ? `/programs?${qs}` : "/programs";
-}
-
 export type QuizNextStep = { href: string; label: string };
 
 /**
- * The next step that replaces a quiz prompt: a signed-in quiz-taker's
- * dashboard, a signed-out one's matched groups. Only for someone who has
- * taken it — a new visitor keeps the quiz.
+ * The next step that replaces a quiz prompt: the dashboard. Only a signed-in
+ * account is ever a quiz-taker (quizView), so there is no signed-out step.
  */
-export function quizNextStep(status: QuizStatus, signedIn: boolean): QuizNextStep {
-  if (signedIn) return { href: "/dashboard", label: OPEN_DASHBOARD_LABEL };
-  return { href: status.matchedHref, label: SEE_GROUPS_LABEL };
+export function quizNextStep(): QuizNextStep {
+  return { href: "/dashboard", label: OPEN_DASHBOARD_LABEL };
 }
 
 /** The quiz-taker's state as the chrome needs it. Only a signed-in account is ever "taken". */
@@ -258,6 +155,6 @@ export function quizView(input: {
   if (!signedIn) return { state: "new", signedIn };
   if (!input.account) return { state: "unknown", signedIn };
   return input.account.taken
-    ? { state: "taken", signedIn, ...input.account, next: quizNextStep(input.account, true) }
+    ? { state: "taken", signedIn, ...input.account, next: quizNextStep() }
     : { state: "new", signedIn };
 }

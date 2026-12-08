@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/legal/privacy" },
 };
 
-const EFFECTIVE_DATE = "October 12, 2026";
+const EFFECTIVE_DATE = "December 8, 2026";
 
 function Email() {
   return (
@@ -189,12 +189,23 @@ export default function PrivacyPolicyPage() {
           <section>
             <h2 className="mb-3 text-base font-semibold text-white">Cookies the site sets itself</h2>
             <p className="mb-3">
-              Signing in sets the cookies that keep you signed in. After you take the 2-minute
-              quiz, the site sets a first-party cookie, mirrored in your browser&apos;s storage,
-              so it stops asking you to take it and can link you to the groups that fit. It
-              holds no name or email: only that the quiz was taken, how many players it covered,
-              and the age group and likely level you chose. It is kept for a year. Clearing your
-              browser&apos;s cookies and site data removes it.
+              Signing in sets the cookies that keep you signed in. When you start paying for a
+              group, the site sets a cookie that marks the spot it is holding for you, so your
+              own held spot is not shown to you as taken if you come back. It lasts as long as
+              the hold. If you came from an emailed invitation and pay by card, a second cookie
+              keeps your invitation open for up to 24 hours, in case you come back from the
+              payment page without paying. Both work only on that group&apos;s sign-up page.
+            </p>
+            <p className="mb-3">
+              The site also keeps a few items in your browser&apos;s storage. One is how you
+              first found the site, such as the link or ad you came from; after 90 days a newer
+              visit can replace it. Quiz answers you have not sent yet, the details the quiz
+              passes to the assessment booking form, and the e-transfer instructions shown after
+              a sign-up are kept until you close the tab at the latest. A marker that an
+              assessment booking was counted stays, so it is counted once.
+            </p>
+            <p className="mb-3">
+              Clearing your browser&apos;s cookies and site data removes all of these.
             </p>
           </section>
 

@@ -121,6 +121,15 @@ const CONTACT_IDS = {
 
 const DRAFT_KEY = "tb-intake-draft-v1";
 
+/**
+ * The contact step's line: when we email (backlog #57). The quiz result goes
+ * at once (sendRecommendationEmail), a first-time address also gets its
+ * set-password link, and later mail is an invitation our coaches send from
+ * /admin/cohorts. It promises no other moment.
+ */
+const QUIZ_CONTACT_LINE =
+  "As soon as you submit, we email your quiz result, with the program that fits your answers. The first time you use an email address with us, we send it a link to set a password. After that, our coaches email you an invitation when they have a spot for you in a group that fits your level and schedule.";
+
 type Draft = { stepIndex: number; form: FormState };
 
 function readDraft(): Draft | null {
@@ -786,8 +795,7 @@ function IntakePageInner() {
       {
         id: "contact",
         title: "Where can we reach you?",
-        subtitle:
-          "The first time you use an email address with us, we send it a link to set a password. We only reach out when we're forming groups that fit your level and schedule.",
+        subtitle: QUIZ_CONTACT_LINE,
         type: "contact",
       },
     ],
@@ -971,8 +979,8 @@ function IntakePageInner() {
       }
       trackEvent("intake_complete", { participants: personResults.length });
       writeDraft(null);
-      // The route set the device flag on a submission it wrote (never on a
-      // bot drop); mirror it and wake the chrome (owner, 2026-10-12).
+      // Wake the chrome so a signed-in quiz-taker's account is read again
+      // (owner, 2026-10-12). Nothing is stored on the device (backlog #73).
       rememberQuizTaken();
       setResults(personResults);
       setSubmitted(true);
