@@ -31,15 +31,9 @@ import {
   TEXT_LIMITS,
 } from "@/lib/botCheck";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
+import { ownOrigin, pathOnly } from "@/lib/siteUrl";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 
-function siteOrigin(req: NextRequest): string {
-  return (
-    req.headers.get("origin") ??
-    process.env.NEXT_PUBLIC_SITE_URL ??
-    "https://tennisbootcamp-seven.vercel.app"
-  );
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -56,7 +50,7 @@ export async function POST(req: NextRequest) {
       logBotDrop("assessment/book", verdict.reason);
       return body?.mode === "request"
         ? NextResponse.json({ requested: true })
-        : NextResponse.json({ url: `${siteOrigin(req)}/assessment/book` });
+        : NextResponse.json({ url: `${ownOrigin()}/assessment/book` });
     }
 
     const blockId = String(body.blockId ?? "").trim().slice(0, TEXT_LIMITS.short);
@@ -188,7 +182,9 @@ export async function POST(req: NextRequest) {
       throw err;
     }
 
-    const origin = siteOrigin(req);
+    // Where Stripe sends the person back: this site's own address, from the
+    // server's settings (backlog #83), never the request's Origin header.
+    const origin = ownOrigin();
     const successUrl = `${origin}/assessment/booked?booking=${booking.id}`;
     const cancelUrl = `${origin}/assessment/book`;
 
@@ -209,7 +205,9 @@ export async function POST(req: NextRequest) {
           console.error("Booking confirmation failed (non-blocking):", err)
         );
       });
-      return NextResponse.json({ url: successUrl });
+      // No payment page in between: the answer is the page's path, so the
+      // person stays on the host they are on.
+      return NextResponse.json({ url: pathOnly(successUrl) });
     }
     if (guest) {
       after(() =>

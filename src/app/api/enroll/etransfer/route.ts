@@ -30,7 +30,14 @@ import {
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { etransferMemo } from "@/lib/paymentTransitions";
 import { currentUser } from "@/lib/household";
-import { listParticipantsForAccount } from "@/lib/players";
+import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
+import {
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+} from "@/lib/enrollServerFacts";
 import {
   saveEnrollmentToSupabase,
   notifyEnrollmentAccount,
@@ -46,7 +53,8 @@ import {
   isValidEmail,
   logBotDrop,
 } from "@/lib/botCheck";
-import { tooManyPlayers } from "@/lib/participantInput";
+import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -61,26 +69,27 @@ import { etransferTally, type EtransferPlayerOutcome } from "@/lib/etransferHand
 // a client-supplied row number is never trusted to address the Sheet.
 // /api/checkout is untouched; card stays available.
 
+// Neither type carries an under-18 flag, and the body's program title is
+// not read (backlog #83): both come from the server's own records.
 type EnrollParticipant = {
   name?: string;
   participantId?: string | null;
   dob?: string;
-  isMinor?: boolean;
 };
 
 type EnrollmentMeta = {
   contactEmail: string;
   participantName?: string;
   participantDob?: string;
-  isMinor?: boolean;
   contactPhone?: string;
   guardianName?: string;
   guardianEmail?: string;
   guardianPhone?: string;
   consentSignedName?: string;
+  /** Whether the family ticked the agreement: the one consent fact a request decides. */
+  consentAgreed?: boolean;
+  /** Sent by an older page; read only as a tick, never as the time. */
   consentAgreedAt?: string;
-  waiverVersion?: string;
-  location?: string;
   /** Every player this transfer covers (backlog #11) — one invite each. */
   participants?: EnrollParticipant[];
 };
@@ -112,12 +121,10 @@ export async function POST(req: NextRequest) {
     }
     const {
       cohortId,
-      programTitle,
       inviteToken,
       enrollmentMeta,
     }: {
       cohortId: string;
-      programTitle?: string;
       inviteToken?: string;
       enrollmentMeta?: EnrollmentMeta;
     } = body;
@@ -129,6 +136,11 @@ export async function POST(req: NextRequest) {
     // every player here is an invite row and two emails.
     if (tooManyPlayers(enrollmentMeta.participants)) {
       return NextResponse.json({ error: REQUEST_TOO_LARGE }, { status: 400 });
+    }
+    // A players list with an entry that is no player (`[null]`): a plain 400
+    // here, before anything reads it.
+    if (unreadablePlayers(enrollmentMeta.participants)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // invite row or Sheet write.
@@ -174,7 +186,6 @@ export async function POST(req: NextRequest) {
             {
               name: enrollmentMeta.participantName,
               dob: enrollmentMeta.participantDob,
-              isMinor: enrollmentMeta.isMinor,
             },
           ];
     // Backlog #38: participant ids only for the signed-in account's own
@@ -198,8 +209,8 @@ export async function POST(req: NextRequest) {
     if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
     }
-    const owned = signedIn
-      ? new Set(
+    const onFile = signedIn
+      ? new Map(
           (
             await listParticipantsForAccount(signedIn.id).catch((err) => {
               console.error(
@@ -208,10 +219,39 @@ export async function POST(req: NextRequest) {
               );
               return [];
             })
-          ).map((p) => p.id)
+          ).map((p) => [p.id, p])
         )
       : null;
+    const owned = onFile ? new Set(onFile.keys()) : null;
     const players = scrubParticipantIds(sent, owned);
+    // Backlog #83, #16: the server's own reading of who the transfer is for,
+    // before any hold, invite row, email or Sheet write. Under 18 is the
+    // player's age band on file and the date of birth, never a flag in the
+    // request; and the sign-up page's age check runs again here (the same
+    // function), so a request sent past the page is stopped with the line
+    // the page shows. That refusal gives the try back. Same as /api/checkout.
+    const facts = signupFacts({
+      cohort,
+      signedIn: Boolean(signedIn),
+      players: players.map((p) => {
+        const record = p.participantId ? onFile?.get(p.participantId) : undefined;
+        return {
+          name: p.name ?? enrollmentMeta.participantName,
+          dob: p.dob ?? enrollmentMeta.participantDob,
+          onFile: record ? { ageBand: record.age_band ?? null, isMinor: playerIsMinor(record) } : null,
+        };
+      }),
+      guardianName: enrollmentMeta.guardianName,
+    });
+    if (facts.refusal) {
+      await ticket.release();
+      return NextResponse.json({ error: facts.refusal.error }, { status: facts.refusal.status });
+    }
+    // The guardian's details are kept only when the sign-up needs a guardian.
+    const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The rest of the row is the server's own too (consentKept): only
+    // whether the family ticked the box is read from the request.
+    const consent = consentKept(enrollmentMeta);
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // (or the invite below) the property of the account that exists for it.
@@ -398,19 +438,22 @@ export async function POST(req: NextRequest) {
       if (!result.alreadyPaid) {
         const enrollmentId = await saveEnrollmentToSupabase({
           cohortId,
-          program: programTitle,
-          location: enrollmentMeta.location,
+          // The block's own program, from its row (backlog #83): the
+          // request's `programTitle` is never read.
+          program: programTitleFor(cohort),
+          location: blockLocationFor(cohort),
           participantName: player.name ?? enrollmentMeta.participantName,
           participantDob: player.dob ?? enrollmentMeta.participantDob,
-          isMinor: player.isMinor ?? enrollmentMeta.isMinor,
+          // The server's own flag (signupFacts above), never the request's.
+          isMinor: facts.minors[i] === true,
           contactEmail: enrollmentMeta.contactEmail,
           contactPhone: enrollmentMeta.contactPhone,
-          guardianName: enrollmentMeta.guardianName,
-          guardianEmail: enrollmentMeta.guardianEmail,
-          guardianPhone: enrollmentMeta.guardianPhone,
+          guardianName: guardian.guardianName,
+          guardianEmail: guardian.guardianEmail,
+          guardianPhone: guardian.guardianPhone,
           consentSignedName: enrollmentMeta.consentSignedName,
-          consentAgreedAt: enrollmentMeta.consentAgreedAt,
-          waiverVersion: enrollmentMeta.waiverVersion,
+          consentAgreedAt: consent.consentAgreedAt,
+          waiverVersion: consent.waiverVersion,
           status: "pending",
           userId: ownerId,
         });

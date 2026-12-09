@@ -1315,7 +1315,8 @@ sections.push(function point11() {
     };
     check("Stripe is asked for the cohort's own price", session(21000).line_items?.[0]?.price_data?.unit_amount, 21000);
     check("…and never for a one-dollar placeholder: no session is built without a price", [thrown(() => session(0)), thrown(() => session(Number.NaN))], ["Enrollment checkout refused: the cohort has no price", "Enrollment checkout refused: the cohort has no price"]);
-    check("a discount is still clamped to the total", enrollmentCheckoutTotals({ cohortId: "c", programTitle: "p", priceCents: 21000, enrollmentRowNumber: 3, successUrl: "s", cancelUrl: "c", discountCents: 99999 }).discountCents, 21000);
+    // Backlog #83: a $20 is never clamped into a $0 seat; that seat is refused.
+    check("a $20 that would leave a seat nothing to pay is refused, never clamped to $0", thrown(() => enrollmentCheckoutTotals({ cohortId: "c", programTitle: "p", priceCents: 21000, enrollmentRowNumber: 3, successUrl: "s", cancelUrl: "c", seatCreditCents: [99999] })), "Enrollment checkout refused: a seat has nothing left to pay");
   }
 
   console.log("11a. Source — both payment routes refuse before anything is created");
@@ -1334,7 +1335,8 @@ sections.push(function point11() {
     check("checkout reads no price from the browser", /priceCents\??: number|\?\? priceCents/.test(checkout), false);
     const payments = read("src/lib/payments.ts");
     check("the placeholder amount is gone", /: 100,|placeholder when price not yet set/.test(payments.slice(payments.indexOf("export function enrollmentSessionParams("), payments.indexOf("export async function createCheckoutSession("))), false);
-    check("a mock run refuses an unpriced cohort too", payments.indexOf("assertPriced(params.priceCents);\n  if (assertNotRefused() === \"mock\")") !== -1);
+    // Backlog #83: the whole session is built (and so checked) before the mock branch.
+    check("a mock run refuses an unpriced cohort too", payments.indexOf("const session = enrollmentSessionParams(params);\n  if (assertNotRefused() === \"mock\")") !== -1 && payments.slice(payments.indexOf("export function enrollmentCheckoutTotals("), payments.indexOf("export function enrollmentSessionParams(")).includes("assertPriced(params.priceCents);"));
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("the wizard shows a 409's own line", wizard.includes("res.status !== 409"));
   }

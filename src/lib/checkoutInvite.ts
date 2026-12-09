@@ -135,19 +135,17 @@ export function checkoutInviteLink(params: {
 }
 
 /**
- * How the webhook finds the invite a payment belongs to. New sessions carry
- * `inviteId`. The `inviteToken` read is legacy: it only serves a Stripe
- * session created before the #30 deploy. A session lives 24 h and Stripe
- * retries a failed webhook delivery for up to ~3 days after that, so remove
- * the `legacyInviteToken` branch no earlier than 2026-10-12 (≥4 days after
- * the #30 deploy on 2026-10-08).
+ * How the webhook finds the invite a payment belongs to: the `inviteId` the
+ * checkout put in the session's metadata, and nothing else. A session from
+ * before backlog #30 carried the invite's token there instead, and the
+ * webhook read it for as long as one could still be delivered (a session
+ * lives 24 hours and Stripe retries for about three days more). That time
+ * is long past, so the read is gone (backlog #39): a token in metadata is
+ * ignored, and such a payment settles as any payment with no invite does.
  */
 export function inviteLinkFromMetadata(
   metadata: Record<string, string> | null | undefined
-): { inviteId?: string; legacyInviteToken?: string } {
+): { inviteId?: string } {
   const inviteId = (metadata?.inviteId ?? "").trim();
-  if (inviteId) return { inviteId };
-  const legacyInviteToken = (metadata?.inviteToken ?? "").trim();
-  if (legacyInviteToken) return { legacyInviteToken };
-  return {};
+  return inviteId ? { inviteId } : {};
 }

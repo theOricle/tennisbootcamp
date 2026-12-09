@@ -330,9 +330,10 @@ console.log("2. Youth group, the guardian is someone else: the holder's own name
     enrollRoute.includes("settleGuestSubmission({ email: holderEmail, holderName, holderPhone, players })")
   );
   check("the guardian stays the guardian: the row's guardian columns still read the guardian's own fields", () =>
-    enrollRoute.includes("guardianName: body.guardianName,") &&
-    enrollRoute.includes("guardianEmail: body.guardianEmail,") &&
-    enrollRoute.includes("guardianPhone: body.guardianPhone,")
+    enrollRoute.includes("const guardian = guardianKept(facts.needsGuardian, body);") &&
+    enrollRoute.includes("guardianName: guardian.guardianName,") &&
+    enrollRoute.includes("guardianEmail: guardian.guardianEmail,") &&
+    enrollRoute.includes("guardianPhone: guardian.guardianPhone,")
   );
 }
 

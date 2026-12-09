@@ -9,7 +9,7 @@ import {
   type Availability,
   type AvailabilitySource,
 } from "@/lib/availability";
-import { isAgeBand, type AgeBand } from "@/lib/ageBand";
+import { ageBandIsMinor, isAgeBand, type AgeBand } from "@/lib/ageBand";
 import { removalBlocker } from "@/lib/householdView";
 import {
   PARTICIPANT_CAP_ERROR,
@@ -229,6 +229,17 @@ async function selectParticipants<T>(
 }
 
 // ─── Pure helpers (admin list) ────────────────────────────────────────────────
+
+/**
+ * Under 18, from the player's own record (backlog #83): the stored age band
+ * decides, since it is the one source of `is_minor` (CLAUDE.md), and a
+ * record with no band on file (never asked, or before migration 0009) reads
+ * the `is_minor` it has. The sign-up routes read this, never a flag the
+ * request carries.
+ */
+export function playerIsMinor(record: Pick<PlayerRecord, "is_minor" | "age_band">): boolean {
+  return isAgeBand(record.age_band) ? ageBandIsMinor(record.age_band) : record.is_minor === true;
+}
 
 export type PlayerView = "all" | "leveled" | "unleveled";
 export type PlayerSort = "level" | "availability_updated_at";

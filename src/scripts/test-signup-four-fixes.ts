@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cardPaymentIsLive } from "../lib/payments";
+import { etransferCardUrl } from "../lib/enrollGate";
 import { buildEtransferInstructionsEmail } from "../lib/emailBodies";
 import {
   GUARDIAN_OTHER_LABEL,
@@ -186,7 +187,9 @@ console.log("1. Pay by card instead: only while card payments are live");
     email(url).text.includes(`Prefer to pay by card? ${url}\nRefund terms: `)
   );
   check("the sender decides the same way, on the server: no card link while card payments are not live", () =>
-    /const cardUrl = !cardPaymentIsLive\(\)\s*\? null/.test(actions) &&
+    /const cardUrl = etransferCardUrl\(\{\s*cardLive: cardPaymentIsLive\(\),/.test(actions) &&
+    etransferCardUrl({ cardLive: false, siteUrl: "https://tennisbootcamp.ca", cohortId: "c1", email: "ana@example.com", tokenInvite: null }) === null &&
+    etransferCardUrl({ cardLive: true, siteUrl: "https://tennisbootcamp.ca", cohortId: "c1", email: "ana@example.com", tokenInvite: null }) === "https://tennisbootcamp.ca/enroll/c1" &&
     actions.includes('import { cardPaymentIsLive } from "@/lib/payments";') &&
     actions.startsWith('import "server-only";')
   );
