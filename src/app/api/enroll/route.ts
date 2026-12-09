@@ -196,6 +196,14 @@ export async function POST(req: NextRequest) {
     // the agreement's version and the time it was agreed to. Only whether
     // the family ticked the box is read from the request (consentKept).
     const consent = consentKept(body);
+    // No agreement without the family's tick (backlog #2b): a request that
+    // records no consent is refused with the page's own line, before any
+    // row. The page always sends the tick once its agreement step is done,
+    // so it is never refused here. The try is given back.
+    if (!consent.consentAgreedAt) {
+      await ticket.release();
+      return NextResponse.json({ error: FIELD_MESSAGES.consentMissing }, { status: 400 });
+    }
 
     const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
     const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;

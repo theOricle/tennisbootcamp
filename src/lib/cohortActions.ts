@@ -5,6 +5,7 @@ import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import type { Cohort } from "@/types/cohort";
 import {
+  blockMakeupWeeks,
   generateSessionDates,
   planMakeup,
   currentEndDate,
@@ -2319,7 +2320,7 @@ export async function cancelSession(
     cancelledEnd: row.end_time,
     startDate: cohort.startDate,
     weeks: cohort.weeks,
-    makeupMaxWeeks: cohort.makeupMaxWeeks ?? 2,
+    makeupMaxWeeks: blockMakeupWeeks(cohort),
     slots: cohort.sessions,
     sessions: existing,
   });
@@ -2378,7 +2379,7 @@ export async function cancelSession(
       makeup: makeupDate
         ? { dateLabel: fmtDateLong(makeupDate), newEndDateLabel: fmtDateLong(newEnd) }
         : null,
-      makeupMaxWeeks: cohort.makeupMaxWeeks ?? 2,
+      makeupMaxWeeks: blockMakeupWeeks(cohort),
     }).catch((err) =>
       console.error(`Cancellation email to ${to} failed (non-blocking):`, err)
     );

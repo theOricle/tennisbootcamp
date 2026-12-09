@@ -46,3 +46,16 @@ function flagLine(): string {
 export function membershipNoteFor(location: Pick<TrainingLocation, "id"> | null | undefined): string | null {
   return location?.id === MEMBERSHIP_CLUB_ID ? flagLine() : null;
 }
+
+/**
+ * The club's ask, for the written agreement: the line only when the place is
+ * that club and the flag says the club asks players for its membership
+ * (either variant). The neutral line asks for nothing, so it is no term of
+ * an agreement: null then, and null anywhere else.
+ */
+export function membershipAskFor(location: Pick<TrainingLocation, "id"> | null | undefined): string | null {
+  if (location?.id !== MEMBERSHIP_CLUB_ID) return null;
+  const flag = process.env.NEXT_PUBLIC_CLUB_GUEST_OK;
+  if (flag === undefined || flag === "") return null;
+  return flagLine();
+}

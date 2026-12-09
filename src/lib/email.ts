@@ -25,11 +25,14 @@ import {
   buildEnrolledEmail,
   buildAccountSetupEmail,
   buildEtransferPendingAdminEmail,
+  buildEnrollmentAgreementEmail,
   buildPaymentUnmatchedAdminEmail,
   moneyCAD,
   type CohortInviteParams,
   type EmailGroup,
 } from "@/lib/emailBodies";
+
+import type { AgreementTerms } from "@/lib/agreementTerms";
 
 export type { EmailGroup, Subject } from "@/lib/emailBodies";
 
@@ -380,6 +383,28 @@ export async function sendAccountSetupEmail(params: {
     return;
   }
   await deliver({ to, ...email });
+}
+
+/**
+ * The written agreement (backlog #2b), one per sign-up, to the account
+ * holder, before the site asks for payment. Its answer is the gate: "sent"
+ * means the mail service accepted it, and only then are the e-transfer
+ * details shown or the card checkout opened (src/lib/agreementSend.ts). A
+ * refused send throws. With no email key (local) it logs that the email was
+ * skipped and answers "skipped", as the other emails do, and the flow goes on.
+ */
+export async function sendEnrollmentAgreementEmail(params: {
+  /** The account holder: every email goes to them. */
+  to: string;
+  terms: AgreementTerms;
+}): Promise<"sent" | "skipped"> {
+  const email = buildEnrollmentAgreementEmail(params.terms);
+  if (!process.env.RESEND_API_KEY) {
+    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${params.to} (agreement email skipped)`);
+    return "skipped";
+  }
+  await deliver({ to: params.to, ...email, replyTo: CONTACT_EMAIL });
+  return "sent";
 }
 
 /** Inbox notification: a player says their e-transfer is on its way. */
