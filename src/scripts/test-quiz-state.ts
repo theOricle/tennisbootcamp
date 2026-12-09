@@ -430,7 +430,8 @@ const viewerSrc = read("src/components/programs/ProgramViewer.tsx");
 check("program pages: no sentence for a signed-out quiz-taker; a member keeps their own line", !detail.includes("You&apos;ve taken the quiz") && !/\btaken=\{/.test(detail) && detail.includes("You&apos;re on our list: our coaches place you in a group by level"));
 check("ViewerSwap: members first, everyone else the guest's words, and no quiz read", viewerSrc.includes('if (viewer.state === "member") return <>{member}</>;') && !viewerSrc.includes("taken?: ReactNode") && !viewerSrc.includes("useQuizStatus"));
 // About closes on the main action too (backlog #69, pass 2): JoinClosing puts the quiz-aware side line after the lime button.
-check("404 and About are quiz-aware", read("src/app/not-found.tsx").includes('<MainAction source="not-found"') && read("src/app/about/page.tsx").includes('<JoinClosing source="about-closing" />') && read("src/components/sections/JoinClosing.tsx").includes("<MainAction source={source}") && !read("src/app/about/page.tsx").includes('href="/intake"'));
+// Re-pinned for backlog #115: About tells its closing whether a block is open.
+check("404 and About are quiz-aware", read("src/app/not-found.tsx").includes('<MainAction source="not-found"') && read("src/app/about/page.tsx").includes('<JoinClosing source="about-closing" open={open} />') && read("src/components/sections/JoinClosing.tsx").includes("<MainAction source={source}") && !read("src/app/about/page.tsx").includes('href="/intake"'));
 check("/assessment and the booking page swap their sentences for a signed-in taker", read("src/app/assessment/page.tsx").includes("You&apos;ve taken the quiz, so our coaches place you from your answers either") && read("src/app/assessment/book/page.tsx").includes("You&apos;ve taken the quiz, so our coaches already place you"));
 const login = read("src/app/login/page.tsx");
 // Re-pinned in the fix round of backlog #71 (owner, 2026-11-18). It read
