@@ -7,6 +7,14 @@ import {
   type ParticipantInput,
 } from "@/lib/household";
 import { enrollHolderName, guestPlayer } from "@/lib/guestAccount";
+import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
+import {
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+} from "@/lib/enrollServerFacts";
 import { getCohortById } from "@/lib/cohortsDb";
 import { gateRefusal, requestedParticipantIds, resolveEnrollGate } from "@/lib/enrollGate";
 import { enrollmentSheetRow } from "@/lib/sheetText";
@@ -17,7 +25,8 @@ import {
   checkBot,
   logBotDrop,
 } from "@/lib/botCheck";
-import { tooManyPlayers } from "@/lib/participantInput";
+import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { issueRowToken } from "@/lib/enrollRowToken";
@@ -58,10 +67,11 @@ const HEADERS = [
 /** A–U: the 16 frozen columns, the credit column, and the household block. */
 const APPEND_RANGE = "A:U";
 
+// No under-18 flag: whatever a request says about one is never read (backlog
+// #83). Under 18 comes from the player's record and the date of birth.
 type EnrollParticipant = {
   name?: unknown;
   dob?: unknown;
-  isMinor?: unknown;
   participantId?: unknown;
   relationship?: unknown;
 };
@@ -90,6 +100,11 @@ export async function POST(req: NextRequest) {
     if (tooManyPlayers(body.participants)) {
       return NextResponse.json({ error: REQUEST_TOO_LARGE }, { status: 400 });
     }
+    // A players list with an entry that is no player (`[null]`): a plain 400
+    // here, before anything reads it.
+    if (unreadablePlayers(body.participants)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
+    }
 
     // Backlog #38: the enroll page's gate, before any row is appended, so a
     // private cohort never collects stray pending rows from a bare POST.
@@ -97,7 +112,8 @@ export async function POST(req: NextRequest) {
     const inviteToken = typeof body.inviteToken === "string" ? body.inviteToken : null;
     // Audit M27: the level of each player the rows are for, not the holder's.
     // A legacy single-player body names its one participant, or nobody.
-    const gate = await resolveEnrollGate(await getCohortById(cohortId), inviteToken, {
+    const cohort = await getCohortById(cohortId);
+    const gate = await resolveEnrollGate(cohort, inviteToken, {
       payable: true,
       participantIds: Array.isArray(body.participants)
         ? requestedParticipantIds(body.participants)
@@ -111,9 +127,75 @@ export async function POST(req: NextRequest) {
     // Repeated submissions (backlog #84): counted once the gate admits the
     // try (a refused one costs the family nothing), before any row.
     const limitEmail = typeof body?.contactEmail === "string" ? body.contactEmail : null;
-    if (!(await checkSubmissionLimit(req, "enroll", limitEmail)).allowed) {
+    const ticket = await checkSubmissionLimit(req, "enroll", limitEmail);
+    if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
     }
+
+    // One row per player (backlog #11). A legacy body with a single
+    // participantName still produces exactly one row, unchanged.
+    const incoming: EnrollParticipant[] = Array.isArray(body.participants)
+      ? (body.participants as EnrollParticipant[])
+      : [
+          {
+            name: body.participantName,
+            dob: body.participantDob,
+            participantId: body.participantId,
+          },
+        ];
+
+    const signedIn = await currentUser();
+    const holderEmail = signedIn?.email || String(body.contactEmail ?? "").trim();
+    const holderName = enrollHolderName(body);
+
+    // Who each row is for, before anything is written: a signed-in account's
+    // own player, or the typed block.
+    const people: (Awaited<ReturnType<typeof resolveSubmissionParticipant>> | null)[] = [];
+    for (const p of incoming) {
+      people.push(
+        await resolveSubmissionParticipant({
+          signedInUserId: signedIn?.id ?? null,
+          participantId: p.participantId,
+          participant: { name: p.name, relationship: p.relationship } as ParticipantInput,
+          holderName,
+          holderEmail,
+          holderPhone: body.contactPhone ? String(body.contactPhone) : null,
+          defaultName: String(p.name ?? body.participantName ?? "").trim(),
+        }).catch(() => null)
+      );
+    }
+
+    // Backlog #83, #16: the server's own reading of the sign-up, before any
+    // row. Under 18 is the player's age band on file and the date of birth,
+    // never the request's flag; and the sign-up page's age check runs again
+    // here (the same function), so a request sent past the page is stopped
+    // with the line the page shows. That refusal gives the try back.
+    const onFile = new Map(
+      (signedIn ? await listParticipantsForAccount(signedIn.id).catch(() => []) : []).map((r) => [r.id, r])
+    );
+    const facts = signupFacts({
+      cohort,
+      signedIn: Boolean(signedIn),
+      players: incoming.map((p, i) => {
+        const record = onFile.get(people[i]?.participantId ?? "");
+        return {
+          name: people[i]?.participantName || (typeof p.name === "string" ? p.name : null),
+          dob: typeof (p.dob ?? body.participantDob) === "string" ? String(p.dob ?? body.participantDob) : null,
+          onFile: record ? { ageBand: record.age_band ?? null, isMinor: playerIsMinor(record) } : null,
+        };
+      }),
+      guardianName: body.guardianName,
+    });
+    if (facts.refusal) {
+      await ticket.release();
+      return NextResponse.json({ error: facts.refusal.error }, { status: facts.refusal.status });
+    }
+    // The guardian's details are kept only when the sign-up needs a guardian.
+    const guardian = guardianKept(facts.needsGuardian, body);
+    // The rest of the row is the server's own too: where the block trains,
+    // the agreement's version and the time it was agreed to. Only whether
+    // the family ticked the box is read from the request (consentKept).
+    const consent = consentKept(body);
 
     const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
     const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
@@ -159,23 +241,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // One row per player (backlog #11). A legacy body with a single
-    // participantName still produces exactly one row, unchanged.
-    const incoming: EnrollParticipant[] = Array.isArray(body.participants)
-      ? (body.participants as EnrollParticipant[])
-      : [
-          {
-            name: body.participantName,
-            dob: body.participantDob,
-            isMinor: body.isMinor,
-            participantId: body.participantId,
-          },
-        ];
-
-    const signedIn = await currentUser();
-    const holderEmail = signedIn?.email || String(body.contactEmail ?? "").trim();
-    const holderName = enrollHolderName(body);
-
     const timestamp = new Date().toISOString();
     const rows: unknown[][] = [];
     const resolved: {
@@ -184,24 +249,13 @@ export async function POST(req: NextRequest) {
       isMinor: boolean;
     }[] = [];
 
-    for (const p of incoming) {
-      const who = await resolveSubmissionParticipant({
-        signedInUserId: signedIn?.id ?? null,
-        participantId: p.participantId,
-        participant: {
-          name: p.name,
-          relationship: p.relationship,
-          isMinor: p.isMinor,
-        } as ParticipantInput,
-        holderName,
-        holderEmail,
-        holderPhone: body.contactPhone ? String(body.contactPhone) : null,
-        defaultName: String(p.name ?? body.participantName ?? "").trim(),
-      }).catch(() => null);
+    for (const [i, p] of incoming.entries()) {
+      const who = people[i];
 
       const playerName =
         who?.participantName || String(p.name ?? body.participantName ?? "");
-      const isMinor = p.isMinor === true;
+      // The server's own flag (see signupFacts above), never the request's.
+      const isMinor = facts.minors[i] === true;
 
       // Every value the request typed is written formula-safe (backlog
       // #33, #84); the columns and their order are unchanged.
@@ -209,19 +263,21 @@ export async function POST(req: NextRequest) {
         enrollmentSheetRow({
           timestamp,
           cohortId: body.cohortId,
-          program: body.program,
-          location: body.location,
+          // The block's own program, from its row (backlog #83): the
+          // request's `program` is never read.
+          program: programTitleFor(cohort),
+          location: blockLocationFor(cohort),
           playerName,
           dob: p.dob ?? body.participantDob,
           isMinor,
           contactEmail: body.contactEmail,
           contactPhone: body.contactPhone,
-          guardianName: body.guardianName,
-          guardianEmail: body.guardianEmail,
-          guardianPhone: body.guardianPhone,
+          guardianName: guardian.guardianName,
+          guardianEmail: guardian.guardianEmail,
+          guardianPhone: guardian.guardianPhone,
           consentSignedName: body.consentSignedName,
-          consentAgreedAt: body.consentAgreedAt,
-          waiverVersion: body.waiverVersion,
+          consentAgreedAt: consent.consentAgreedAt,
+          waiverVersion: consent.waiverVersion,
           accountEmail: who?.accountEmail ?? body.contactEmail,
           accountName: who?.accountName ?? holderName,
           relationship: who?.relationship,
@@ -248,9 +304,9 @@ export async function POST(req: NextRequest) {
     // address that already has an account is left exactly as it is, and the
     // answer never says which.
     if (!signedIn && holderEmail) {
-      const players = incoming.map((p) =>
+      const players = incoming.map((p, i) =>
         guestPlayer(
-          { name: p.name, relationship: p.relationship, isMinor: p.isMinor } as ParticipantInput,
+          { name: p.name, relationship: p.relationship, isMinor: facts.minors[i] === true } as ParticipantInput,
           { name: holderName, defaultName: String(p.name ?? body.participantName ?? "").trim() }
         )
       );

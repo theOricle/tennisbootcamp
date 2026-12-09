@@ -94,13 +94,12 @@ console.log("enrollmentSessionParams");
       cancelUrl: urls.cancelUrl,
       contactEmail: "player@example.com",
       supabaseEnrollmentId: "enr_1",
-      discountCents: 4000,
+      seatCreditCents: [2000, 2000],
       assessmentBookingId: "bk_1",
       assessmentBookingIds: ["bk_1", "bk_2"],
       participantIds: ["p_1", "p_2"],
       inviteId: INVITE_ID,
-    },
-    [{ coupon: "cpn_1" }]
+    }
   );
   const wire = JSON.stringify(params);
   check("token never appears in the Stripe request", wire.includes(TOKEN), false);
@@ -113,10 +112,12 @@ console.log("enrollmentSessionParams");
     `${ORIGIN}/enroll/coh_1/confirmed?row=12&players=2&invite=1`
   );
   check("currency unchanged", params.line_items?.[0]?.price_data?.currency, "cad");
-  check("unit amount unchanged", params.line_items?.[0]?.price_data?.unit_amount, 21000);
+  // Backlog #83: each seat's $20 is on its own line's price, and no coupon
+  // is made or sent.
+  check("unit amount: the price less that seat's $20", params.line_items?.[0]?.price_data?.unit_amount, 19000);
   check("quantity unchanged", params.line_items?.[0]?.quantity, 2);
-  check("discount clamp unchanged", params.metadata?.assessmentCreditCents, "4000");
-  check("discounts passed through", params.discounts, [{ coupon: "cpn_1" }]);
+  check("the $20s in metadata unchanged", params.metadata?.assessmentCreditCents, "4000");
+  check("no coupon is sent", "discounts" in params, false);
   check(
     "household metadata unchanged",
     [
@@ -221,10 +222,11 @@ console.log("inviteLinkFromMetadata (webhook linkage)");
     inviteLinkFromMetadata({ inviteId: INVITE_ID, inviteToken: "" }),
     { inviteId: INVITE_ID }
   );
+  // Backlog #39: the token read is gone; such a session links to nothing.
   check(
-    "session created before this deploy still links by its token",
+    "a token in metadata links to nothing any more",
     inviteLinkFromMetadata({ inviteToken: TOKEN }),
-    { legacyInviteToken: TOKEN }
+    {}
   );
   check(
     "id wins when both are present",

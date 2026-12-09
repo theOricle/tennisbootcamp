@@ -18,6 +18,7 @@ import {
   tierOverlapsRange,
 } from "@/lib/tiers";
 import { MAX_PARTICIPANTS_PER_ACCOUNT, normalizeParticipantName } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 
 // ─── Age fit ──────────────────────────────────────────────────────────────────
 
@@ -211,6 +212,65 @@ export function dobAgeError(
 ): string | null {
   if (!group || age === null || groupTakesExactAge(group, age)) return null;
   return `This group takes ages ${groupAgesLabel(group)}, so a player who is ${age} needs a different group. See the groups for their age below.`;
+}
+
+/**
+ * What is wrong with a player's date of birth for this group, in the words
+ * the sign-up page shows under the field, else null: none typed, not a date,
+ * or an exact age outside the group's ages. With no group (a program that
+ * runs no group bootcamps) there are no ages to hold anyone to. The page's
+ * step 2 and the sign-up routes read this one rule (backlog #16).
+ */
+export function dobIssue(
+  group: Pick<ProgramGroup, "ageMin" | "ageMax"> | null | undefined,
+  dob: string | null | undefined,
+  today: Date = new Date()
+): string | null {
+  const typed = typeof dob === "string" ? dob.trim() : "";
+  if (!typed) return FIELD_MESSAGES.dobMissing;
+  const age = computeAge(typed, today);
+  if (age === null) return FIELD_MESSAGES.dobInvalid;
+  // The exact age against the group's range (owner, 2026-10-12).
+  return dobAgeError(group, age);
+}
+
+/**
+ * Why this player cannot take a seat in this group by age, in the page's own
+ * words, else null (backlog #16). It is the sign-up page's rule and no other:
+ * a player on the account whose age band on file sits outside the group's
+ * ages is stopped with the line the page shows for a chosen player it has
+ * blocked; then the date of birth is held to the group's exact ages
+ * (dobIssue). The page's exceptions are kept as they are: a band that is not
+ * on file blocks nobody, and a block with no group has no ages. The page
+ * calls the two rules this is made of (ageBandBlock for the chooser, dobIssue
+ * for the field); the enroll, checkout and e-transfer routes call this.
+ */
+export function playerAgeRefusal(
+  group: Pick<ProgramGroup, "name" | "ageMin" | "ageMax"> | null | undefined,
+  player: { name?: string | null; ageBand?: AgeBand | null; dob?: string | null },
+  today: Date = new Date()
+): string | null {
+  const band = group ? ageBandBlock(group, player.ageBand) : null;
+  if (band) return pickedButBlockedIssue(player.name, band);
+  return dobIssue(group, player.dob, today);
+}
+
+/** Under the guardian's name field when a player is under 18 and it is blank. */
+export const GUARDIAN_NAME_MISSING = "Add the guardian's full name.";
+
+/**
+ * Whether a sign-up needs a parent or guardian (backlog #83): any player
+ * under 18, or, signed out on a youth group, always, since that group takes
+ * no one 18 or over (backlog #97). The page puts the guardian block on
+ * screen by it, and the routes keep or drop the guardian's details by it.
+ */
+export function signupNeedsGuardian(input: {
+  signedIn: boolean;
+  group: Pick<ProgramGroup, "ageMax"> | null | undefined;
+  /** Each player: under 18 or not. */
+  minors: readonly boolean[];
+}): boolean {
+  return (!input.signedIn && isYouthGroup(input.group)) || input.minors.some(Boolean);
 }
 
 /**
