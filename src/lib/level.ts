@@ -108,8 +108,8 @@ export function provisionalTierFor(value: string | null | undefined): Tier | nul
  * approval), while their provisional tier is Intermediate or Advanced, and
  * the catalog's exact level filter (owner, 2026-10-13) would leave that
  * group out. Their link carries the band alone, so every youth group lists.
- * Read by quizCatalogHref (the result's "Browse Programs") and the quiz flag
- * ("See your groups"); recommend.ts reads the same answers the same way.
+ * Read by quizCatalogHref (the result's "Browse Programs"); recommend.ts
+ * reads the same answers the same way.
  */
 export function catalogTierFor(
   ageBand: string | null | undefined,

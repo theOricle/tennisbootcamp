@@ -1105,6 +1105,7 @@ export function WhoIsThisFor({
       ? document.querySelector<HTMLElement>(`input[name="guest-${focusKey}-rel"]:checked`)
       : document.getElementById(`guest-${focusKey}-name`);
     target?.focus();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clears the one-time focus request once focus has moved
     setFocusKey(null);
   }, [focusKey, choiceFirst]);
 

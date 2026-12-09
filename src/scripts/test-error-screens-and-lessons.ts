@@ -137,6 +137,8 @@ function standInRouter(calls: string[]): AppRouterInstance {
     push: () => calls.push("push"),
     replace: () => calls.push("replace"),
     prefetch: () => calls.push("prefetch"),
+    // Next 16.5 added this field to the router's type; nothing here reads it.
+    bfcacheId: "stand-in",
   };
 }
 

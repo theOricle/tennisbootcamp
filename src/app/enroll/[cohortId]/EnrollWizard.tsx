@@ -1490,6 +1490,7 @@ export function EnrollWizard({
     if (!checkoutRes.ok) throw new Error("checkout");
     const { sessionUrl } = await checkoutRes.json();
     // Redirect to Stripe Checkout or confirmed page (mock)
+    // eslint-disable-next-line react-hooks/immutability -- runs from the form's submit, never during render
     window.location.href = sessionUrl;
   }
 
@@ -1606,6 +1607,7 @@ export function EnrollWizard({
       if (allPaid) params.set("paid", "1");
       if (row.rowNumber != null) params.set("row", String(row.rowNumber));
       if (inviteToken) params.set("invite", "1");
+      // eslint-disable-next-line react-hooks/immutability -- runs from the form's submit, never during render
       window.location.href = `/enroll/${cohort.id}/confirmed?${params.toString()}`;
     } catch (err) {
       reportError(err);

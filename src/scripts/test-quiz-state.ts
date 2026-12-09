@@ -4,9 +4,9 @@
 // enrollment — cover all contingencies"):
 //   1. one quiz-taken rule (src/lib/quizStatus.ts): the account's own data
 //      when signed in; signed out, every visitor reads as new (owner,
-//      2026-11-18: a browser cannot tell who is at it), so the device flag
-//      /api/intake still writes (a first-party cookie plus a localStorage
-//      mirror) decides nothing; every quiz prompt becomes a signed-in taker's
+//      2026-11-18: a browser cannot tell who is at it). The device flag is
+//      retired (backlog #73): nothing writes it, and its own tests live in
+//      test-quiz-flag-retired.ts; every quiz prompt becomes a signed-in taker's
 //      next step, a group card's button opens its block's sign-up page for
 //      everyone (backlog #85), and the already-taken panel lists the open
 //      blocks, never a dead end;
@@ -30,20 +30,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   ADD_PLAYER_LABEL,
   OPEN_DASHBOARD_LABEL,
-  QUIZ_FLAG_COOKIE,
-  QUIZ_FLAG_MAX_AGE_SECONDS,
   RETAKE_QUIZ_LABEL,
-  SEE_GROUPS_LABEL,
   accountQuizStatus,
-  decodeQuizFlag,
-  encodeQuizFlag,
-  matchedGroupsHref,
   playerTookQuiz,
-  quizFlagCookie,
-  quizFlagFor,
   quizNextStep,
   quizView,
-  readQuizFlagFromCookies,
   retakeQuizHref,
   type QuizView,
 } from "../lib/quizStatus";
@@ -103,24 +94,11 @@ const render = (el: React.ReactElement) => renderToStaticMarkup(el);
 // 1. The quiz-taken rule
 // ═══════════════════════════════════════════════════════════════════════════
 
-console.log("Device flag: encode and decode");
-check("a one-player flag round-trips", JSON.stringify(decodeQuizFlag(encodeQuizFlag({ playerCount: 1, ageBand: "junior", tierSlug: "novice" }))) === JSON.stringify({ playerCount: 1, ageBand: "junior", tierSlug: "novice" }));
-check("a household flag with no band round-trips", JSON.stringify(decodeQuizFlag(encodeQuizFlag({ playerCount: 2, ageBand: null, tierSlug: null }))) === JSON.stringify({ playerCount: 2, ageBand: null, tierSlug: null }));
-check("the value carries only vocabulary words and a count", encodeQuizFlag({ playerCount: 1, ageBand: "junior", tierSlug: "novice" }) === "v1.1.junior.novice");
-check("an unknown band or tier is dropped, never guessed", encodeQuizFlag({ playerCount: 1, ageBand: "toddler" as never, tierSlug: "grand-slam" }) === "v1.1..");
-check("a tampered value decodes to null", [decodeQuizFlag("v1.1.junior.<script>"), decodeQuizFlag("v2.1.junior.novice"), decodeQuizFlag("v1.0.."), decodeQuizFlag("v1.99.."), decodeQuizFlag(""), decodeQuizFlag(null)].every((x) => x === null));
-check("the count is capped at the account cap", decodeQuizFlag(encodeQuizFlag({ playerCount: 40, ageBand: null, tierSlug: null }))?.playerCount === MAX_PARTICIPANTS_PER_ACCOUNT);
-check("quizFlagFor maps the first player's self-estimate to a provisional tier (owner D4)", JSON.stringify(quizFlagFor({ playerCount: 1, ageBand: "teen", selfLevel: "rally" })) === JSON.stringify({ playerCount: 1, ageBand: "teen", tierSlug: "novice" }));
-check("quizFlagFor: Not sure and Prefer not to say name no tier", quizFlagFor({ playerCount: 1, ageBand: "adult", selfLevel: "unsure" }).tierSlug === null && quizFlagFor({ playerCount: 1, ageBand: "adult", selfLevel: "" }).tierSlug === null);
-check("quizFlagFor: a competitive or tournament junior or teen carries the band alone, so See your groups lists the High Performance Youth Bootcamp; an adult keeps the tier", quizFlagFor({ playerCount: 1, ageBand: "teen", selfLevel: "competitive" }).tierSlug === null && quizFlagFor({ playerCount: 1, ageBand: "junior", selfLevel: "elite" }).tierSlug === null && quizFlagFor({ playerCount: 1, ageBand: "adult", selfLevel: "competitive" }).tierSlug === "intermediate" && quizFlagFor({ playerCount: 1, ageBand: "adult", selfLevel: "elite" }).tierSlug === "advanced");
-check("the cookie is read from a document.cookie string", JSON.stringify(readQuizFlagFromCookies(`sb-x=1; ${QUIZ_FLAG_COOKIE}=v1.1.adult.intermediate; other=2`)) === JSON.stringify({ playerCount: 1, ageBand: "adult", tierSlug: "intermediate" }));
-check("no cookie reads as none", readQuizFlagFromCookies("sb-x=1") === null && readQuizFlagFromCookies(null) === null);
-{
-  const cookie = quizFlagCookie({ playerCount: 1, ageBand: "adult", tierSlug: null }, { secure: true });
-  check("the cookie is first-party, functional: a year, Lax, site-wide, never HttpOnly", cookie.name === QUIZ_FLAG_COOKIE && cookie.maxAge === QUIZ_FLAG_MAX_AGE_SECONDS && cookie.sameSite === "lax" && cookie.path === "/" && cookie.httpOnly === false && cookie.secure === true);
-  check("a year", QUIZ_FLAG_MAX_AGE_SECONDS === 60 * 60 * 24 * 365);
-}
-
+// Backlog #73: the device flag is retired. The thirteen checks that stood here
+// (the flag's encode and decode round-trips, its vocabulary-only value, the
+// tampered-value and count-cap rules, quizFlagFor's three tier rules, the
+// cookie reader's two, and the cookie's attributes and one-year life) left
+// with the code they pinned. What replaces them is test-quiz-flag-retired.ts.
 console.log("Signed in: the account's own data");
 check("a coach level counts as taken (placed players are never asked)", playerTookQuiz({ level: 3.5 }));
 check("a self-estimate counts, Prefer not to say included", playerTookQuiz({ level: null, self_level: "rally" }) && playerTookQuiz({ level: null, self_level: "" }));
@@ -133,12 +111,13 @@ check("a bare row (before 0009, never asked) is not taken", !playerTookQuiz({ le
   const child = { level: null, self_level: "new", age_band: "junior" };
   const taken = accountQuizStatus([holder, child]);
   check("a quiz taken for a child only counts for the household", taken.taken && taken.playerCount === 2);
-  // Re-pinned for backlog #111 (owner, 2026-11-30): no club is preselected, so the link names none; it read ?location=newtonbrook&….
-  check("…and the matched link follows the child's band and likely tier, with no club", taken.matchedHref === "/programs?age=junior&level=beginner");
-  const mixed = accountQuizStatus([{ ...child }, { level: null, self_level: "rally", age_band: "adult" }]);
-  check("two players on different bands link to the whole catalog", mixed.matchedHref === "/programs");
+  // Backlog #73: the two matchedHref checks here (the child's band and
+  // tier; mixed bands) left with the field, and the new-account check lost
+  // its matchedHref half: only the signed-out "See your groups" link read
+  // it, and that link is gone.
+  check("the status carries taken and the player count, nothing else", JSON.stringify(taken) === JSON.stringify({ taken: true, playerCount: 2 }));
   const nobody = accountQuizStatus([holder]);
-  check("an account that never took it reads as new (a guest enrollment)", !nobody.taken && nobody.matchedHref === "/programs");
+  check("an account that never took it reads as new (a guest enrollment)", !nobody.taken && nobody.playerCount === 1);
   check("an empty account reads as new", !accountQuizStatus([]).taken);
 }
 
@@ -147,17 +126,17 @@ check("a bare row (before 0009, never asked) is not taken", !playerTookQuiz({ le
 // whole catalog) left with the function. It turned the device flag into
 // "taken", and nothing may do that now: a browser cannot tell who is at it.
 // What replaces them is pinned under "Signed out: every visitor is new".
-console.log("Matched links (a signed-in taker's catalog link)");
-// Re-pinned for backlog #111: item N named the one club in every matched link; no group trains at a club by default now, so a club in the link would hide the planned groups.
-check("matched links name no club (owner, 2026-11-30)", matchedGroupsHref(null, null) === "/programs" && matchedGroupsHref("teen", "novice") === "/programs?age=teen&level=novice");
-
+// Backlog #73: "matched links name no club" left with matchedGroupsHref,
+// which only the retired "See your groups" link used. The quiz result's own
+// catalog link (quizCatalogHref) is pinned in test-five-levels.ts and
+// test-winter-place-and-times.ts.
 console.log("Signed out: every visitor is new (owner, 2026-11-18)");
 {
-  // A flag as /api/intake writes it for one adult beginner: before backlog
-  // #71 it made a signed-out browser read as a quiz-taker.
-  const adultFlag = decodeQuizFlag("v1.1.adult.beginner");
-  const flags = [adultFlag, { playerCount: 2, ageBand: null, tierSlug: null }, { playerCount: 1, ageBand: "junior" as const, tierSlug: "novice" }, null, undefined];
-  check("v1.1.adult.beginner is a real flag, so the check below is not passing on a value that decodes to nothing", JSON.stringify(adultFlag) === JSON.stringify({ playerCount: 1, ageBand: "adult", tierSlug: "beginner" }));
+  // What the retired flag once decoded to (backlog #73 removed the decoder,
+  // and with it the check that "v1.1.adult.beginner" decodes to a real flag):
+  // before backlog #71 a value like these made a signed-out browser read as
+  // a quiz-taker.
+  const flags = [{ playerCount: 1, ageBand: "adult", tierSlug: "beginner" }, { playerCount: 2, ageBand: null, tierSlug: null }, { playerCount: 1, ageBand: "junior" as const, tierSlug: "novice" }, null, undefined];
   check(
     "signed out, the quiz view is new whatever the flag holds: quizView takes no device input",
     flags.every((device) =>
@@ -165,7 +144,7 @@ console.log("Signed out: every visitor is new (owner, 2026-11-18)");
       quizView({ signedIn: false, account: null, device }).state === "new"
     )
   );
-  check("signed out, even an account status in memory makes no taker: nothing answers for a signed-out visitor", quizView({ signedIn: false, account: { taken: true, playerCount: 1, matchedHref: "/programs" } }).state === "new");
+  check("signed out, even an account status in memory makes no taker: nothing answers for a signed-out visitor", quizView({ signedIn: false, account: { taken: true, playerCount: 1 } }).state === "new");
   check("the server render is new too (signed out until the browser says otherwise): the visitor's quiz, never a flash", quizView({ signedIn: false, account: null }).state === "new");
   const statusSrc = read("src/lib/quizStatus.ts");
   const viewSrc = statusSrc.slice(at(statusSrc, "export function quizView("));
@@ -173,12 +152,13 @@ console.log("Signed out: every visitor is new (owner, 2026-11-18)");
 }
 
 console.log("Signed in: the account decides (unchanged)");
-const status = { taken: true, playerCount: 1, matchedHref: "/programs?age=adult" };
-check("signed out: See your groups, to the matched catalog (the step itself; no signed-out view reaches it now)", JSON.stringify(quizNextStep(status, false)) === JSON.stringify({ href: "/programs?age=adult", label: SEE_GROUPS_LABEL }));
-check("signed in: Open your dashboard", JSON.stringify(quizNextStep(status, true)) === JSON.stringify({ href: "/dashboard", label: OPEN_DASHBOARD_LABEL }));
-check("the labels are verb-first and one name per thing", SEE_GROUPS_LABEL === "See your groups" && OPEN_DASHBOARD_LABEL === "Open your dashboard" && RETAKE_QUIZ_LABEL === "Retake the quiz" && ADD_PLAYER_LABEL === "Add another player");
+const status = { taken: true, playerCount: 1 };
+// Backlog #73: "signed out: See your groups, to the matched catalog" left with quizNextStep's signed-out branch; no view could reach it since backlog #71.
+check("a quiz-taker's next step is the dashboard, and the step takes no signed-out input", JSON.stringify(quizNextStep()) === JSON.stringify({ href: "/dashboard", label: OPEN_DASHBOARD_LABEL }) && quizNextStep.length === 0);
+check("See your groups is no label any more", !read("src/lib/quizStatus.ts").includes("See your groups") && !read("src/lib/quizStatus.ts").includes("SEE_GROUPS_LABEL"));
+check("the labels are verb-first and one name per thing", OPEN_DASHBOARD_LABEL === "Open your dashboard" && RETAKE_QUIZ_LABEL === "Retake the quiz" && ADD_PLAYER_LABEL === "Add another player");
 check("signed in while the account read is in flight is unknown", quizView({ signedIn: true, account: null }).state === "unknown");
-check("signed in, the account decides: an account that never took it is new", quizView({ signedIn: true, account: { taken: false, playerCount: 1, matchedHref: "/programs" } }).state === "new");
+check("signed in, the account decides: an account that never took it is new", quizView({ signedIn: true, account: { taken: false, playerCount: 1 } }).state === "new");
 check("signed in and taken goes to the dashboard", (() => { const v = quizView({ signedIn: true, account: status }); return v.state === "taken" && v.signedIn && v.next.href === "/dashboard" && v.next.label === OPEN_DASHBOARD_LABEL; })());
 
 console.log("Retake the quiz opens the first step, not the already-taken panel");
@@ -335,7 +315,7 @@ check("quizAware=\"href\": the link keeps its own words, and only where it goes 
 check("no surface is left holding a Retake link component nobody renders", !read("src/components/quiz/QuizSwap.tsx").includes("RetakeQuizLink") && retakeQuizHref("/intake") === "/intake?retake=1");
 {
   const ssr = render(createElement(TrackedButton, { href: "/intake", track: "quiz", source: "test", variant: "primary" }, QUIZ_CTA_LABEL));
-  check("the server render is the visitor's quiz: href and label", ssr.includes('href="/intake"') && ssr.includes(QUIZ_CTA_LABEL) && !ssr.includes(SEE_GROUPS_LABEL));
+  check("the server render is the visitor's quiz: href and label", ssr.includes('href="/intake"') && ssr.includes(QUIZ_CTA_LABEL) && !ssr.includes("See your groups"));
 }
 const hook = read("src/lib/useQuizStatus.ts");
 // Re-pinned for backlog #71: the hook read the flag (cookie, then the
@@ -343,22 +323,27 @@ const hook = read("src/lib/useQuizStatus.ts");
 // It reads neither now; signed out is new whatever the browser holds.
 check("the hook reads no device flag: no cookie read, no stored value, no store subscription", !hook.includes("useSyncExternalStore") && !hook.includes("localStorage.getItem") && !hook.includes("document.cookie.split") && !hook.includes("decodeQuizFlag") && hook.includes("return quizView({ signedIn, account: signedIn ? account : null });"));
 check("the hook reads the account once per page, only when signed in, and never statically imports the SDK", hook.includes('fetch("/api/quiz-status"') && hook.includes("if (!signedIn) return;") && !/^import[^\n]*from "@\/lib\/supabase\/browser";/m.test(hook));
-// The writes stay (owner, 2026-11-18: listed in the pull request for a later
-// item): the hook's mirror into localStorage, and the route's cookie below.
-check("rememberQuizTaken still mirrors the route's cookie (a write nothing reads) and wakes every island", hook.includes("export function rememberQuizTaken") && hook.includes("readQuizFlagFromCookies(") && hook.includes("localStorage.setItem(QUIZ_FLAG_COOKIE") && hook.includes("notify();"));
+// Re-pinned for backlog #73: it read "rememberQuizTaken still mirrors the
+// route's cookie (a write nothing reads) and wakes every island". The mirror
+// is gone; the wake stays.
+{
+  const remember = hook.slice(at(hook, "export function rememberQuizTaken"));
+  check("rememberQuizTaken wakes every island and writes nothing", remember.includes("export function rememberQuizTaken(): void") && remember.includes("resetAccountStatus();") && remember.includes("notify();") && !/document\.cookie|localStorage|setItem/.test(remember.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")));
+}
 const statusRoute = read("src/app/api/quiz-status/route.ts");
 check("/api/quiz-status reads the account's players under the session and applies the one rule", statusRoute.includes("listParticipantsForAccount(user.id, supabase)") && statusRoute.includes("accountQuizStatus(players)") && statusRoute.includes("no-store"));
 
-console.log("The flag is set by /api/intake only on a written submission");
+console.log("/api/intake sets no quiz cookie (backlog #73)");
 const intakeRoute = read("src/app/api/intake/route.ts");
 const drop = intakeRoute.slice(at(intakeRoute, 'decision.action === "drop"'), at(intakeRoute, 'decision.action === "reject"'));
-check("a bot drop answers ok with no cookie", drop.includes("NextResponse.json({ ok: true })") && !drop.includes("quizFlagCookie"));
-check("the cookie is set after the Sheet append, on the real response", at(intakeRoute, "res.cookies.set(") > at(intakeRoute, "sheets.spreadsheets.values.append(") && intakeRoute.includes("quizFlagCookie(") && intakeRoute.includes("quizFlagFor({ playerCount: rows.length, ageBand: body.ageBand, selfLevel: body.level })"));
+check("a bot drop answers ok with no cookie", drop.includes("NextResponse.json({ ok: true })") && !drop.includes("cookies"));
+// Re-pinned for backlog #73: it read "the cookie is set after the Sheet append, on the real response".
+check("the route sets no cookie at all, and still answers after the Sheet append", !/cookies\.set|quizFlag|tb_quiz|Set-Cookie/.test(intakeRoute) && at(intakeRoute, "const res = signedIn") > at(intakeRoute, "sheets.spreadsheets.values.append("));
 check("the Sheet contract is untouched", intakeRoute.includes("buildIntakeRow(") && intakeRoute.includes("INTAKE_APPEND_RANGE_ALL") && read("src/lib/intakeRow.ts") === read("src/lib/intakeRow.ts"));
 const intakePage = read("src/app/intake/page.tsx");
 // The ok check throws through submitFailure since backlog #84 (review fix 8:
 // a refused try shows the route's own line); it still comes first.
-check("the quiz mirrors the flag after the route answered ok", at(intakePage, "rememberQuizTaken();") > at(intakePage, "if (!res.ok) throw await submitFailure(res);"));
+check("the quiz wakes the chrome after the route answered ok", at(intakePage, "rememberQuizTaken();") > at(intakePage, "if (!res.ok) throw await submitFailure(res);"));
 // Re-pinned for backlog #71: the panel's quiz-aware button read "See your
 // groups" for a signed-out browser that had sent the quiz. Only a signed-in
 // taker sees the panel now, so it reads "Open your dashboard".
@@ -408,7 +393,7 @@ check("the side line: the lead and the quiz link for a visitor; for a taker, the
 check("the lead-ins", QUIZ_SIDE_LEAD === "Not sure which group?" && QUIZ_TAKEN_LEAD === "Your quiz answers are in.");
 {
   const ssr = render(createElement(QuizSideLine, { source: "test" }));
-  check("the side line's server render is the visitor's", /Not sure which group\? <a [^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>/.test(ssr) && !ssr.includes("Your quiz answers are in") && !ssr.includes(SEE_GROUPS_LABEL));
+  check("the side line's server render is the visitor's", /Not sure which group\? <a [^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>/.test(ssr) && !ssr.includes("Your quiz answers are in") && !ssr.includes("See your groups"));
   const forProgram = render(createElement(QuizSideLine, { source: "test", quizHref: "/intake?program=bootcamps" }));
   check("on a program page the side line carries the program", forProgram.includes('href="/intake?program=bootcamps"'));
   const action = render(createElement(MainAction, { source: "test" }));
@@ -471,7 +456,7 @@ const login = read("src/app/login/page.tsx");
   check("login: the page reads no flag (no cookie, no stored value)", !/tb_quiz|QUIZ_FLAG_COOKIE|QuizFlag|localStorage|document\.cookie/.test(login));
   // The two rules pinned above, over every view the hook returns.
   const lines = (v: QuizView) => [v.state !== "taken" ? "quiz" : "", !v.signedIn || v.state === "taken" ? "hint" : ""].filter(Boolean).join("+");
-  const devices = [decodeQuizFlag("v1.1.adult.beginner"), { playerCount: 2, ageBand: null, tierSlug: null }, null, undefined];
+  const devices = [{ playerCount: 1, ageBand: "adult", tierSlug: "beginner" }, { playerCount: 2, ageBand: null, tierSlug: null }, null, undefined];
   check(
     "login, signed out, with or without the flag: New here? and the hint, both",
     lines(quizView({ signedIn: false, account: null })) === "quiz+hint" &&
@@ -483,7 +468,7 @@ const login = read("src/app/login/page.tsx");
   check(
     "login, signed in, as before: the hint alone with quiz answers on file; New here? alone with none, and while the account is read",
     lines(quizView({ signedIn: true, account: status })) === "hint" &&
-      lines(quizView({ signedIn: true, account: { taken: false, playerCount: 1, matchedHref: "/programs" } })) === "quiz" &&
+      lines(quizView({ signedIn: true, account: { taken: false, playerCount: 1 } })) === "quiz" &&
       lines(quizView({ signedIn: true, account: null })) === "quiz"
   );
 }
@@ -492,7 +477,8 @@ check("enroll gates are quiz-aware", (read("src/app/enroll/[cohortId]/page.tsx")
 const dashView = read("src/app/dashboard/DashboardView.tsx");
 check("dashboard: a taker keeps Add another player and Retake the quiz; an account that never took it is offered it", dashView.includes('href="/intake?add=1"') && dashView.includes('href="/intake?retake=1"') && dashView.includes("Not placed yet? Take the 2-minute quiz") && read("src/app/dashboard/page.tsx").includes("quizTaken={accountQuizStatus(players).taken}"));
 check("dashboard: still one primary", (dashView.match(/<Button href=/g) ?? []).length === 1 && dashView.includes("{step.primary && <Button href={step.primary.href}>{step.primary.label}</Button>}") && (dashView.match(/<Button /g) ?? []).length === 1 + (dashView.match(/<Button variant="secondary"/g) ?? []).length);
-check("the privacy policy names the cookie: first-party, what it holds, a year, how to clear it", read("src/app/legal/privacy/page.tsx").includes("first-party cookie") && /holds no name or email/.test(read("src/app/legal/privacy/page.tsx").replace(/\s+/g, " ")) && read("src/app/legal/privacy/page.tsx").includes("kept for a year") && read("src/app/legal/privacy/page.tsx").includes("Clearing your") && read("src/app/legal/privacy/page.tsx").includes('EFFECTIVE_DATE = "October 12, 2026"'));
+// Re-pinned for backlog #73: it read "the privacy policy names the cookie: first-party, what it holds, a year, how to clear it". The page's new words are pinned in test-quiz-flag-retired.ts.
+check("the privacy policy no longer describes a quiz cookie", !/first-party cookie|kept for a year|holds no name or email/.test(read("src/app/legal/privacy/page.tsx").replace(/\s+/g, " ")) && read("src/app/legal/privacy/page.tsx").includes("Clearing your"));
 
 console.log("Who is this for? — the chooser");
 const chooser = read("src/components/participants/WhoIsThisFor.tsx");
