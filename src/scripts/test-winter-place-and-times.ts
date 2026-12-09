@@ -351,7 +351,8 @@ async function main() {
   const atClub = booking("Newtonbrook Tennis Club, court 2");
   check("a slot at the club: its label, and the club-membership line (neutral, D19)", atClub.text.includes("Where: Newtonbrook Tennis Club, court 2") && atClub.text.includes("Court details and any club requirements are confirmed in your booking email.") && atClub.html.includes("Court details and any club requirements"));
   process.env.NEXT_PUBLIC_CLUB_GUEST_OK = "false";
-  check("the flag's variants name the club's fall season, so they show only for a slot at that club", booking("Newtonbrook Tennis Club, court 2").text.includes("$100 until November") && !booking("Court 4").text.includes("$100") && !booking(null).text.includes("$100") && MEMBERSHIP_CLUB_ID === CLUB.id && membershipNoteFor(null) === null);
+  // Re-pinned for backlog #48/#49: the variants read "$100 until November"; the fee is per season, with no month.
+  check("the flag's variants name the club's season fee, with no month, so they show only for a slot at that club", booking("Newtonbrook Tennis Club, court 2").text.includes("$100 a season") && !/November|until/.test(membershipNoteFor({ id: MEMBERSHIP_CLUB_ID }) ?? "") && !booking("Court 4").text.includes("$100") && !booking(null).text.includes("$100") && MEMBERSHIP_CLUB_ID === CLUB.id && membershipNoteFor(null) === null);
   if (flag === undefined) delete process.env.NEXT_PUBLIC_CLUB_GUEST_OK;
   else process.env.NEXT_PUBLIC_CLUB_GUEST_OK = flag;
   check("the booking page and the dashboard show a slot's label only when there is one, and name no club", read("src/app/assessment/book/page.tsx").includes("{b.locationLabel && (") && read("src/lib/dashboardCalm.ts").includes('["20 minutes on court", b.locationLabel].filter(Boolean)') && read("src/lib/dashboardState.ts").includes("booking.locationLabel ? `, ${booking.locationLabel}` : \"\"") && !/locationForCohort|locations\b/.test(read("src/lib/assessments.ts")));

@@ -9,7 +9,7 @@
 //   "false"      → Variant B (members only, even for assessments)
 //
 // The lines are about one club, Newtonbrook Tennis Club (owner, 2026-10-12;
-// src/content/locations.ts), and its fall season ("$100 until November").
+// src/content/locations.ts), and its season membership ("$100 a season").
 // Since the owner's word of 2026-11-30 no group trains there by default: a
 // place comes only from a block the coach opens. So the lines show only for
 // a block (or an assessment slot) whose place is that club, and nowhere else
@@ -26,10 +26,10 @@ const NEUTRAL =
   "Court details and any club requirements are confirmed in your booking email.";
 
 const VARIANT_A =
-  "No membership needed for your assessment. When you join a program, the club asks for a season membership — $100 until November, paid directly to the club — which also gives you court access all season.";
+  "No membership needed for your assessment. When you join a program, the club asks for a season membership — $100 a season, paid directly to the club — which also gives you court access all season.";
 
 const VARIANT_B =
-  "The club hosting us asks that every player on court holds a season membership — $100 until November, paid directly to the club. It covers your assessment, your program, and open court access all season.";
+  "The club hosting us asks that every player on court holds a season membership — $100 a season, paid directly to the club. It covers your assessment, your program, and open court access all season.";
 
 /** The line the flag chooses. Read only through membershipNoteFor, so it never shows without its club. */
 function flagLine(): string {
