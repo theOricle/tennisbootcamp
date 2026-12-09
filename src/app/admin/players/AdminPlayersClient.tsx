@@ -410,6 +410,7 @@ export function AdminPlayersClient() {
   }, [view, sort, dir]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- refresh() sets state only once its read returns
     refresh();
   }, [refresh]);
 

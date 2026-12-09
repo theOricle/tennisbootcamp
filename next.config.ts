@@ -55,6 +55,9 @@ export const IMAGE_CACHE_TTL_SECONDS = 60 * 60 * 24 * 31;
 const nextConfig: NextConfig = {
   // No "X-Powered-By: Next.js" banner (audit L26).
   poweredByHeader: false,
+  // next dev writes no AGENTS.md: agents here follow CLAUDE.md, not Next's agent rules or upgrade reminders.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   images: {
     // AVIF first, then WebP (audit L24).
     formats: ["image/avif", "image/webp"],

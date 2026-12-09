@@ -84,7 +84,7 @@ import {
 import { cohortWhereLine } from "../lib/locationCatalog";
 import { EMPTY_QUERY, catalogLocations, effectiveCatalogQuery, filterGroups } from "../lib/programFilters";
 import { groupSummaryLine, matchGroupsLabel, recommendPrograms, recommendationHref, type IntakeFormSnapshot } from "../lib/recommend";
-import { matchedGroupsHref } from "../lib/quizStatus";
+import { quizCatalogHref } from "../lib/programFilters";
 import { rightGroupHref } from "../lib/enrollPlayers";
 import { emailGroup } from "../lib/groupForEmail";
 import { buildBookingConfirmationEmail, buildCohortInviteEmail } from "../lib/emailBodies";
@@ -377,7 +377,7 @@ async function main() {
   check("each group line on the result: the days and times to be announced, then the ages", recs.flatMap((r) => r.groups).filter((g) => g.status !== "arranged").every((g) => groupSummaryLine(g).startsWith(`${TIMES_TO_BE_ANNOUNCED} · Ages `)));
   const one = recommendPrograms(players[3])[0];
   check("one fitting group still reads Group and links to its card", matchGroupsLabel(one.groups) === "Group" && recommendationHref(one) === "/programs/bootcamps#adult-newer");
-  check("the quiz-taker's links name no club, so no planned group is hidden", matchedGroupsHref("junior", "beginner") === "/programs?age=junior&level=beginner" && rightGroupHref("teen") === "/programs?age=teen");
+  check("the quiz-taker's links name no club, so no planned group is hidden", quizCatalogHref("junior", "new") === "/programs?age=junior&level=beginner" && rightGroupHref("teen") === "/programs?age=teen");
   check("a block's real days still count where they did: the signed-in lists show its card with its own days", signedInOpenCards(groupCards(programGroups, [named])).map((c) => c.block?.days).join() === "Saturdays 12–1pm");
   const intake = read("src/app/intake/page.tsx");
   check("the availability hint says the class days and times are not set, and the week runs Monday first", QUIZ_AVAILABILITY_HINT === "Class days and times aren't set yet." && intake.includes("{AVAILABILITY_HINT}") && !intake.includes("weekendFirst") && !intake.includes("Classes run on Saturdays and Sundays"));
