@@ -24,8 +24,10 @@
 //      the dashboard's list, with and without open blocks, never a
 //      by-approval block, both for the household's ages only; with none
 //      listed, the line that is true (no group has dates yet, or none with
-//      dates is open to them); the next step that names the groups below
-//      only when there are some; no suggestion that repeats a listed block;
+//      dates is open to them); the quiz's panel reads the same with every
+//      listed block full, since it goes by whether a card takes enrollment
+//      (backlog #118); the next step that names the groups below only when
+//      there are some; no suggestion that repeats a listed block;
 //   5. the pages' headings (groups counted once, whatever their blocks),
 //      counts, day lists, prices and "next starts" lines, read from the
 //      cards they show.
@@ -59,6 +61,7 @@ import {
   blockFacts,
   blockLevel,
   blockPrice,
+  cardTakesEnrollment,
   cardsDaysLabel,
   cardsHeading,
   cardsLevelTags,
@@ -356,6 +359,35 @@ console.log("Signed in: the open blocks, never a by-approval one, or one plain l
   check("…and with blocks open for other ages only, the panel says none is open to them", adultsNoFit.includes(`>${noOpenGroupLine("you")}</p>`) && !adultsNoFit.includes(NO_DATES_LINE) && !adultsNoFit.includes("<article") && /<a [^>]*href="\/programs"[^>]*>Browse Programs<\/a>/.test(adultsNoFit));
   check("…a link to the groups, and the dashboard button the one lime action", /<a [^>]*href="\/programs"[^>]*>Browse Programs<\/a>/.test(noBlocks) && lime(linkTo(noBlocks, "/intake")));
   check("…promising nothing the site does not do: no email when a block opens", !/email|notify|tell you|we&#x27;ll|we will|let you know/i.test(words(noBlocks).replace("Retake the quiz", "")));
+
+  // Backlog #118: the panel decides its line, its width and its button style
+  // by whether a listed card takes enrollment (cardTakesEnrollment), the rule
+  // the dashboard's next step reads, never by whether one is listed: a Full
+  // card alone is nothing to pick. The seats stand in for the seat read.
+  const fullBeg = block({ id: "full-beg" });
+  const fullInt = block({ id: "full-int", levelMin: 3, levelMax: 3.5, sessions: [{ day: "Sun", start: "17:00", end: "18:00" }] });
+  const withSeats = block({ id: "seats-int", levelMin: 3, levelMax: 3.5, sessions: [{ day: "Sun", start: "17:00", end: "18:00" }] });
+  const layoutCards = (blocks: Cohort[], seats: Record<string, number>) => openBlockCards(groupCards(programGroups, blocks, seats));
+  const allFullCards = layoutCards([fullBeg, fullInt], { "full-beg": 0, "full-int": 0 });
+  check("every listed block full: both cards are listed and neither takes enrollment (the state this guards)", accountOpenCards(allFullCards, { enrolledCohortIds: [], players: [] }).length === 2 && !allFullCards.some(cardTakesEnrollment));
+  const allFull = panel(allFullCards);
+  check(
+    "all blocks full: the screen reads as with none listed: its card, its sentence, the line that none with dates is open to them, and Browse Programs",
+    allFull.includes("md:rounded-3xl") && allFull.includes("max-w-2xl") && allFull.includes("There is nothing else you need to do unless something changed.") && allFull.includes(`>${noOpenGroupLine("you")}</p>`) && !allFull.includes(NO_DATES_LINE) && /<a [^>]*href="\/programs"[^>]*>Browse Programs<\/a>/.test(allFull)
+  );
+  check("…never the enroll-now line, Groups with dates or a Full card inside the panel's card", !allFull.includes(twoPathsLine("you")) && !allFull.includes(OPEN_GROUPS_HEADING) && !allFull.includes("<article") && !allFull.includes(">Full</span>") && !allFull.includes("max-w-4xl"));
+  check("…and the dashboard button is its one lime action", lime(linkTo(allFull, "/intake")) && (allFull.match(/<a [^>]*>/g) ?? []).filter(lime).length === 1);
+  check("…a household reads its own line", panel(allFullCards, 2).includes(`>${noOpenGroupLine("your players")}</p>`));
+  const mixedSeats = panel(layoutCards([fullBeg, withSeats], { "full-beg": 0, "seats-int": 5 }));
+  check(
+    "one full and one with seats: the two paths, Groups with dates and both cards, Enroll on the one with seats and Notify me on the full one",
+    mixedSeats.includes(`>${twoPathsLine("you")}</p>`) && mixedSeats.includes(`>${OPEN_GROUPS_HEADING}</h2>`) && count(mixedSeats, "<article") === 2 && lime(linkTo(mixedSeats, "/enroll/seats-int")) && />Enroll</.test(linkTo(mixedSeats, "/enroll/seats-int")) && !mixedSeats.includes("/enroll/full-beg") && mixedSeats.includes(">Full</span>") && />Notify me</.test(mixedSeats)
+  );
+  check("…the dashboard button an outline beside them, at the cards' width, with no card of the panel's own", !lime(linkTo(mixedSeats, "/intake")) && mixedSeats.includes("max-w-4xl") && !mixedSeats.includes("md:rounded-3xl") && !/nothing else you need to do/.test(mixedSeats));
+  const noneOpen = panel(layoutCards([], {}));
+  check("none: no block at all, No group has dates yet, in the panel's card, with the dashboard button lime", noneOpen.includes(`>${NO_DATES_LINE}</p>`) && noneOpen.includes("md:rounded-3xl") && !noneOpen.includes(twoPathsLine("you")) && !noneOpen.includes("<article") && lime(linkTo(noneOpen, "/intake")));
+  const panelRule = read("src/components/quiz/AlreadyTakenPanel.tsx");
+  check("the panel reads the dashboard's rule, not the list's length", panelRule.includes("const anyEnrollable = open.some(cardTakesEnrollment);") && !panelRule.includes("open.length > 0") && read("src/app/dashboard/page.tsx").includes("groupsBelow: openGroups.some(cardTakesEnrollment),"));
 
   // The dashboard's list, as the dashboard draws it (quiet: its one primary is the next step).
   const dash = render(createElement(OpenGroupsList, { cards: all, quiet: true }));

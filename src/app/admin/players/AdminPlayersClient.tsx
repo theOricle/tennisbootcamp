@@ -59,7 +59,7 @@ const VIEW_LABELS: Record<View, string> = {
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
-  "placeholder:text-white/45 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
+  "placeholder:text-white/50 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
 
 const chipClass = (active: boolean) =>
   `min-h-[44px] shrink-0 snap-start rounded-full px-4 text-sm font-semibold transition ${

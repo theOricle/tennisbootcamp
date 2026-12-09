@@ -34,7 +34,7 @@ const LOCATION_HELP = `Players and parents see this on the group's card, its sig
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
-  "placeholder:text-white/45 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
+  "placeholder:text-white/50 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
 
 // The level band stays numeric; tier names are display only (LEVEL_OPTIONS
 // reads "3.0 · Intermediate", audit M29).

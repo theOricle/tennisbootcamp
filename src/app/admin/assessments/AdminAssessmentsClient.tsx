@@ -104,7 +104,7 @@ function fmtDate(dateStr: string): string {
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
-  "placeholder:text-white/45 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
+  "placeholder:text-white/50 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
 
 const STATUS_STYLE: Record<string, string> = {
   pending: "bg-amber-400/15 text-amber-200",
