@@ -15,7 +15,16 @@ import {
   COHORT_WEEKS_WORD,
   GROUP_MAX_PLAYERS,
   numberInWords,
+  programGroups,
 } from "@/content/programs";
+import { getPublicCohorts } from "@/lib/cohortsDb";
+import { readBlockSeats } from "@/lib/groupSeats";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
+
+// Incremental static regeneration, as home: the closing's line reads whether
+// a block is open (backlog #115), so the page is rebuilt at most once a
+// minute, and at once when a cohort changes (src/lib/cohortRevalidate.ts).
+export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: "About",
@@ -29,7 +38,13 @@ export const metadata: Metadata = {
  */
 const TITLE_SENTENCE = "inline-block";
 
-export default function AboutPage() {
+export default async function AboutPage() {
+  // Whether any group has a block open to join, read as /programs reads it,
+  // the blocks and then their seats, so a full block does not count: the
+  // closing says "Groups are open to join." only then (backlog #115).
+  const publicCohorts = await getPublicCohorts();
+  const seats = await readBlockSeats(publicCohorts);
+  const open = anyBlockOpenToJoin(groupCards(programGroups, publicCohorts, seats));
   return (
     <main>
       {/* ── Hero ──────────────────────────────────────────────────────────── */}
@@ -176,11 +191,12 @@ export default function AboutPage() {
 
       {/* ── Closing CTA: the main action (owner, 2026-11-16) ─────────────────
           The lime main button and the quiz as a side line, the same
-          closing as the home page and the program pages. A quiz-taker's side
-          line reads their next step (owner, 2026-10-12). */}
+          closing as the home page and the program pages, its line true to
+          whether a block is open. A quiz-taker's side line reads their next
+          step (owner, 2026-10-12). */}
       <div className="border-t border-white/10">
         <Container className="py-16">
-          <JoinClosing source="about-closing" />
+          <JoinClosing source="about-closing" open={open} />
         </Container>
       </div>
     </main>

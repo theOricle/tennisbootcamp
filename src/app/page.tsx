@@ -10,14 +10,17 @@ import { EventsList } from "@/components/sections/EventsList";
 import { JoinClosing } from "@/components/sections/JoinClosing";
 import { Container } from "@/components/layout/Container";
 
-import { listedPrograms } from "@/content/programs";
+import { listedPrograms, programGroups } from "@/content/programs";
 import { events } from "@/content/events";
 import { SITE_DESCRIPTION } from "@/content/site";
+import { getPublicCohorts } from "@/lib/cohortsDb";
+import { readBlockSeats } from "@/lib/groupSeats";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
 
 // Incremental static regeneration (audit M39), at the catalog's cadence: the
 // admin's cohort actions revalidate this page with /programs
-// (src/lib/cohortRevalidate.ts), so a line that reads a cohort can return
-// here without a second setting.
+// (src/lib/cohortRevalidate.ts), so the closing's line, which reads whether
+// a block is open, follows a change within the minute, or at once.
 export const revalidate = 60;
 
 export const metadata: Metadata = {
@@ -26,10 +29,18 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
 
-export default function HomePage() {
+export default async function HomePage() {
   // No section for events that don't exist yet (audit M6): it returns with
   // the first real entry in src/content/events.ts.
   const hasRealEvents = events.some((e) => !e.placeholder);
+  // Whether any group has a block open to join, read as /programs reads it
+  // (backlog #115): the blocks, then their seats, so a full block does not
+  // count. The closing says "Groups are open to join." only then. One read
+  // of each on the server per rebuild, and no seat read while no block is
+  // open; nothing is fetched in the browser.
+  const publicCohorts = await getPublicCohorts();
+  const seats = await readBlockSeats(publicCohorts);
+  const open = anyBlockOpenToJoin(groupCards(programGroups, publicCohorts, seats));
 
   return (
     <main className="min-h-screen bg-[#061427] text-white">
@@ -56,7 +67,7 @@ export default function HomePage() {
         <HowJoiningWorks />
         <WhereAndWho />
         {hasRealEvents && <EventsList events={events} title="Upcoming Events" />}
-        <JoinClosing source="home-closing" />
+        <JoinClosing source="home-closing" open={open} />
       </Container>
     </main>
   );
