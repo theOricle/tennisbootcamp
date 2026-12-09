@@ -1,11 +1,15 @@
 "use client";
 
+import { useErrorReport } from "@/lib/browserErrorReport";
+
 // The whole-site error screen. It replaces the root layout, so it has no
 // header or footer and draws itself with inline styles. Its button reloads
 // the page, which asks the server for everything again, and its text ends
 // with the error screen's way to reach us (backlog #103): reset() alone
-// redrew from what the browser already held.
-export default function GlobalError() {
+// redrew from what the browser already held. It sends one report to the
+// error log each time it shows (backlog #117).
+export default function GlobalError({ error }: { error: Error & { digest?: string } }) {
+  useErrorReport(error, "site");
   return (
     <html lang="en">
       <body style={{ margin: 0, background: "#061427" }}>
