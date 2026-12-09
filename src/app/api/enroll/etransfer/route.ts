@@ -59,6 +59,14 @@ import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { etransferTally, type EtransferPlayerOutcome } from "@/lib/etransferHandoff";
+import {
+  agreementHeldResponse,
+  agreementSettingsMissing,
+  ensureEnrollmentAgreement,
+  etransferAgreementCreditCents,
+  routeAgreementTerms,
+} from "@/lib/agreementSend";
+import { enrollHolderName } from "@/lib/guestAccount";
 
 // "I've sent it" on an e-transfer cohort (backlog #12). Mirrors what the card
 // path does at checkout — Supabase enrollment row + activation link — but no
@@ -68,6 +76,15 @@ import { etransferTally, type EtransferPlayerOutcome } from "@/lib/etransferHand
 // count "paid"). The row is resolved server-side by cohort + contact email —
 // a client-supplied row number is never trusted to address the Sheet.
 // /api/checkout is untouched; card stays available.
+//
+// The written agreement comes first (backlog #2b). The sign-up page shows
+// the amount, the address and the message only after this route has answered
+// a request with `stage: "agreement"`: that stage runs every check below up
+// to the seat count, sends the agreement email to the account holder (once
+// per sign-up) and records nothing else, no hold, no invite row, no Sheet
+// write. "I've sent it" (no stage) runs the same step before its hold, so a
+// request sent past the page is never told the details, or emailed them,
+// without an accepted agreement either.
 
 // Neither type carries an under-18 flag, and the body's program title is
 // not read (backlog #83): both come from the server's own records.
@@ -86,6 +103,8 @@ type EnrollmentMeta = {
   guardianEmail?: string;
   guardianPhone?: string;
   consentSignedName?: string;
+  /** The account holder's name as the page asked it; the agreement email greets and names them by it. */
+  accountName?: string;
   /** Whether the family ticked the agreement: the one consent fact a request decides. */
   consentAgreed?: boolean;
   /** Sent by an older page; read only as a tick, never as the time. */
@@ -128,6 +147,8 @@ export async function POST(req: NextRequest) {
       inviteToken?: string;
       enrollmentMeta?: EnrollmentMeta;
     } = body;
+    // The page's first call: email the agreement, record nothing else.
+    const agreementOnly = body.stage === "agreement";
 
     if (!cohortId || !enrollmentMeta?.contactEmail) {
       return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
@@ -252,6 +273,21 @@ export async function POST(req: NextRequest) {
     // The rest of the row is the server's own too (consentKept): only
     // whether the family ticked the box is read from the request.
     const consent = consentKept(enrollmentMeta);
+    // No agreement without the family's tick (backlog #2b): a request that
+    // records no consent is refused with the page's own line, before any
+    // hold, invite row, email or Sheet write. The page always sends the
+    // tick, so it is never refused here. The try is given back.
+    if (!consent.consentAgreedAt) {
+      await ticket.release();
+      return NextResponse.json({ error: FIELD_MESSAGES.consentMissing }, { status: 400 });
+    }
+    // The agreement names the supplier by address and phone. While either
+    // setting is missing no agreement can go, so payment waits here, before
+    // any hold or row: the page shows the line with "Try again".
+    if (agreementSettingsMissing()) {
+      await ticket.release();
+      return agreementHeldResponse();
+    }
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // (or the invite below) the property of the account that exists for it.
@@ -282,6 +318,51 @@ export async function POST(req: NextRequest) {
     // the records could not be reached, so try again.
     const playerSeatKeys = seatKeys(players);
     const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
+
+    // The written agreement, before anything about paying is shown, emailed
+    // or recorded (backlog #2b): one per sign-up, to the account holder,
+    // with the block's own terms and the total the page shows. Only when the
+    // mail service accepted it (now, or for this sign-up before) does the
+    // route go on. Refused, nothing has been held or written: the try is
+    // given back and the page holds the payment step with "Try again".
+    const agreementFor = (creditCents: number) =>
+      cohort
+        ? ensureEnrollmentAgreement({
+            cohort,
+            to: String(enrollmentMeta.contactEmail).trim(),
+            terms: routeAgreementTerms({
+              cohort,
+              players: players.map((p) => p.name ?? enrollmentMeta.participantName),
+              holderName: enrollHolderName({ accountName: enrollmentMeta.accountName, guardianName: guardian.guardianName }),
+              holderEmail: String(enrollmentMeta.contactEmail).trim(),
+              guardianName: guardian.guardianName,
+              signedName: enrollmentMeta.consentSignedName,
+              creditCents,
+            }),
+          })
+        : Promise.resolve({ status: "skipped" as const });
+    const quotedCreditCents = cohort
+      ? await etransferAgreementCreditCents({
+          cohort,
+          email: String(enrollmentMeta.contactEmail),
+          signedInId: signedIn?.id ?? null,
+          players,
+          seatKeys: playerSeatKeys,
+          invite: claimedInvite(gate.lookup),
+        })
+      : 0;
+    const agreement = await agreementFor(quotedCreditCents);
+    if (agreement.status === "held") {
+      await ticket.release();
+      return agreementHeldResponse();
+    }
+    if (agreementOnly) {
+      // The page may now show the e-transfer details. `agreement` says
+      // whether an email went ("sent", "already") or was skipped (no email
+      // key, local): the page says "We emailed your written agreement" only
+      // when one did.
+      return NextResponse.json({ ok: true, agreement: agreement.status });
+    }
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
     const holdExpiresAt = new Date(Date.now() + holdSeconds * 1000);
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
@@ -496,6 +577,15 @@ export async function POST(req: NextRequest) {
     // still owe. `alreadyPaid` stays "every player is paid".
     const tally = etransferTally(outcomes);
     const alreadyPaid = tally.alreadyPaid;
+    // The amount is worked out again from the invite rows just recorded. If
+    // its $20s differ from the agreement's (another payment reserved one in
+    // between), a corrected agreement goes now, and the details are told
+    // only once it is accepted. With a player already paid the sign-up's
+    // agreement stands: nothing new is owed for them.
+    if (!tally.paidPlayers.some(Boolean) && creditCents !== quotedCreditCents) {
+      const corrected = await agreementFor(creditCents);
+      if (corrected.status === "held") return agreementHeldResponse();
+    }
     if (!alreadyPaid) {
       // Flips every pending row for this cohort + email, so all the players
       // on one transfer move together.
@@ -516,6 +606,8 @@ export async function POST(req: NextRequest) {
 
     const res = NextResponse.json({
       ok: true,
+      // Whether the agreement email went, or was skipped with no email key.
+      agreement: agreement.status,
       alreadyPaid,
       amountCents,
       creditCents,

@@ -25,6 +25,12 @@ export type EtransferDetails = {
    * for a family enrolling another player (backlog #88). Absent otherwise.
    */
   somePaid?: true;
+  /**
+   * The written agreement was emailed before these details were shown
+   * (backlog #2b): the page after then says so, with what the 10 days count
+   * from. Absent when no email went (no email key, local).
+   */
+  agreementEmailed?: true;
 };
 
 /** The slice of Storage this reads and writes. */
@@ -54,6 +60,7 @@ export function parseEtransferDetails(raw: string | null | undefined): Etransfer
       memo: v.memo,
       // A flag, and only the one value: anything else reads as nobody paid.
       ...(v.somePaid === true ? { somePaid: true as const } : {}),
+      ...(v.agreementEmailed === true ? { agreementEmailed: true as const } : {}),
     };
   } catch {
     return null;

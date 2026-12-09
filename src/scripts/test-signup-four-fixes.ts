@@ -512,7 +512,8 @@ console.log("4. After an e-transfer, signed out: the details as the step showed 
   check("the step leaves them in the tab as it shows them, before it leaves the page", () =>
     // Backlog #102: what it leaves is what is still due (the step's own
     // details unless the route answered that a player is already paid).
-    send.includes("saveEtransferDetails(tabStorage(), cohort.id, due);") &&
+    // Backlog #2b: with the flag that the written agreement was emailed, when it was.
+    send.includes("saveEtransferDetails(tabStorage(), cohort.id, agreement?.emailed ? { ...due, agreementEmailed: true } : due);") &&
     send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : etransferDetails;") &&
     /const sent = \(await res\.json\(\)\.catch\(\(\) => null\)\) as \{ alreadyPaid\?: unknown \} \| null;/.test(send) &&
     /if \(due && shouldSaveEtransferDetails\(\{ signedIn: household\.signedIn, alreadyPaid: allPaid \}\)\) \{\s*saveEtransferDetails\(/.test(send) &&

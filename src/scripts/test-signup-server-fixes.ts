@@ -628,7 +628,8 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
   );
   check("what it leaves for the page after is what is still due, and nothing when every player is paid", () =>
     send.includes("if (due && shouldSaveEtransferDetails({ signedIn: household.signedIn, alreadyPaid: allPaid })) {") &&
-    send.includes("saveEtransferDetails(tabStorage(), cohort.id, due);") &&
+    // Backlog #2b: with the flag that the written agreement was emailed, when it was.
+    send.includes("saveEtransferDetails(tabStorage(), cohort.id, agreement?.emailed ? { ...due, agreementEmailed: true } : due);") &&
     !send.includes("saveEtransferDetails(tabStorage(), cohort.id, etransferDetails);") &&
     !shouldSaveEtransferDetails({ signedIn: false, alreadyPaid: true }) &&
     shouldSaveEtransferDetails({ signedIn: false, alreadyPaid: false })

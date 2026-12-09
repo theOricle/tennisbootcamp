@@ -457,7 +457,12 @@ async function main() {
     // could not be reached, as with the Sheet). Backlog #83: a player outside
     // the group's ages (or under 18 with no guardian named) and a spot with
     // nothing left to pay are the route's own refusals too; that makes seven.
-    check("checkout: its seven other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 7);
+    // Backlog #2b: a request with no consent, a missing address or phone for
+    // the written agreement, and an agreement email that did not go are the
+    // route's own too; that makes ten.
+    check("checkout: its ten other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 10);
+    check("checkout: a request with no consent takes the try back", /if \(!consent\.consentAgreedAt\) \{\s*await ticket\.release\(\);/.test(checkout));
+    check("checkout: a held agreement takes the try back", /if \(agreementSettingsMissing\(\)\) \{\s*await ticket\.release\(\);/.test(checkout) && /await ticket\.release\(\);\s*return agreementHeldResponse\(\);/.test(checkout));
     check("checkout: a sign-up the age check refuses takes the try back", /if \(facts\.refusal\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a spot with nothing left to pay takes the try back", /if \(covered\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat claim that failed takes the try back", /hold\.status === "failed"\) \{\s*await ticket\.release\(\);/.test(checkout));
@@ -501,7 +506,9 @@ async function main() {
     }
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("the wizard holds the honeypot field", wizard.includes("const bot = useBotCheck();") && wizard.includes("{bot.field}"));
-    check("it sends the bot fields to all three routes", (wizard.match(/\.\.\.bot\.payload\(\)/g) ?? []).length, 3);
+    // Four calls to three routes: the e-transfer route is asked twice, once
+    // to email the written agreement and once to record the transfer (#2b).
+    check("it sends the bot fields on every call to the three routes", (wizard.match(/\.\.\.bot\.payload\(\)/g) ?? []).length, 4);
     check("it shows a 429's plain line", wizard.includes("res.status !== 429"));
   }
 

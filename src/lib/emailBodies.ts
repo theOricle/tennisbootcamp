@@ -25,6 +25,12 @@ import {
 } from "@/lib/tiers";
 import { SITE_URL } from "@/lib/siteUrl";
 import { senderLine, unsubscribeLine, commercialFooterText, type FooterKind } from "@/lib/casl";
+import {
+  CPA_RIGHTS_HEADING,
+  CPA_RIGHTS_NOTICE,
+  CPA_RIGHTS_STATEMENT,
+  type AgreementTerms,
+} from "@/lib/agreementTerms";
 
 // Follows NEXT_PUBLIC_SITE_URL (vercel.app fallback), so the domain switch is an env change.
 export const BASE_URL = SITE_URL;
@@ -56,7 +62,11 @@ export function oneLine(subject: string): string {
 
 // ─── Shared branded wrapper ───────────────────────────────────────────────────
 
-export function emailLayout(bodyHtml: string): string {
+/**
+ * `leadHtml` goes above everything else in the message, the brand line
+ * included: the written agreement's rights notice has to come first.
+ */
+export function emailLayout(bodyHtml: string, leadHtml = ""): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -65,7 +75,7 @@ export function emailLayout(bodyHtml: string): string {
 </head>
 <body style="margin:0;padding:0;background:#061427;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#fff;">
   <div style="height:4px;background:#B4E655;"></div>
-  <div style="max-width:580px;margin:0 auto;padding:40px 24px 48px;">
+  <div style="max-width:580px;margin:0 auto;padding:40px 24px 48px;">${leadHtml}
     <div style="margin-bottom:28px;">
       <span style="font-size:16px;font-weight:700;letter-spacing:0.12em;color:#B4E655;text-transform:uppercase;">Tennis Bootcamp</span>
     </div>
@@ -1030,6 +1040,206 @@ ${SIGN_OFF_TEXT}
 ${commercialFooterText("general")}`;
 
   return { subject, html: emailLayout(bodyHtml), text };
+}
+
+// ─── The written agreement (backlog #2b) ──────────────────────────────────────
+// Sent before the site asks a family to pay: Ontario's Consumer Protection
+// Act asks for a written agreement first, and the Program Policies count the
+// 10-day window from it. Its terms come from the block (agreementTerms,
+// src/lib/agreementTerms.ts). Three things here are the regulation's and are
+// pinned by npm test (test-agreement-email.ts): the rights notice is the
+// first thing in the message, in bold at 12 point (16px); section 5 is the
+// statement of O. Reg. 17/05 s. 28 (3) word for word, its heading bold at 12
+// point and its text at 14px, above the 10 point the regulation asks for;
+// and nothing a person typed reaches the HTML unescaped.
+// No unsubscribe line: this is the agreement itself, and the next sign-up
+// gets one whatever a family asked about other emails. The supplier is named
+// in section 1.
+
+/** The agreement's title, over its sections. */
+export const AGREEMENT_TITLE = "Tennis Bootcamp Program Agreement";
+
+/** "Maya Reyes" · "Maya Reyes and Leo Reyes" · "Maya, Leo and Ana". */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** One section of the agreement: its heading and its lines, each a plain string. */
+type AgreementSection = { heading: string; lines: string[] };
+
+/**
+ * Sections 1 to 4 and 6, in words. Called once with the terms as they are
+ * (the plain text) and once with every typed value escaped (the HTML), so
+ * the two parts say the same thing.
+ */
+function agreementSections(t: AgreementTerms): { before: AgreementSection[]; after: AgreementSection[] } {
+  const many = t.players.length > 1;
+  const price = t.price;
+  const classCount = t.classLines.length;
+
+  const who: string[] = [
+    `Supplier: ${[
+      t.supplier.name,
+      t.supplier.address,
+      t.supplier.phone,
+      t.supplier.email,
+    ].filter(Boolean).join(", ")}. Tennis Bootcamp is the name of ${t.supplier.name}'s coaching programs and website.`,
+    `This agreement was offered and concluded through the Tennis Bootcamp website for the supplier, ${[t.supplier.name, t.supplier.title].filter(Boolean).join(", ")}.`,
+    `${many ? "Players" : "Player"}: ${nameList(t.players)}.`,
+    `Account holder, who pays: ${[t.holder.name, t.holder.email].filter(Boolean).join(", ")}.`,
+  ];
+  if (t.guardianName) who.push(`Parent or guardian: ${t.guardianName}.`);
+  who.push(`Agreement date: ${t.agreementDate}.`);
+
+  const buying: string[] = [
+    `${t.group.name}: ${classCount} group class${classCount === 1 ? "" : "es"}, with ${t.classIdea}.`,
+  ];
+  if (classCount > 0) {
+    // One class to a line: a break in the plain text, a <br/> in the HTML.
+    buying.push(["Class dates:", ...t.classLines].join("\n"));
+    buying.push(
+      t.firstClass === t.lastClass
+        ? `The agreement starts and ends on ${t.firstClass}.`
+        : `The agreement starts on ${t.firstClass} and ends on ${t.lastClass}.`
+    );
+  }
+  buying.push(`Where: ${t.where.replace(/\.$/, "")}.`);
+  buying.push(`Group size: up to ${t.groupMax} players.`);
+
+  const perClass = price.perClass
+    ? ` for ${price.perClass.classes} class${price.perClass.classes === 1 ? "" : "es"}`
+    : "";
+  const paying: string[] = [
+    many
+      ? `Program price: ${moneyCAD(price.seatCents)} a player${perClass}. ${price.seats} players: ${moneyCAD(price.subtotalCents)}.`
+      : `Program price: ${moneyCAD(price.seatCents)}${perClass}.`,
+  ];
+  if (price.creditCents > 0) {
+    paying.push(
+      `Assessment credit: −${moneyCAD(price.creditCents)}. The $20 paid for ${price.creditCents > 2000 ? "each assessment" : "the assessment"} comes off this price.`
+    );
+  }
+  paying.push(`Total you pay us: ${moneyCAD(price.totalCents)}.`);
+  paying.push(
+    t.payment.method === "etransfer"
+      ? `How you pay: by Interac e-transfer to ${t.payment.recipientEmail}. The sign-up page shows the amount and the message to put on the transfer.${t.payment.cardAlso ? " This group also takes card payment on its sign-up page, and the total is the same." : ""}`
+      : "How you pay: by card, in the checkout that opens from the sign-up page."
+  );
+  if (price.halfCents !== null) {
+    paying.push(
+      `Paying in two: you can pay in full, or in two equal monthly payments of ${moneyCAD(price.halfCents)} at no extra cost. To pay in two, email ${t.supplier.email} before you pay. The total is the same either way.`
+    );
+  }
+  if (t.membershipLine) {
+    paying.push(`Club membership: ${t.membershipLine} It is not part of our price and is never paid through us.`);
+  }
+
+  const c = t.cancelling;
+  const credit = c.sessionCredit ? `a ${c.sessionCredit} credit on your account` : "a credit on your account for that class's share of the price";
+  const cancelling: string[] = [
+    `First ${c.coolingOffDays} days, no reason needed: you can cancel for any reason and get a full refund, with no fee of any kind. The ${c.coolingOffDays} days run from the later of two dates: the day you receive this agreement, and the day of your cohort's first session.`,
+    `If the cohort doesn't run: it runs once at least ${t.groupMin} player${t.groupMin === 1 ? " has" : "s have"} paid. If it doesn't reach that minimum, you choose: a full refund, or your payment moved to another cohort. We tell you as soon as the invite hold ends, and always before the scheduled first session.`,
+    c.makeupWeeks > 0 && c.makeupUntil
+      ? `Once it has started: sessions you miss are not refunded. Sessions we cancel are made up inside this cohort's make-up window: the ${c.makeupWeeks} week${c.makeupWeeks === 1 ? "" : "s"} after its last class, up to ${c.makeupUntil}. Each cancelled session the window can't hold becomes ${credit}.`
+      : `Once it has started: sessions you miss are not refunded. This cohort has no make-up window, so each session we cancel becomes ${credit}.`,
+    "Renewal: this agreement doesn't renew or extend. Booking another cohort is a new agreement.",
+  ];
+
+  const made: string[] = [
+    t.signedName
+      ? `You agreed to this on the sign-up page on ${t.agreementDate}: you ticked the box and typed your name, ${t.signedName}, as your signature.`
+      : `You agreed to this on the sign-up page on ${t.agreementDate} by ticking the box.`,
+    `By agreeing you confirmed you have read the Program Policies (${t.links.policies}) and the Terms & Liability Waiver (${t.links.waiver}).`,
+    `Signed for the supplier: ${t.supplier.name}, ${t.agreementDate}.`,
+    "Keep this email. It is your written copy of the agreement.",
+  ];
+
+  return {
+    before: [
+      { heading: "1. Who this is between", lines: who },
+      { heading: "2. What you're buying", lines: buying },
+      { heading: "3. Price and payment (Canadian dollars)", lines: paying },
+      { heading: "4. Cancelling", lines: cancelling },
+    ],
+    after: [{ heading: "6. How this agreement is made", lines: made }],
+  };
+}
+
+/** The terms with every value a person typed escaped for the HTML part. */
+function htmlAgreementTerms(t: AgreementTerms): AgreementTerms {
+  return {
+    ...t,
+    group: htmlGroupOf(t.group),
+    supplier: { ...t.supplier, address: escapeHtml(t.supplier.address), phone: escapeHtml(t.supplier.phone) },
+    players: t.players.map((p) => escapeHtml(p)),
+    holder: { name: escapeHtml(t.holder.name), email: escapeHtml(t.holder.email) },
+    guardianName: t.guardianName === null ? null : escapeHtml(t.guardianName),
+    signedName: escapeHtml(t.signedName),
+    where: escapeHtml(t.where),
+    payment: { ...t.payment, recipientEmail: escapeHtml(t.payment.recipientEmail) },
+    membershipLine: t.membershipLine === null ? null : escapeHtml(t.membershipLine),
+  };
+}
+
+export function buildEnrollmentAgreementEmail(terms: AgreementTerms): EmailBody {
+  const t = terms;
+  const h = htmlAgreementTerms(t);
+  const when = groupWhen(t.group);
+  const subject = oneLine(
+    `Your Tennis Bootcamp agreement: ${t.group.name}${t.group.dates ? `, ${t.group.dates}` : ""}`
+  );
+  const first = firstNameOf(t.holder.name);
+  const greeting = first ? `Hi ${first},` : "Hi,";
+  const greetingHtml = first ? `Hi ${escapeHtml(first)},` : "Hi,";
+  const days = t.cancelling.coolingOffDays;
+  const lead = (group: EmailGroup) =>
+    `This is the written agreement for ${groupPhrase(group)}. We send it before any payment, so you can read the terms first.`;
+  const keep = `Your ${days} days to cancel run from the day you get this email, or from your first class if that comes later.`;
+
+  const textSection = (s: AgreementSection) =>
+    [s.heading, ...s.lines.map((l) => `- ${l.replace(/\n/g, "\n    ")}`)].join("\n");
+  const text = [
+    CPA_RIGHTS_NOTICE,
+    greeting,
+    lead(t.group),
+    keep,
+    AGREEMENT_TITLE.toUpperCase(),
+    ...agreementSections(t).before.map(textSection),
+    [`5. ${CPA_RIGHTS_HEADING}`, ...CPA_RIGHTS_STATEMENT].join("\n\n"),
+    ...agreementSections(t).after.map(textSection),
+    SIGN_OFF_TEXT,
+  ].join("\n\n");
+
+  // 16px is 12 point; 14px is above the 10 point section 5 asks for.
+  const noticeHtml = `
+    <p style="margin:0 0 24px;font-size:16px;font-weight:700;line-height:1.5;color:#fff;">${CPA_RIGHTS_NOTICE}</p>`;
+  const link = (href: string) => `<a href="${href}" style="color:#B4E655;">${href}</a>`;
+  const sectionHtml = (s: AgreementSection) => `
+    <p style="margin:24px 0 8px;font-size:16px;font-weight:700;color:#fff;">${s.heading}</p>
+    <ul style="margin:0;padding:0 0 0 18px;font-size:14px;line-height:1.6;color:${INK_BODY};">
+      ${s.lines
+        .map((l) => `<li style="margin:0 0 6px;">${l.replace(h.links.policies, link(h.links.policies)).replace(h.links.waiver, link(h.links.waiver)).replace(/\n/g, "<br/>")}</li>`)
+        .join("\n      ")}
+    </ul>`;
+  const htmlSections = agreementSections(h);
+  const rightsHtml = `
+    <p style="margin:24px 0 8px;font-size:16px;font-weight:700;color:#fff;">5. ${CPA_RIGHTS_HEADING}</p>
+    ${CPA_RIGHTS_STATEMENT.map((p) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:${INK_STRONG};">${p}</p>`).join("\n    ")}`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;font-size:16px;font-weight:600;color:#fff;">${greetingHtml}</p>
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:${INK_BODY};">${lead(h.group)}</p>
+    <p style="margin:0 0 4px;font-size:14px;line-height:1.6;color:${INK_STRONG};">${keep}</p>
+    <p style="margin:28px 0 0;padding-top:20px;border-top:1px solid rgba(255,255,255,0.10);font-size:18px;font-weight:700;color:#B4E655;">${AGREEMENT_TITLE}</p>
+    ${when ? `<p style="margin:4px 0 0;font-size:13px;color:${INK_MUTED};">${escapeHtml(t.group.name)} &middot; ${escapeHtml(when)}</p>` : ""}
+    ${htmlSections.before.map(sectionHtml).join("")}
+    ${rightsHtml}
+    ${htmlSections.after.map(sectionHtml).join("")}
+    ${signOff()}
+  `;
+
+  return { subject, html: emailLayout(bodyHtml, noticeHtml), text };
 }
 
 // ─── Payment received (backlog #15) ───────────────────────────────────────────
