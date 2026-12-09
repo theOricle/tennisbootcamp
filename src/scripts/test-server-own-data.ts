@@ -21,7 +21,9 @@ import { join } from "node:path";
 import { markInvitePaidAndMaybeConfirm, maybeConfirmCohort } from "../lib/cohortActions";
 import { enrollReturnUrls, inviteLinkFromMetadata } from "../lib/checkoutInvite";
 import {
+  CARD_MINIMUM_CENTS,
   NOTHING_TO_PAY_ERROR,
+  PRICE_NOT_SET_ERROR,
   cohortRequiresInvite,
   etransferCardUrl,
   inviteSettlement,
@@ -33,12 +35,25 @@ import {
   GUARDIAN_NAME_MISSING,
   ageBandBlock,
   dobAgeError,
+  dobIsMinor,
   dobIssue,
   pickedButBlockedIssue,
   playerAgeRefusal,
   signupNeedsGuardian,
 } from "../lib/enrollPlayers";
-import { UNREAD_PROGRAM_TITLE, guardianKept, programTitleFor, signupFacts } from "../lib/enrollServerFacts";
+import {
+  UNREAD_PROGRAM_TITLE,
+  WAIVER_VERSION,
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+  torontoToday,
+} from "../lib/enrollServerFacts";
+import { todayIso } from "../lib/cohortVisibility";
+import { unreadablePlayers } from "../lib/participantInput";
+import { locations } from "../content/locations";
 import { FIELD_MESSAGES } from "../lib/formValidation";
 import { groupForBlock } from "../lib/groupBlocks";
 import {
@@ -255,11 +270,11 @@ async function main() {
   console.log("\n5. $0 is never charged, as $0 or as $1");
   {
     const base: EnrollmentCheckoutParams = { cohortId: "c1", programTitle: "Adult Bootcamps", priceCents: 21000, enrollmentRowNumber: 2, successUrl: "https://x/ok", cancelUrl: "https://x/back" };
-    check("a seat with something left to pay goes on", nothingToPayRefusal(21000, [2000]) === null && nothingToPayRefusal(21000, [0, 0]) === null && nothingToPayRefusal(2001, [2000]) === null);
+    check("a seat with something left to pay goes on", nothingToPayRefusal(21000, [2000]) === null && nothingToPayRefusal(21000, [0, 0]) === null && nothingToPayRefusal(2050, [2000]) === null);
     const refused = { error: NOTHING_TO_PAY_ERROR, status: 409 };
     check("a seat the $20 covers in full is refused: nothing is charged", same(nothingToPayRefusal(2000, [2000]), refused) && same(nothingToPayRefusal(1500, [2000]), refused));
     check("…also when another player on the payment still owes", same(nothingToPayRefusal(2000, [0, 2000]), refused));
-    check("a seat with no $20 is never refused here (a block with no price is refused before it)", nothingToPayRefusal(2000, [0]) === null && nothingToPayRefusal(0, [0]) === null);
+    check("a seat with no $20 is never refused here (a block with no price is refused before it)", nothingToPayRefusal(2000, [0]) === null && nothingToPayRefusal(0, [0])?.error === PRICE_NOT_SET_ERROR);
     check("the line says what happened, that nothing was charged, and who finishes it", NOTHING_TO_PAY_ERROR.includes("nothing left to pay") && NOTHING_TO_PAY_ERROR.includes("nothing was charged") && NOTHING_TO_PAY_ERROR.includes("info@tennisbootcamp.ca") && NOTHING_TO_PAY_ERROR.includes("our coaches") && !/[—–!]| - /.test(NOTHING_TO_PAY_ERROR) && !/credited/i.test(NOTHING_TO_PAY_ERROR), NOTHING_TO_PAY_ERROR);
 
     const checkout = code(CHECKOUT);
@@ -273,8 +288,8 @@ async function main() {
     check("no session is built for a seat with nothing left to pay", thrown(() => enrollmentSessionParams({ ...base, priceCents: 2000, seatCreditCents: [2000] })) === "Enrollment checkout refused: a seat has nothing left to pay" && thrown(() => enrollmentSessionParams({ ...base, priceCents: 1500, quantity: 2, seatCreditCents: [2000] })) === "Enrollment checkout refused: a seat has nothing left to pay");
     check("…nor for a block with no price", thrown(() => enrollmentSessionParams({ ...base, priceCents: 0 })) === "Enrollment checkout refused: the cohort has no price");
     const amounts = (params: EnrollmentCheckoutParams) => (enrollmentSessionParams(params).line_items ?? []).map((line) => line.price_data?.unit_amount);
-    const every: EnrollmentCheckoutParams[] = [base, { ...base, seatCreditCents: [2000] }, { ...base, quantity: 3, seatCreditCents: [2000, 2000] }, { ...base, priceCents: 2001, seatCreditCents: [2000] }];
-    check("every line Stripe is asked for is more than $0, and none is the old $1 stand-in", every.every((params) => amounts(params).every((cents) => typeof cents === "number" && cents > 0)) && same(amounts({ ...base, priceCents: 2001, seatCreditCents: [2000] }), [1]) === true && !every.slice(0, 3).some((params) => amounts(params).includes(100)), every.map(amounts));
+    const every: EnrollmentCheckoutParams[] = [base, { ...base, seatCreditCents: [2000] }, { ...base, quantity: 3, seatCreditCents: [2000, 2000] }, { ...base, priceCents: 2050, seatCreditCents: [2000] }];
+    check("every line Stripe is asked for is more than $0, and none is the old $1 stand-in", every.every((params) => amounts(params).every((cents) => typeof cents === "number" && cents > 0)) && same(amounts({ ...base, priceCents: 2050, seatCreditCents: [2000] }), [50]) === true && !every.slice(0, 3).some((params) => amounts(params).includes(100)), every.map(amounts));
     const payments = code("src/lib/payments.ts");
     check("a test run refuses what a live one would: the session is built before the test branch", payments.includes('const session = enrollmentSessionParams(params);\n  if (assertNotRefused() === "mock")'));
 
@@ -453,6 +468,95 @@ async function main() {
     check("a session carrying only an invite's token no longer settles that invite", invite().status === "invited" && invite().payment_method == null, invite());
     check("…the money is still recorded: its rows read paid", enrollment() === "paid" && legacy.sheet === "paid");
     check("…and the coach is told the payment matched no invitation, as for any such payment", legacy.said.unmatched === 1 && legacy.said.account === 1, legacy.said);
+  }
+
+  console.log("\n10. Ages are counted on Toronto's date");
+  {
+    // 11 pm in Toronto on March 9, 2027: already March 10 on a server's UTC clock.
+    const night = new Date("2027-03-10T04:00:00Z");
+    const bornTomorrow18 = "2009-03-10";
+    check("11 pm in Toronto the night before: the date is still the 9th, though UTC reads the 10th", todayIso(night) === "2027-03-09" && night.toISOString().slice(0, 10) === "2027-03-10");
+    check("the night before an 18th birthday the player is still under 18, as on the page", dobIsMinor(bornTomorrow18, torontoToday(night)) && !dobIsMinor(bornTomorrow18, torontoToday(new Date("2027-03-10T17:00:00Z"))));
+    const facts = signupFacts({ cohort: adultBlock, signedIn: false, players: [{ name: "Leo Reyes", dob: bornTomorrow18 }], guardianName: "", today: torontoToday(night) });
+    check("…so the sign-up still asks for a guardian that night", same(facts.minors, [true]) && facts.needsGuardian && facts.refusal?.error === GUARDIAN_NAME_MISSING, facts);
+    const youth = groupForBlock(youthBlock);
+    const top = youth?.ageMax ?? 17;
+    const lastNight = `${2027 - (top + 1)}-03-10`;
+    check("…and a player one day short of the group's top age plus one still fits it", dobIssue(youth, lastNight, torontoToday(night)) === null && dobIssue(youth, lastNight, torontoToday(new Date("2027-03-10T17:00:00Z"))) !== null);
+    check("noon on Toronto's date: the same day whatever zone the server reads it in", torontoToday(night).getDate() === 9 && torontoToday(night).getMonth() === 2 && torontoToday(night).getHours() === 12);
+    check("the routes' reading uses it when no date is handed in", code("src/lib/enrollServerFacts.ts").includes("const today = input.today ?? torontoToday();") && !ROUTES.some((file) => /signupFacts\(\{[^}]*\btoday\b/.test(code(file))));
+  }
+
+  console.log("\n11. The sign-up page reads under 18 as the routes do");
+  {
+    const page = code("src/app/enroll/[cohortId]/page.tsx");
+    check("an invited player on the account, and one named by an invitation: the age band first", page.includes("isMinor: playerIsMinor(own),") && page.includes("isMinor: playerIsMinor(row),") && !/isMinor: \w+\.is_minor/.test(page));
+    check("a teen band with the old flag off shows the guardian field the server will ask for", playerIsMinor({ age_band: "teen", is_minor: false }));
+  }
+
+  console.log("\n12. A total under the card minimum is refused like $0");
+  {
+    const base: EnrollmentCheckoutParams = { cohortId: "c1", programTitle: "Adult Bootcamps", priceCents: 2030, enrollmentRowNumber: 2, successUrl: "https://x/ok", cancelUrl: "https://x/back" };
+    const refused = { error: NOTHING_TO_PAY_ERROR, status: 409 };
+    check("the minimum is 50 cents", CARD_MINIMUM_CENTS === 50);
+    check("30 cents left after the $20: refused with the same line, before anything is held", same(nothingToPayRefusal(2030, [2000]), refused) && same(nothingToPayRefusal(2049, [2000]), refused));
+    check("50 cents left goes on", nothingToPayRefusal(2050, [2000]) === null);
+    check("it is the total that counts: a second player at full price carries it over", nothingToPayRefusal(2030, [2000, 0]) === null);
+    check("a block priced under the minimum, with no $20: its price is the problem", same(nothingToPayRefusal(40, [0]), { error: PRICE_NOT_SET_ERROR, status: 409 }) && nothingToPayRefusal(40, [0, 0]) === null);
+    check("no session is built under the minimum, in a live run or a test run", thrown(() => enrollmentSessionParams({ ...base, seatCreditCents: [2000] })) === "Enrollment checkout refused: the total is under the card minimum" && thrown(() => enrollmentSessionParams({ ...base, priceCents: 49 })) === "Enrollment checkout refused: the total is under the card minimum" && thrown(() => enrollmentSessionParams({ ...base, priceCents: 2050, seatCreditCents: [2000] })) === null);
+    const checkout = code(CHECKOUT);
+    const at = checkout.indexOf("const covered = nothingToPayRefusal(");
+    check("the route asks before any hold, row or Stripe session", at !== -1 && ["holdSeatsForPayment(", "saveEnrollmentToSupabase(", "createCheckoutSession("].every((needle) => at < checkout.indexOf(needle)));
+  }
+
+  console.log("\n13. The place, the agreement's version and its time are the server's own");
+  {
+    const club = locations[0];
+    check("a block's place is the one the site shows: the club its note names", blockLocationFor({ locationId: club.id }) === club.name);
+    check("…else the note as the coach typed it, else to be announced", blockLocationFor({ locationId: "Court 4, Riverside Dome" }) === "Court 4, Riverside Dome" && blockLocationFor({ locationId: "" }) === "Location to be announced" && blockLocationFor(null) === "");
+    const now = new Date("2026-12-08T15:30:00Z");
+    const forged = consentKept({ consentAgreed: true, consentAgreedAt: "1999-01-01T00:00:00.000Z", waiverVersion: "v99" } as { consentAgreed: unknown; consentAgreedAt: unknown }, now);
+    check("a ticked agreement is recorded at the server's time, under the server's version", same(forged, { consentAgreedAt: "2026-12-08T15:30:00.000Z", waiverVersion: WAIVER_VERSION }), forged);
+    check("an older page that still sends a time: the time is read as the tick only", same(consentKept({ consentAgreedAt: "1999-01-01T00:00:00.000Z" }, now), { consentAgreedAt: "2026-12-08T15:30:00.000Z", waiverVersion: WAIVER_VERSION }));
+    check("no tick, nothing recorded", same(consentKept({}, now), { consentAgreedAt: undefined, waiverVersion: undefined }) && same(consentKept({ consentAgreed: "true", consentAgreedAt: "  " }, now), { consentAgreedAt: undefined, waiverVersion: undefined }) && same(consentKept(null, now), { consentAgreedAt: undefined, waiverVersion: undefined }));
+    check("the version on file is the one the waiver page shows", read("src/content/legal/waiver.md").includes(`Version: ${WAIVER_VERSION}`));
+    for (const file of ROUTES) {
+      const src = code(file);
+      check(`${file}: the row's place, version and time come from the server`, src.includes("location: blockLocationFor(cohort),") && src.includes("consentAgreedAt: consent.consentAgreedAt,") && src.includes("waiverVersion: consent.waiverVersion,") && /const consent = consentKept\((body|enrollmentMeta)\);/.test(src));
+      check(`${file}: none of the three is read from the request`, !/(body|enrollmentMeta)\??\.(location|waiverVersion|consentAgreedAt)\b/.test(src), file);
+      check(`${file}: a request that still sends them is not refused`, !/(location|waiverVersion|programTitle|priceCents|isMinor)["']? in (body|enrollmentMeta)/.test(src));
+    }
+    const wizard = code("src/app/enroll/[cohortId]/EnrollWizard.tsx");
+    const sends = wizard.slice(wizard.indexOf("function enrollmentMeta()"), wizard.indexOf("await throwIfRefused(enrollRes);"));
+    const cardBody = wizard.slice(wizard.indexOf('fetch("/api/checkout"'), wizard.indexOf("await throwIfRefused(checkoutRes);"));
+    const transferBody = wizard.slice(wizard.indexOf('fetch("/api/enroll/etransfer"'), wizard.indexOf('if (!res.ok) throw new Error("etransfer");'));
+    check("the page found its three requests", sends.length > 0 && cardBody.length > 0 && transferBody.length > 0);
+    check("the page no longer posts the title, the price, an under-18 flag, the place, the version or the time", [sends, cardBody, transferBody].every((sent) => !/\b(programTitle|program|priceCents|location|waiverVersion|consentAgreedAt)\s*:/.test(sent) && !/\bisMinor\s*[,:]/.test(sent)), [sends, cardBody, transferBody].map((sent) => sent.match(/\b(programTitle|program|priceCents|location|waiverVersion|consentAgreedAt|isMinor)\s*[,:]/g)));
+    check("…it posts the tick itself, on the enrollment and on each payment", (sends.match(/consentAgreed: form\.consentChecked,/g) ?? []).length === 2 && !wizard.includes("WAIVER_VERSION"));
+  }
+
+  console.log("\n14. A players list with an entry that is no player answers 400");
+  {
+    check("null, text, a number or a list in place of a player is unreadable", [[null], ["x"], [7], [[]], [{ name: "Maya Chen" }, null], "x", 5].every(unreadablePlayers));
+    check("no list, an empty list and a list of players are fine", [undefined, null, [], [{}], [{ name: "Maya Chen" }]].every((players) => !unreadablePlayers(players)));
+    for (const file of ROUTES) {
+      const src = code(file);
+      const at = src.search(/if \(unreadablePlayers\([^)]*participants\)\) \{\s*return NextResponse\.json\(\{ error: FIELD_MESSAGES\.playerNameMissing \}, \{ status: 400 \}\);/);
+      check(`${file}: refused with a 400 and a plain line, before the list is read`, at !== -1 && at < src.indexOf("requestedParticipantIds(") && at < src.indexOf("resolveEnrollGate(") && at < src.indexOf("checkSubmissionLimit("), at);
+    }
+    check("the line is one the page already shows, with the way out", FIELD_MESSAGES.playerNameMissing.includes("info@tennisbootcamp.ca"));
+  }
+
+  console.log("\n15. On a preview, a card payment returns to the branch's address");
+  {
+    const preview = { siteUrl: "https://tennisbootcamp.ca", vercelEnv: "preview", vercelUrl: "tb-abc123.vercel.app", vercelBranchUrl: "tb-git-some-branch.vercel.app" };
+    check("a preview: the branch's address, where the tester's cookies are", ownOrigin(preview) === "https://tb-git-some-branch.vercel.app");
+    check("…with none set, or one that is not a plain host name, that build's own host", ownOrigin({ ...preview, vercelBranchUrl: undefined }) === "https://tb-abc123.vercel.app" && ownOrigin({ ...preview, vercelBranchUrl: "evil.example/path?x=1" }) === "https://tb-abc123.vercel.app");
+    check("live is unchanged: the site's address, whatever branch address is set", ownOrigin({ ...preview, vercelEnv: "production" }) === "https://tennisbootcamp.ca");
+    check("local is unchanged", ownOrigin({ siteUrl: "http://localhost:3000", vercelBranchUrl: "tb-git-some-branch.vercel.app" }) === "http://localhost:3000");
+    const siteUrl = code("src/lib/siteUrl.ts");
+    const canonical = siteUrl.slice(siteUrl.indexOf("export const SITE_URL"), siteUrl.indexOf("export function ownOrigin"));
+    check("the site's canonical address reads no preview setting", canonical.includes("process.env.NEXT_PUBLIC_SITE_URL") && !/VERCEL/.test(canonical));
   }
 
   console.log(failed === 0 ? "\nAll server-own-data checks passed." : `\n${failed} check(s) failed.`);

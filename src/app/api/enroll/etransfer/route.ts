@@ -31,7 +31,13 @@ import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { etransferMemo } from "@/lib/paymentTransitions";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
-import { guardianKept, programTitleFor, signupFacts } from "@/lib/enrollServerFacts";
+import {
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+} from "@/lib/enrollServerFacts";
 import {
   saveEnrollmentToSupabase,
   notifyEnrollmentAccount,
@@ -47,7 +53,8 @@ import {
   isValidEmail,
   logBotDrop,
 } from "@/lib/botCheck";
-import { tooManyPlayers } from "@/lib/participantInput";
+import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -79,9 +86,10 @@ type EnrollmentMeta = {
   guardianEmail?: string;
   guardianPhone?: string;
   consentSignedName?: string;
+  /** Whether the family ticked the agreement: the one consent fact a request decides. */
+  consentAgreed?: boolean;
+  /** Sent by an older page; read only as a tick, never as the time. */
   consentAgreedAt?: string;
-  waiverVersion?: string;
-  location?: string;
   /** Every player this transfer covers (backlog #11) — one invite each. */
   participants?: EnrollParticipant[];
 };
@@ -128,6 +136,11 @@ export async function POST(req: NextRequest) {
     // every player here is an invite row and two emails.
     if (tooManyPlayers(enrollmentMeta.participants)) {
       return NextResponse.json({ error: REQUEST_TOO_LARGE }, { status: 400 });
+    }
+    // A players list with an entry that is no player (`[null]`): a plain 400
+    // here, before anything reads it.
+    if (unreadablePlayers(enrollmentMeta.participants)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // invite row or Sheet write.
@@ -236,6 +249,9 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The rest of the row is the server's own too (consentKept): only
+    // whether the family ticked the box is read from the request.
+    const consent = consentKept(enrollmentMeta);
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // (or the invite below) the property of the account that exists for it.
@@ -425,7 +441,7 @@ export async function POST(req: NextRequest) {
           // The block's own program, from its row (backlog #83): the
           // request's `programTitle` is never read.
           program: programTitleFor(cohort),
-          location: enrollmentMeta.location,
+          location: blockLocationFor(cohort),
           participantName: player.name ?? enrollmentMeta.participantName,
           participantDob: player.dob ?? enrollmentMeta.participantDob,
           // The server's own flag (signupFacts above), never the request's.
@@ -436,8 +452,8 @@ export async function POST(req: NextRequest) {
           guardianEmail: guardian.guardianEmail,
           guardianPhone: guardian.guardianPhone,
           consentSignedName: enrollmentMeta.consentSignedName,
-          consentAgreedAt: enrollmentMeta.consentAgreedAt,
-          waiverVersion: enrollmentMeta.waiverVersion,
+          consentAgreedAt: consent.consentAgreedAt,
+          waiverVersion: consent.waiverVersion,
           status: "pending",
           userId: ownerId,
         });

@@ -42,7 +42,13 @@ import {
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { currentUser } from "@/lib/household";
 import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
-import { guardianKept, programTitleFor, signupFacts } from "@/lib/enrollServerFacts";
+import {
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+} from "@/lib/enrollServerFacts";
 import { ownOrigin, pathOnly } from "@/lib/siteUrl";
 import {
   checkoutInviteLink,
@@ -58,7 +64,8 @@ import {
   isValidEmail,
   logBotDrop,
 } from "@/lib/botCheck";
-import { tooManyPlayers } from "@/lib/participantInput";
+import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -84,9 +91,10 @@ type EnrollmentMeta = {
   guardianEmail?: string;
   guardianPhone?: string;
   consentSignedName?: string;
+  /** Whether the family ticked the agreement: the one consent fact a request decides. */
+  consentAgreed?: boolean;
+  /** Sent by an older page; read only as a tick, never as the time. */
   consentAgreedAt?: string;
-  waiverVersion?: string;
-  location?: string;
   /** Every player this payment covers (backlog #11). One payer, many seats. */
   participants?: CheckoutParticipant[];
 };
@@ -142,6 +150,11 @@ export async function POST(req: NextRequest) {
     // No more players than one household holds, the most the wizard can send.
     if (tooManyPlayers(enrollmentMeta?.participants)) {
       return NextResponse.json({ error: REQUEST_TOO_LARGE }, { status: 400 });
+    }
+    // A players list with an entry that is no player (`[null]`): a plain 400
+    // here, before anything reads it.
+    if (unreadablePlayers(enrollmentMeta?.participants)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // row, credit or Stripe session. A body with no contact email saves no
@@ -278,6 +291,10 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The rest of the row is the server's own too: where the block trains,
+    // the agreement's version and the time it was agreed to. Only whether
+    // the family ticked the box is read from the request (consentKept).
+    const consent = consentKept(enrollmentMeta);
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // the property of the account that exists for it; the row links when the
@@ -359,9 +376,11 @@ export async function POST(req: NextRequest) {
       ? await creditsForSeats({ accountId: signedIn.id, seats: creditFor, claimed: reserved })
       : creditFor.map(() => null);
 
-    // A seat the $20 covers in full takes no card payment (backlog #83):
+    // A seat the $20 covers in full takes no card payment (backlog #83),
+    // and neither does a total under the card minimum of 50 cents:
     // refused here, before any hold, row or Stripe session, so Stripe is
-    // never asked for $0, or for a made-up amount in its place. The holds
+    // never asked for $0, for a made-up amount in its place, or for a total
+    // it would refuse after a pending row was saved. The holds
     // below can only drop a $20, never add one, so this is the last look
     // that is needed.
     const covered = nothingToPayRefusal(seatCents, decided.map((seat) => seat?.creditCents ?? 0));
@@ -504,7 +523,7 @@ export async function POST(req: NextRequest) {
         const id = await saveEnrollmentToSupabase({
           cohortId,
           program: programTitle,
-          location: enrollmentMeta.location,
+          location: blockLocationFor(cohort),
           participantName: p.name ?? enrollmentMeta.participantName,
           participantDob: p.dob ?? enrollmentMeta.participantDob,
           // The server's own flag (signupFacts above), never the request's.
@@ -515,8 +534,8 @@ export async function POST(req: NextRequest) {
           guardianEmail: guardian.guardianEmail,
           guardianPhone: guardian.guardianPhone,
           consentSignedName: enrollmentMeta.consentSignedName,
-          consentAgreedAt: enrollmentMeta.consentAgreedAt,
-          waiverVersion: enrollmentMeta.waiverVersion,
+          consentAgreedAt: consent.consentAgreedAt,
+          waiverVersion: consent.waiverVersion,
           status: rail === "mock" ? "test_paid" : "pending",
           userId: ownerId,
         });

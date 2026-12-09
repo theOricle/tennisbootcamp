@@ -601,6 +601,9 @@ export function priceRefusal(
   return cohort && blockHasPrice(cohort) ? null : { error: PRICE_NOT_SET_ERROR, status: 409 };
 }
 
+/** The least a card payment can be, in cents: Stripe opens no Checkout session in CAD for less. */
+export const CARD_MINIMUM_CENTS = 50;
+
 /** Sent back with a 409 when the $20 from an assessment leaves a seat with nothing to pay by card. */
 export const NOTHING_TO_PAY_ERROR =
   "After the $20 from the assessment comes off, there is nothing left to pay for a spot in this group, so we didn't start a card payment and nothing was charged. Email info@tennisbootcamp.ca and our coaches will finish your enrollment with you.";
@@ -622,9 +625,19 @@ export function nothingToPayRefusal(
   seatCents: number,
   creditCents: readonly number[]
 ): { error: string; status: 409 } | null {
-  return creditCents.some((credit) => credit > 0 && seatCents - credit <= 0)
-    ? { error: NOTHING_TO_PAY_ERROR, status: 409 }
-    : null;
+  if (creditCents.some((credit) => credit > 0 && seatCents - credit <= 0)) {
+    return { error: NOTHING_TO_PAY_ERROR, status: 409 };
+  }
+  // The card minimum: a total under 50 cents is one Stripe will not open a
+  // payment for, so it is refused here like $0, before a hold or a row, and
+  // no pending row is left behind by Stripe's own error. With a $20 off it is
+  // the same line; with none, the block's price is the problem.
+  const credited = creditCents.filter((credit) => credit > 0);
+  const totalCents = seatCents * creditCents.length - credited.reduce((sum, credit) => sum + credit, 0);
+  if (creditCents.length > 0 && totalCents < CARD_MINIMUM_CENTS) {
+    return { error: credited.length > 0 ? NOTHING_TO_PAY_ERROR : PRICE_NOT_SET_ERROR, status: 409 };
+  }
+  return null;
 }
 
 /** What card checkout answers on an e-transfer block while card payments are not live. */

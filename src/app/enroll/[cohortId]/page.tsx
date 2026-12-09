@@ -31,7 +31,7 @@ import { INVITE_RESUME_COOKIE } from "@/lib/checkoutInvite";
 import { loginHref } from "@/lib/authFlow";
 import { groupForBlock } from "@/lib/groupBlocks";
 import { currentUser } from "@/lib/household";
-import { getParticipant, listParticipantsForAccount } from "@/lib/players";
+import { getParticipant, listParticipantsForAccount, playerIsMinor } from "@/lib/players";
 import { listInvitesForAccount } from "@/lib/cohortActions";
 import {
   alreadyInCohortReason,
@@ -465,7 +465,9 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
         id: own.id,
         name: own.full_name,
         relationship: own.relationship,
-        isMinor: own.is_minor,
+        // The routes' rule (age band first), so the page never hides a
+        // guardian field the server will ask for.
+        isMinor: playerIsMinor(own),
         ageBand: isAgeBand(own.age_band) ? own.age_band : null,
         onAccount: true,
       };
@@ -479,7 +481,7 @@ export default async function EnrollPage({ params, searchParams }: PageProps) {
         id: row.id,
         name: row.full_name,
         relationship: row.relationship,
-        isMinor: row.is_minor,
+        isMinor: playerIsMinor(row),
         ageBand: isAgeBand(row.age_band) ? row.age_band : null,
         onAccount: false,
       };

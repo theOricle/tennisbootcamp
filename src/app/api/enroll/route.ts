@@ -8,7 +8,13 @@ import {
 } from "@/lib/household";
 import { enrollHolderName, guestPlayer } from "@/lib/guestAccount";
 import { listParticipantsForAccount, playerIsMinor } from "@/lib/players";
-import { guardianKept, programTitleFor, signupFacts } from "@/lib/enrollServerFacts";
+import {
+  blockLocationFor,
+  consentKept,
+  guardianKept,
+  programTitleFor,
+  signupFacts,
+} from "@/lib/enrollServerFacts";
 import { getCohortById } from "@/lib/cohortsDb";
 import { gateRefusal, requestedParticipantIds, resolveEnrollGate } from "@/lib/enrollGate";
 import { enrollmentSheetRow } from "@/lib/sheetText";
@@ -19,7 +25,8 @@ import {
   checkBot,
   logBotDrop,
 } from "@/lib/botCheck";
-import { tooManyPlayers } from "@/lib/participantInput";
+import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
+import { FIELD_MESSAGES } from "@/lib/formValidation";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { issueRowToken } from "@/lib/enrollRowToken";
@@ -92,6 +99,11 @@ export async function POST(req: NextRequest) {
     // No more players than one household holds, the most the wizard can send.
     if (tooManyPlayers(body.participants)) {
       return NextResponse.json({ error: REQUEST_TOO_LARGE }, { status: 400 });
+    }
+    // A players list with an entry that is no player (`[null]`): a plain 400
+    // here, before anything reads it.
+    if (unreadablePlayers(body.participants)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
 
     // Backlog #38: the enroll page's gate, before any row is appended, so a
@@ -180,6 +192,10 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, body);
+    // The rest of the row is the server's own too: where the block trains,
+    // the agreement's version and the time it was agreed to. Only whether
+    // the family ticked the box is read from the request (consentKept).
+    const consent = consentKept(body);
 
     const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
     const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
@@ -250,7 +266,7 @@ export async function POST(req: NextRequest) {
           // The block's own program, from its row (backlog #83): the
           // request's `program` is never read.
           program: programTitleFor(cohort),
-          location: body.location,
+          location: blockLocationFor(cohort),
           playerName,
           dob: p.dob ?? body.participantDob,
           isMinor,
@@ -260,8 +276,8 @@ export async function POST(req: NextRequest) {
           guardianEmail: guardian.guardianEmail,
           guardianPhone: guardian.guardianPhone,
           consentSignedName: body.consentSignedName,
-          consentAgreedAt: body.consentAgreedAt,
-          waiverVersion: body.waiverVersion,
+          consentAgreedAt: consent.consentAgreedAt,
+          waiverVersion: consent.waiverVersion,
           accountEmail: who?.accountEmail ?? body.contactEmail,
           accountName: who?.accountName ?? holderName,
           relationship: who?.relationship,

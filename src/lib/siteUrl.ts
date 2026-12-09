@@ -15,19 +15,27 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL?.trim() || FALLBACK_SI
  * settings and nothing else. Never the request's Origin or Host header and
  * never a field of its body, so a crafted request cannot point Stripe's
  * "back to the site" link at another host. Live, and anywhere else, the
- * site's address (NEXT_PUBLIC_SITE_URL, else the fallback); on a Vercel
- * preview, that preview's own host (VERCEL_URL, which Vercel sets), so a
- * test checkout there comes back to the build that started it.
+ * site's address (NEXT_PUBLIC_SITE_URL, else the fallback). On a Vercel
+ * preview, the branch's address (VERCEL_BRANCH_URL, which Vercel sets): it
+ * is the one a tester opens, so the cookies of the session that started the
+ * payment are there when Stripe sends them back. With none set, that
+ * build's own host (VERCEL_URL). Only this return address changes on a
+ * preview; SITE_URL, the canonical address, never does.
  */
 export function ownOrigin(
-  env: { siteUrl?: string; vercelEnv?: string; vercelUrl?: string } = {
+  env: { siteUrl?: string; vercelEnv?: string; vercelUrl?: string; vercelBranchUrl?: string } = {
     siteUrl: process.env.NEXT_PUBLIC_SITE_URL,
     vercelEnv: process.env.VERCEL_ENV,
     vercelUrl: process.env.VERCEL_URL,
+    vercelBranchUrl: process.env.VERCEL_BRANCH_URL,
   }
 ): string {
-  const preview = (env.vercelUrl ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  if (env.vercelEnv === "preview" && /^[a-z0-9.-]+$/i.test(preview)) return `https://${preview}`;
+  if (env.vercelEnv === "preview") {
+    for (const value of [env.vercelBranchUrl, env.vercelUrl]) {
+      const host = (value ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+      if (/^[a-z0-9.-]+$/i.test(host)) return `https://${host}`;
+    }
+  }
   return (env.siteUrl?.trim() || FALLBACK_SITE_URL).replace(/\/+$/, "");
 }
 

@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { CARD_MINIMUM_CENTS } from "@/lib/enrollGate";
 
 /**
  * How card payments run (backlog #84, audit follow-up, owner 2026-11-14):
@@ -222,7 +223,13 @@ export function enrollmentCheckoutTotals(params: EnrollmentCheckoutParams): {
     });
   }
   const discountCents = credits.reduce((sum, cents) => sum + cents, 0);
-  return { quantity, discountCents, totalCents: params.priceCents * quantity - discountCents, lines };
+  const totalCents = params.priceCents * quantity - discountCents;
+  // The card minimum, as the last line (the route refuses first,
+  // nothingToPayRefusal): Stripe is never asked for a total it will refuse.
+  if (totalCents < CARD_MINIMUM_CENTS) {
+    throw new Error("Enrollment checkout refused: the total is under the card minimum");
+  }
+  return { quantity, discountCents, totalCents, lines };
 }
 
 /**

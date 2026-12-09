@@ -98,7 +98,6 @@ import { MapLink } from "@/components/locations/LocationLine";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const WAIVER_VERSION = "v0-placeholder-2026-05-24";
 const COOLING_OFF_COPY = `Cancel for any reason within ${COOLING_OFF_DAYS} days for a full refund. The ${COOLING_OFF_DAYS} days run from the later of receiving your written agreement and your first session.`;
 // 0: summary  1: who is this for  2: registrant  3: consent
 // (4: e-transfer instructions — only on cohorts whose payment_mode is
@@ -1196,7 +1195,6 @@ export function EnrollWizard({
   // offer card checkout (or re-send) without appending a second row.
   const [saved, setSaved] = useState<{
     rowNumber: number | null;
-    consentAgreedAt: string;
     /** The enroll step's proof that this browser saved the rows (backlog #108). */
     rowToken: string | null;
   } | null>(null);
@@ -1390,55 +1388,49 @@ export function EnrollWizard({
     firstPlayerName: players[0]?.name ?? "",
   });
 
-  function enrollmentMeta(consentAgreedAt: string) {
+  // Only what the server reads (backlog #83): the title, the price, each
+  // under-18 flag, the place, the agreement's version and its time are the
+  // server's own, so none of them is sent. `consentAgreed` is the tick.
+  function enrollmentMeta() {
     const first = players[0];
     return {
       contactEmail,
       // Kept for anything still reading a single participant.
       participantName: first?.name ?? form.participantName,
       participantDob: first?.dob ?? form.participantDob,
-      isMinor,
       contactPhone: form.contactPhone,
       guardianName: isMinor ? form.guardianName : undefined,
       guardianEmail: isMinor ? guardian.email : undefined,
       guardianPhone: isMinor ? guardian.phone : undefined,
       consentSignedName: form.consentSignedName,
-      consentAgreedAt,
-      waiverVersion: WAIVER_VERSION,
-      location: cohort.locationId,
+      consentAgreed: form.consentChecked,
       participants: players.map((p) => ({
         name: p.name,
         participantId: p.participantId,
         dob: p.dob,
-        isMinor: p.isMinor || ((a) => a !== null && a < 18)(computeAge(p.dob)),
         rowNumber: savedRows[p.key] ?? null,
       })),
     };
   }
 
   // Step 1 of payment: save the enrollment to Google Sheets (once).
-  async function saveEnrollment(): Promise<{ rowNumber: number | null; consentAgreedAt: string; rowToken: string | null }> {
+  async function saveEnrollment(): Promise<{ rowNumber: number | null; rowToken: string | null }> {
     if (saved) return saved;
-    const consentAgreedAt = new Date().toISOString();
     const enrollRes = await fetch("/api/enroll", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         cohortId: cohort.id,
         inviteToken: inviteToken ?? undefined,
-        program: program?.title ?? cohort.programId,
-        location: cohort.locationId,
         // One row per player.
         participants: players.map((p) => ({
           name: p.name,
           dob: p.dob,
-          isMinor: p.isMinor || ((a) => a !== null && a < 18)(computeAge(p.dob)),
           participantId: p.participantId,
           relationship: p.relationship,
         })),
         participantName: players[0]?.name ?? form.participantName,
         participantDob: players[0]?.dob ?? form.participantDob,
-        isMinor,
         accountName: holderName,
         contactEmail,
         contactPhone: form.contactPhone,
@@ -1446,8 +1438,7 @@ export function EnrollWizard({
         guardianEmail: isMinor ? guardian.email : "",
         guardianPhone: isMinor ? guardian.phone : "",
         consentSignedName: form.consentSignedName,
-        consentAgreedAt,
-        waiverVersion: WAIVER_VERSION,
+        consentAgreed: form.consentChecked,
         ...bot.payload(),
       }),
     });
@@ -1463,7 +1454,6 @@ export function EnrollWizard({
     setSavedRows(rows);
     const result = {
       rowNumber: enrollData.rowNumber ?? null,
-      consentAgreedAt,
       rowToken: typeof enrollData.rowToken === "string" ? enrollData.rowToken : null,
     };
     setSaved(result);
@@ -1471,18 +1461,16 @@ export function EnrollWizard({
   }
 
   // Step 2 of payment (card): create the checkout session and redirect.
-  async function goToCheckout(row: { rowNumber: number | null; consentAgreedAt: string; rowToken: string | null }) {
+  async function goToCheckout(row: { rowNumber: number | null; rowToken: string | null }) {
     const checkoutRes = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         cohortId: cohort.id,
-        programTitle: program?.title ?? cohort.programId,
-        priceCents: cohort.priceCents,
         inviteToken: inviteToken ?? undefined,
         enrollmentRowNumber: row.rowNumber,
         rowToken: row.rowToken ?? undefined,
-        enrollmentMeta: enrollmentMeta(row.consentAgreedAt),
+        enrollmentMeta: enrollmentMeta(),
         ...bot.payload(),
       }),
     });
@@ -1573,9 +1561,8 @@ export function EnrollWizard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           cohortId: cohort.id,
-          programTitle: program?.title ?? cohort.programId,
           inviteToken: inviteToken ?? undefined,
-          enrollmentMeta: enrollmentMeta(row.consentAgreedAt),
+          enrollmentMeta: enrollmentMeta(),
           ...bot.payload(),
         }),
       });
