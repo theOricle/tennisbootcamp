@@ -515,9 +515,10 @@ export const programs: Program[] = [
       "Private tennis lessons in Toronto for any age and level. Rates on request. Email us what you want to work on, and we'll come back with times and a rate.",
     // No email line in the paragraph (backlog #115): the panel right under it
     // ("Ask about lessons", the address) and the page's closing carry the ask.
+    // Nor the ages, the level, the times or the rate (backlog #118): the
+    // subtitle, the chips, the levels note and the panel under it say each.
     longDescription:
-      "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you. " +
-      "Any age and any level. Times are arranged with you, and rates are on request.",
+      "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you.",
     type: "One-to-one coaching",
     comingSoon: false,
     ctaText: "View Program",

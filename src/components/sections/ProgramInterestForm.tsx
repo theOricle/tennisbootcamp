@@ -84,7 +84,7 @@ export function ProgramInterestForm({ programSlug, programTitle }: Props) {
             setEmail(e.target.value);
             if (problem && !emailError(e.target.value)) setProblem(null);
           }}
-          className={`min-h-[44px] w-full min-w-0 flex-1 rounded-xl border border-white/35 bg-[#061427] px-4 py-3 text-base text-white placeholder:text-white/45 aria-[invalid=true]:border-red-400 ${FOCUS_RING} md:text-sm`}
+          className={`min-h-[44px] w-full min-w-0 flex-1 rounded-xl border border-white/35 bg-[#061427] px-4 py-3 text-base text-white placeholder:text-white/50 aria-[invalid=true]:border-red-400 ${FOCUS_RING} md:text-sm`}
           readOnly={status === "submitting"}
           {...fieldA11y(inputId, { error: problem })}
         />

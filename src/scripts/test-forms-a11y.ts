@@ -240,8 +240,10 @@ check("blocked storage still counts once per load", firstSightOfBooking("b-3", t
 
 // ── Contrast floor and micro type (M23, L3) ─────────────────────────────────
 // The CI grep the audit asked for: text below white/55 (white/60 at 12px),
-// placeholders below white/45 and 10–11px type fail anywhere under src,
-// except `disabled:` variants and the tier graphics (their own PR).
+// placeholders below white/50 and 10–11px type fail anywhere under src,
+// except `disabled:` variants and the tier graphics (their own PR). The
+// placeholder floor moved from white/45 to white/50 with backlog #118: white/45
+// sat just under 4.5:1 (backlog #115), and the last fields at /45 moved up.
 console.log("Contrast floor (M23, L3)");
 const SKIP = [join(ROOT, "src", "components", "tiers"), join(ROOT, "src", "scripts")];
 const files: string[] = [];
@@ -257,6 +259,11 @@ walk(join(ROOT, "src"));
 check("scanned the source", files.length > 100, String(files.length));
 const LOW_TEXT = /(?<![\w:/-])text-white\/(\d+)(?![\w/.\]])/g;
 const LOW_PLACEHOLDER = /placeholder(?::text)?-white\/(\d+)(?![\w/.\]])/g;
+/** The placeholder floor: white/50, at or above 4.5:1 on the navy and on a `bg-white/5` field. */
+const PLACEHOLDER_FLOOR = 50;
+/** The placeholder colours on one line that sit below the floor. */
+const lowPlaceholders = (line: string) =>
+  [...line.matchAll(LOW_PLACEHOLDER)].filter((m) => Number(m[1]) < PLACEHOLDER_FLOOR).map((m) => m[0]);
 const MICRO = /text-\[(?:[0-9]|1[01])px\]/g;
 const offenders: string[] = [];
 for (const file of files) {
@@ -265,10 +272,17 @@ for (const file of files) {
     .forEach((line, i) => {
       const where = `${relative(ROOT, file).split(sep).join("/")}:${i + 1}`;
       for (const m of line.matchAll(LOW_TEXT)) if (Number(m[1]) < 55) offenders.push(`${where} ${m[0]}`);
-      for (const m of line.matchAll(LOW_PLACEHOLDER)) if (Number(m[1]) < 45) offenders.push(`${where} ${m[0]}`);
+      for (const hit of lowPlaceholders(line)) offenders.push(`${where} ${hit}`);
       for (const m of line.matchAll(MICRO)) offenders.push(`${where} ${m[0]}`);
     });
 }
+check(
+  "the scan rejects a /45 placeholder in either spelling, and passes /50 and brighter",
+  lowPlaceholders('"placeholder:text-white/45 focus:outline-none"').join() === "placeholder:text-white/45" &&
+    lowPlaceholders("placeholder-white/45").join() === "placeholder-white/45" &&
+    lowPlaceholders("placeholder:text-white/40").length === 1 &&
+    lowPlaceholders("placeholder:text-white/50 placeholder:text-white/60").length === 0
+);
 check("no text, placeholder or micro type below the floor", offenders.length === 0, `\n      ${offenders.join("\n      ")}`);
 const input = read("src/components/ui/Input.tsx");
 // Re-pinned for backlog #115: the shared input's placeholder is white/50, at or above 4.5:1, as the newsletter's fields are (test-live-check-fixes.ts).
@@ -276,6 +290,12 @@ check("inputs keep a 3:1 border and a 4.5:1 placeholder", input.includes("border
 check("off availability cells keep a 3:1 outline", read("src/components/ui/AvailabilityGrid.tsx").includes('"border-white/35 bg-white/5 text-white/70'));
 check("Coming Soon is the neutral chip, not the warn yellow", !read("src/components/sections/ProgramCard.tsx").includes("Coming Soon") || !/yellow-[0-9]{3}[^\n]*\n\s*Coming Soon/.test(read("src/components/sections/ProgramCard.tsx")));
 check("design-system.md documents the floor", read("ops/briefs/design-system.md").includes("### Contrast floor (audit M23)"));
+check(
+  "…and names the placeholder floor as /50 wherever it names it",
+  read("ops/briefs/design-system.md").includes("Placeholders are `placeholder:text-white/50` or brighter") &&
+    read("ops/briefs/design-system.md").includes("a placeholder below `/50`") &&
+    !/placeholder below `\/45`|still read `\/45`/.test(read("ops/briefs/design-system.md"))
+);
 
 if (failed > 0) {
   console.log(`\n${failed} check(s) failed.`);
