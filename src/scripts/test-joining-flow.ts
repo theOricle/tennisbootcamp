@@ -38,6 +38,11 @@
 // Checks that read source text normalise line endings (`read`). Exits
 // non-zero on any failure. Never spells the cohort length or total.
 
+// First (backlog #115): the home page and About read whether a block is open
+// for their closing line, through the stand-in database client, never the
+// real one (no rows: no block open).
+import "./stub-server-only";
+import "./stub-cohort-reads";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { createElement } from "react";
@@ -95,6 +100,7 @@ import { BootcampClass } from "../components/sections/BootcampClass";
 import { BootcampPoints } from "../components/sections/BootcampPoints";
 import { GoodToKnow } from "../components/sections/GoodToKnow";
 import { HowJoiningWorks, JOINING_STEPS } from "../components/sections/HowJoiningWorks";
+import { CLOSING_NO_DATES_HEADING, CLOSING_OPEN_HEADING } from "../components/sections/JoinClosing";
 import { ProgramGroupCard } from "../components/sections/ProgramGroupCard";
 
 let failed = 0;
@@ -500,32 +506,39 @@ check(
 // ── The home page, rendered (backlog #70; owner, 2026-11-17) ────────────────
 // "No price of any kind on the home page." The whole page is rendered here,
 // so a price that returns through any section fails, whichever file it is in.
-console.log("The home page: no price of any kind");
-const homePage = render(createElement(HomePage));
-const homeText = homePage.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-check("the rendered home page has no dollar sign, in its text, its markup or its structured data", !homePage.includes("$"), homePage.match(/.{0,40}\$.{0,40}/)?.[0]);
-check("…and no price word that needs no dollar sign: no per-session figure, no rates, no free", !/a session|per session|rates on request|\bfree\b|\bCAD\b/i.test(homeText), homeText.match(/a session|per session|rates on request|\bfree\b|\bCAD\b/i)?.[0]);
-check("the render is the real page: the hero, the band, the programs, the steps, the closing", homePage.includes("Where Athletes") && at(homePage, "Where Athletes") < at(homePage, ">Tennis</b>") && at(homePage, ">Tennis</b>") < at(homePage, ">Our Programs</h2>") && at(homePage, ">Our Programs</h2>") < at(homePage, ">How joining works</h2>") && at(homePage, ">How joining works</h2>") < at(homePage, ">Groups are open to join.</h2>"));
-check("the Tennis and Fitness graphic is not on the home page", !homePage.includes(">Tennis</h3>") && !homePage.includes(">Fitness</h3>") && !homeSrc.includes("BootcampClass"));
-check("the line under Our Programs is gone, and nothing replaced it: the cards follow the heading", /<h2 id="programs-grid-title"[^>]*>Our Programs<\/h2><div class="mt-\[18px\] md:mt-6"><ul role="list"/.test(homePage));
-check("no general class length and no classes a week on the home page", !/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i.test(homeText), homeText.match(/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i)?.[0]);
-// Re-pinned for backlog #111 (owner, 2026-11-30): the when reads the days and
-// times to be announced; it read "Ages 7–17 · Saturdays" and "16 and up · Sundays".
-check("the home cards keep title, who and when, and the link: three cards, each one link, no price line", [`Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}`, `16 and up · ${TIMES_TO_BE_ANNOUNCED}`, "Any age · By arrangement"].every((line) => homePage.includes(`>${line}</p>`)) && count(homePage, ">See groups") === 2 && count(homePage, ">See details") === 1);
-// Backlog #71 (owner, 2026-11-18): the same group for the whole cohort left
-// the home page only; the program pages' lists and About keep it (below).
-check("the home page reads Five levels to climb and no longer One group for the whole cohort", homeText.includes("Five levels to climb") && !/One group for all/i.test(homeText) && !homeText.includes(`for all ${COHORT_LENGTH}`));
-// Backlog #74 (owner, 2026-11-19): the band names Tennis and Fitness, each
-// with what it trains, and the two lines it said before left the home page
-// only. About and the program pages keep both (pinned below).
-check(
-  "the home page reads Tennis technique, tactics and focus and Fitness for power and stamina, and no longer the class idea or point play",
-  homeText.includes("Tennis technique, tactics and focus") &&
-    homeText.includes("Fitness for power and stamina") &&
-    !homeText.toLowerCase().includes(CLASS_IDEA) &&
-    !/point play/i.test(homeText),
-  homeText.match(/.{0,30}(tennis and fitness in every class|point play).{0,30}/i)?.[0]
-);
+// Re-pinned for backlog #115: the home page reads whether a block is open for
+// its closing line, so it is async and is rendered by awaiting it. Run last,
+// below, with no block open.
+async function homePageChecks() {
+  console.log("The home page: no price of any kind");
+  const homePage = render(await HomePage());
+  const homeText = homePage.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  check("the rendered home page has no dollar sign, in its text, its markup or its structured data", !homePage.includes("$"), homePage.match(/.{0,40}\$.{0,40}/)?.[0]);
+  check("…and no price word that needs no dollar sign: no per-session figure, no rates, no free", !/a session|per session|rates on request|\bfree\b|\bCAD\b/i.test(homeText), homeText.match(/a session|per session|rates on request|\bfree\b|\bCAD\b/i)?.[0]);
+  // Re-pinned for backlog #115: the closing read "Groups are open to join."
+  // whatever was open; with no block open it reads the none-open line.
+  check("the render is the real page: the hero, the band, the programs, the steps, the closing", homePage.includes("Where Athletes") && at(homePage, "Where Athletes") < at(homePage, ">Tennis</b>") && at(homePage, ">Tennis</b>") < at(homePage, ">Our Programs</h2>") && at(homePage, ">Our Programs</h2>") < at(homePage, ">How joining works</h2>") && at(homePage, ">How joining works</h2>") < at(homePage, `>${CLOSING_NO_DATES_HEADING}</h2>`) && !homePage.includes(`>${CLOSING_OPEN_HEADING}</h2>`));
+  check("the Tennis and Fitness graphic is not on the home page", !homePage.includes(">Tennis</h3>") && !homePage.includes(">Fitness</h3>") && !homeSrc.includes("BootcampClass"));
+  check("the line under Our Programs is gone, and nothing replaced it: the cards follow the heading", /<h2 id="programs-grid-title"[^>]*>Our Programs<\/h2><div class="mt-\[18px\] md:mt-6"><ul role="list"/.test(homePage));
+  check("no general class length and no classes a week on the home page", !/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i.test(homeText), homeText.match(/\d+-minute class|minutes? a week|class a week|classes a week|once a week/i)?.[0]);
+  // Re-pinned for backlog #111 (owner, 2026-11-30): the when reads the days and
+  // times to be announced; it read "Ages 7–17 · Saturdays" and "16 and up · Sundays".
+  check("the home cards keep title, who and when, and the link: three cards, each one link, no price line", [`Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}`, `16 and up · ${TIMES_TO_BE_ANNOUNCED}`, "Any age · By arrangement"].every((line) => homePage.includes(`>${line}</p>`)) && count(homePage, ">See groups") === 2 && count(homePage, ">See details") === 1);
+  // Backlog #71 (owner, 2026-11-18): the same group for the whole cohort left
+  // the home page only; the program pages' lists and About keep it (below).
+  check("the home page reads Five levels to climb and no longer One group for the whole cohort", homeText.includes("Five levels to climb") && !/One group for all/i.test(homeText) && !homeText.includes(`for all ${COHORT_LENGTH}`));
+  // Backlog #74 (owner, 2026-11-19): the band names Tennis and Fitness, each
+  // with what it trains, and the two lines it said before left the home page
+  // only. About and the program pages keep both (pinned below).
+  check(
+    "the home page reads Tennis technique, tactics and focus and Fitness for power and stamina, and no longer the class idea or point play",
+    homeText.includes("Tennis technique, tactics and focus") &&
+      homeText.includes("Fitness for power and stamina") &&
+      !homeText.toLowerCase().includes(CLASS_IDEA) &&
+      !/point play/i.test(homeText),
+    homeText.match(/.{0,30}(tennis and fitness in every class|point play).{0,30}/i)?.[0]
+  );
+}
 
 // ── The bootcamp words on the other pages (backlog #69, pass 2) ─────────────
 // The program entries type their lines in src/content/programs.ts; they are
@@ -656,134 +669,140 @@ check(
     read("src/app/enroll/[cohortId]/EnrollWizard.tsx").includes('{program?.type ?? "Program"}')
 );
 
-const aboutSrc = read("src/app/about/page.tsx");
-const aboutPage = render(createElement(AboutPage));
-check(
-  "About: the hero says every group is a bootcamp, in the heading's words, and still defines a cohort",
-  aboutPage.includes(`Every group is a bootcamp: ${CLASS_IDEA}. You train in a cohort — a fixed group that trains together for ${COHORT_LENGTH}.`) && aboutSrc.includes("is a bootcamp: {CLASS_IDEA}.")
-);
-const aboutText = aboutPage.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-// Re-pinned for backlog #70 (owner, 2026-11-17): the paragraph that said how
-// a class runs and what each part trains ("In every class, players rotate …
-// Tennis trains … Fitness trains …") left About. The Tennis and Fitness
-// graphic, moved here from the home page, says it, once.
-check(
-  "About: the Tennis and Fitness graphic stands in for the paragraph on how a class runs: shown once, and the paragraph is gone",
-  count(aboutPage, ">Tennis</h3>") === 1 &&
-    count(aboutPage, ">Fitness</h3>") === 1 &&
-    count(aboutSrc, "<BootcampClass") === 1 &&
-    CLASS_RUNS.every((run) => count(aboutPage, `${run.text}</li>`) === 1) &&
-    CLASS_PARTS.every((part) => part.trains.every((tile) => count(aboutPage, `${tile.label}</li>`) === 1)) &&
-    !aboutPage.includes(CLASS_LINE) &&
-    !aboutText.includes("Tennis trains") &&
-    !aboutText.includes("Fitness trains") &&
-    !aboutSrc.includes("CLASS_LINE") &&
-    !aboutSrc.includes("trainsInWords")
-);
-check(
-  "About: the graphic sits inside How a cohort works, under its paragraph and its list, and before What makes this different",
-  at(aboutPage, ">How a cohort works</h2>") > 0 &&
-    at(aboutPage, ">How a cohort works</h2>") < at(aboutPage, "Drop-in attendance") &&
-    at(aboutPage, "Drop-in attendance") < at(aboutPage, "players a group</p>") &&
-    at(aboutPage, "players a group</p>") < at(aboutPage, ">Tennis</h3>") &&
-    at(aboutPage, ">Fitness</h3>") < at(aboutPage, ">What makes this different</h2>")
-);
-check("About: the graphic brings no second page title: one h1, and the graphic's names are h3s under the section's h2", count(aboutPage, "<h1") === 1 && !aboutPage.includes(`>${CLASS_HEADING}</h2>`) && !aboutText.includes(CLASS_HEADING));
-// Re-pinned for backlog #70, fix round: the list item "Tennis and fitness in
-// the same class" / "Both parts, every class." (which had replaced "One
-// …-minute class a week") left the list. The opening paragraph says it and
-// the graphic right under the list draws it, so a list item said it a third
-// time. The list keeps two items: the one group, and the group size.
-const cohortListLabels = [...aboutPage.matchAll(/<p class="font-semibold text-white">([^<]*)<\/p>/g)].map((m) => m[1]);
-check(
-  "About: the cohort list is two items, the same group for the whole cohort and the group size",
-  cohortListLabels.length === 2 &&
-    cohortListLabels[0] === `The same group for all ${COHORT_LENGTH}` &&
-    cohortListLabels[1] === `Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group`,
-  cohortListLabels.join(" | ")
-);
-check(
-  "About: tennis and fitness in the one class is said in the opening paragraph and drawn in the graphic, and is not a list item",
-  aboutPage.includes(`Every group is a bootcamp: ${CLASS_IDEA}.`) &&
+// Re-pinned for backlog #115: About reads whether a block is open for its
+// closing line, so it is async and is rendered by awaiting it. Run last,
+// below, with no block open.
+async function aboutPageChecks() {
+  const aboutSrc = read("src/app/about/page.tsx");
+  const aboutPage = render(await AboutPage());
+  check(
+    "About: the hero says every group is a bootcamp, in the heading's words, and still defines a cohort",
+    aboutPage.includes(`Every group is a bootcamp: ${CLASS_IDEA}. You train in a cohort — a fixed group that trains together for ${COHORT_LENGTH}.`) && aboutSrc.includes("is a bootcamp: {CLASS_IDEA}.")
+  );
+  const aboutText = aboutPage.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  // Re-pinned for backlog #70 (owner, 2026-11-17): the paragraph that said how
+  // a class runs and what each part trains ("In every class, players rotate …
+  // Tennis trains … Fitness trains …") left About. The Tennis and Fitness
+  // graphic, moved here from the home page, says it, once.
+  check(
+    "About: the Tennis and Fitness graphic stands in for the paragraph on how a class runs: shown once, and the paragraph is gone",
     count(aboutPage, ">Tennis</h3>") === 1 &&
-    count(aboutPage, ">Fitness</h3>") === 1 &&
-    cohortListLabels.every((label) => !/tennis|fitness/i.test(label)) &&
-    !aboutPage.includes("in the same class") &&
-    !aboutPage.includes("Both parts, every class.") &&
-    !aboutSrc.includes("CLASS_PARTS")
-);
-check("About: no general class length and no classes a week anywhere on the page", !/\d+-minute class|\bminutes\b|\ba week\b|every week|once a week/i.test(aboutText) && !aboutSrc.includes("SESSION_MINUTES"), aboutText.match(/\d+-minute class|\bminutes\b|\ba week\b|every week|once a week/i)?.[0]);
-check(
-  "About: the group size is stated once on the page, in the list, in words from GROUP_MAX_PLAYERS, with its one line of why; the graphic carries no size",
-  aboutPage.includes(`>Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group</p>`) &&
-    aboutPage.includes(">More reps for each player, and feedback from your coach every session.</p>") &&
-    aboutSrc.includes("label: `Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group`") &&
-    count(aboutSrc, "Up to ") === 1 &&
-    count(aboutText, "players a group") === 1 &&
-    count(aboutText.toLowerCase(), "up to ") === 1 &&
-    !/\d+ players|per court|capped/i.test(aboutSrc) &&
-    !/\d+ players/i.test(aboutText)
-);
-check("About: no price on the page", !aboutPage.includes("$") && !/a session|per session/i.test(aboutText));
-// Re-pinned for backlog #70: the label is "Join a bootcamp" (it was "Join a
-// group"), and the one-lime-button count now counts lime links, since the
-// graphic's Tennis block and its tiles are lime too.
-check(
-  "About: closes on the main action, the lime Join a bootcamp and the quiz side line; no lime quiz button, no Browse Programs",
-  aboutSrc.includes('<JoinClosing source="about-closing" />') &&
-    /<a [^>]*data-main-cta="true"[^>]*href="\/programs"[^>]*>Join a bootcamp<\/a>/.test(aboutPage) &&
-    !aboutPage.includes("Join a group") &&
-    aboutPage.includes("Not sure which group? <a ") &&
-    /<a [^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>/.test(aboutPage) &&
-    (aboutPage.match(/<a [^>]*bg-\[#B4E655\]/g) ?? []).length === 1 &&
-    (aboutPage.match(/<button[^>]*bg-\[#B4E655\]/g) ?? []).length === 0 &&
-    count(aboutPage, "data-main-cta") === 1 &&
-    !aboutSrc.includes('variant="primary"') &&
-    !aboutSrc.includes("TrackedButton") &&
-    !aboutPage.includes("Browse Programs") &&
-    !aboutPage.includes("Not sure where you fit?")
-);
-// Re-pinned for backlog #75: it counted four headings. The founder section's
-// (the coach's name) left the page until his own bio.
-check("About: on the one Container and the one heading scale", !aboutSrc.includes("max-w-6xl") && count(aboutSrc, "<Heading") === 3 && !/<h[12][ >]/.test(aboutSrc) && count(aboutPage, "<h1") === 1);
-// Re-pinned for backlog #75: it read "the founder paragraphs and the tier
-// ladder are as they were". The founder paragraphs spoke for the coach in
-// words he did not write, so they left the page until his own bio.
-check(
-  "About: the tier ladder is as it was, and the founder paragraphs are gone",
-  !aboutSrc.includes("single conviction") && !aboutSrc.includes("four pillars") && aboutSrc.includes('variant="ladder"')
-);
-// Fix round, 2026-11-17: beside "Pick your group and join", the card no longer says our coaches place every player.
-check(
-  "About: the Serious at every level card says each group trains at one level, confirmed on court in week one, and no longer that every player is placed",
-  aboutPage.includes("Every group trains at one level, and your coach confirms yours on court in week one. The High Performance Youth Bootcamp is the competitive track;") &&
-    !aboutPage.includes("place every player") &&
-    !aboutPage.includes("structure and intent")
-);
-check(
-  "About: the title is balanced and each sentence is its own inline box, whole where it fits and wrapping where it does not, in the same words",
-  aboutSrc.includes('<Heading as="h1" className="max-w-3xl text-balance">') &&
-    aboutSrc.includes('const TITLE_SENTENCE = "inline-block";') &&
-    !aboutSrc.includes("whitespace-nowrap") &&
-    /<h1 class="[^"]*text-balance"><span class="inline-block">Serious training\.<\/span> <span class="inline-block">Measurable progress\.<\/span> <span class="inline-block">No filler\.<\/span><\/h1>/.test(aboutPage.replace(/<!-- -->/g, ""))
-);
-check("About: the ladder's link reads How levels work, the label the home page and Programs use", aboutSrc.includes("How levels work →") && !aboutSrc.includes("How tiers work") && />How levels work →<\/a>/.test(aboutPage));
-check(
-  "About: the side line's quiz link never breaks inside itself and is a 44px target",
-  /<a [^>]*class="whitespace-nowrap [^"]*py-\[13px\][^"]*"[^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>|<a [^>]*href="\/intake"[^>]*class="whitespace-nowrap [^"]*py-\[13px\][^"]*"[^>]*>Take the 2-minute quiz<\/a>/.test(aboutPage)
-);
-check("About: nothing said the old way, on the page or in its description", !OLD_WAY.test(aboutPage.replace(/<[^>]+>/g, " ")), aboutPage.replace(/<[^>]+>/g, " ").match(OLD_WAY)?.[0]);
-// Backlog #74 (owner, 2026-11-19): About keeps both lines that left the home
-// band (how a class rotates, and point play to finish), and its Fitness
-// block reads the four new aims and no old one.
-check(
-  "About: keeps the rotation and point play under the graphic, and reads Power, Stamina, Stability, Cardio with no speed or mobility",
-  aboutPage.includes("Rotate between the two all class</li>") &&
-    aboutPage.includes("Finish with point play</li>") &&
-    ["Power", "Stamina", "Stability", "Cardio"].every((label) => count(aboutPage, `${label}</li>`) === 1) &&
-    !/\b(speed|mobility)\b/i.test(aboutText),
-  aboutText.match(/.{0,30}\b(speed|mobility)\b.{0,10}/i)?.[0]
-);
+      count(aboutPage, ">Fitness</h3>") === 1 &&
+      count(aboutSrc, "<BootcampClass") === 1 &&
+      CLASS_RUNS.every((run) => count(aboutPage, `${run.text}</li>`) === 1) &&
+      CLASS_PARTS.every((part) => part.trains.every((tile) => count(aboutPage, `${tile.label}</li>`) === 1)) &&
+      !aboutPage.includes(CLASS_LINE) &&
+      !aboutText.includes("Tennis trains") &&
+      !aboutText.includes("Fitness trains") &&
+      !aboutSrc.includes("CLASS_LINE") &&
+      !aboutSrc.includes("trainsInWords")
+  );
+  check(
+    "About: the graphic sits inside How a cohort works, under its paragraph and its list, and before What makes this different",
+    at(aboutPage, ">How a cohort works</h2>") > 0 &&
+      at(aboutPage, ">How a cohort works</h2>") < at(aboutPage, "Drop-in attendance") &&
+      at(aboutPage, "Drop-in attendance") < at(aboutPage, "players a group</p>") &&
+      at(aboutPage, "players a group</p>") < at(aboutPage, ">Tennis</h3>") &&
+      at(aboutPage, ">Fitness</h3>") < at(aboutPage, ">What makes this different</h2>")
+  );
+  check("About: the graphic brings no second page title: one h1, and the graphic's names are h3s under the section's h2", count(aboutPage, "<h1") === 1 && !aboutPage.includes(`>${CLASS_HEADING}</h2>`) && !aboutText.includes(CLASS_HEADING));
+  // Re-pinned for backlog #70, fix round: the list item "Tennis and fitness in
+  // the same class" / "Both parts, every class." (which had replaced "One
+  // …-minute class a week") left the list. The opening paragraph says it and
+  // the graphic right under the list draws it, so a list item said it a third
+  // time. The list keeps two items: the one group, and the group size.
+  const cohortListLabels = [...aboutPage.matchAll(/<p class="font-semibold text-white">([^<]*)<\/p>/g)].map((m) => m[1]);
+  check(
+    "About: the cohort list is two items, the same group for the whole cohort and the group size",
+    cohortListLabels.length === 2 &&
+      cohortListLabels[0] === `The same group for all ${COHORT_LENGTH}` &&
+      cohortListLabels[1] === `Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group`,
+    cohortListLabels.join(" | ")
+  );
+  check(
+    "About: tennis and fitness in the one class is said in the opening paragraph and drawn in the graphic, and is not a list item",
+    aboutPage.includes(`Every group is a bootcamp: ${CLASS_IDEA}.`) &&
+      count(aboutPage, ">Tennis</h3>") === 1 &&
+      count(aboutPage, ">Fitness</h3>") === 1 &&
+      cohortListLabels.every((label) => !/tennis|fitness/i.test(label)) &&
+      !aboutPage.includes("in the same class") &&
+      !aboutPage.includes("Both parts, every class.") &&
+      !aboutSrc.includes("CLASS_PARTS")
+  );
+  check("About: no general class length and no classes a week anywhere on the page", !/\d+-minute class|\bminutes\b|\ba week\b|every week|once a week/i.test(aboutText) && !aboutSrc.includes("SESSION_MINUTES"), aboutText.match(/\d+-minute class|\bminutes\b|\ba week\b|every week|once a week/i)?.[0]);
+  check(
+    "About: the group size is stated once on the page, in the list, in words from GROUP_MAX_PLAYERS, with its one line of why; the graphic carries no size",
+    aboutPage.includes(`>Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group</p>`) &&
+      aboutPage.includes(">More reps for each player, and feedback from your coach every session.</p>") &&
+      aboutSrc.includes("label: `Up to ${numberInWords(GROUP_MAX_PLAYERS)} players a group`") &&
+      count(aboutSrc, "Up to ") === 1 &&
+      count(aboutText, "players a group") === 1 &&
+      count(aboutText.toLowerCase(), "up to ") === 1 &&
+      !/\d+ players|per court|capped/i.test(aboutSrc) &&
+      !/\d+ players/i.test(aboutText)
+  );
+  check("About: no price on the page", !aboutPage.includes("$") && !/a session|per session/i.test(aboutText));
+  // Re-pinned for backlog #70: the label is "Join a bootcamp" (it was "Join a
+  // group"), and the one-lime-button count now counts lime links, since the
+  // graphic's Tennis block and its tiles are lime too.
+  check(
+    "About: closes on the main action, the lime Join a bootcamp and the quiz side line; no lime quiz button, no Browse Programs",
+    // Re-pinned for backlog #115: the closing is told whether a block is open.
+    aboutSrc.includes('<JoinClosing source="about-closing" open={open} />') &&
+      /<a [^>]*data-main-cta="true"[^>]*href="\/programs"[^>]*>Join a bootcamp<\/a>/.test(aboutPage) &&
+      !aboutPage.includes("Join a group") &&
+      aboutPage.includes("Not sure which group? <a ") &&
+      /<a [^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>/.test(aboutPage) &&
+      (aboutPage.match(/<a [^>]*bg-\[#B4E655\]/g) ?? []).length === 1 &&
+      (aboutPage.match(/<button[^>]*bg-\[#B4E655\]/g) ?? []).length === 0 &&
+      count(aboutPage, "data-main-cta") === 1 &&
+      !aboutSrc.includes('variant="primary"') &&
+      !aboutSrc.includes("TrackedButton") &&
+      !aboutPage.includes("Browse Programs") &&
+      !aboutPage.includes("Not sure where you fit?")
+  );
+  // Re-pinned for backlog #75: it counted four headings. The founder section's
+  // (the coach's name) left the page until his own bio.
+  check("About: on the one Container and the one heading scale", !aboutSrc.includes("max-w-6xl") && count(aboutSrc, "<Heading") === 3 && !/<h[12][ >]/.test(aboutSrc) && count(aboutPage, "<h1") === 1);
+  // Re-pinned for backlog #75: it read "the founder paragraphs and the tier
+  // ladder are as they were". The founder paragraphs spoke for the coach in
+  // words he did not write, so they left the page until his own bio.
+  check(
+    "About: the tier ladder is as it was, and the founder paragraphs are gone",
+    !aboutSrc.includes("single conviction") && !aboutSrc.includes("four pillars") && aboutSrc.includes('variant="ladder"')
+  );
+  // Fix round, 2026-11-17: beside "Pick your group and join", the card no longer says our coaches place every player.
+  check(
+    "About: the Serious at every level card says each group trains at one level, confirmed on court in week one, and no longer that every player is placed",
+    aboutPage.includes("Every group trains at one level, and your coach confirms yours on court in week one. The High Performance Youth Bootcamp is the competitive track;") &&
+      !aboutPage.includes("place every player") &&
+      !aboutPage.includes("structure and intent")
+  );
+  check(
+    "About: the title is balanced and each sentence is its own inline box, whole where it fits and wrapping where it does not, in the same words",
+    aboutSrc.includes('<Heading as="h1" className="max-w-3xl text-balance">') &&
+      aboutSrc.includes('const TITLE_SENTENCE = "inline-block";') &&
+      !aboutSrc.includes("whitespace-nowrap") &&
+      /<h1 class="[^"]*text-balance"><span class="inline-block">Serious training\.<\/span> <span class="inline-block">Measurable progress\.<\/span> <span class="inline-block">No filler\.<\/span><\/h1>/.test(aboutPage.replace(/<!-- -->/g, ""))
+  );
+  check("About: the ladder's link reads How levels work, the label the home page and Programs use", aboutSrc.includes("How levels work →") && !aboutSrc.includes("How tiers work") && />How levels work →<\/a>/.test(aboutPage));
+  check(
+    "About: the side line's quiz link never breaks inside itself and is a 44px target",
+    /<a [^>]*class="whitespace-nowrap [^"]*py-\[13px\][^"]*"[^>]*href="\/intake"[^>]*>Take the 2-minute quiz<\/a>|<a [^>]*href="\/intake"[^>]*class="whitespace-nowrap [^"]*py-\[13px\][^"]*"[^>]*>Take the 2-minute quiz<\/a>/.test(aboutPage)
+  );
+  check("About: nothing said the old way, on the page or in its description", !OLD_WAY.test(aboutPage.replace(/<[^>]+>/g, " ")), aboutPage.replace(/<[^>]+>/g, " ").match(OLD_WAY)?.[0]);
+  // Backlog #74 (owner, 2026-11-19): About keeps both lines that left the home
+  // band (how a class rotates, and point play to finish), and its Fitness
+  // block reads the four new aims and no old one.
+  check(
+    "About: keeps the rotation and point play under the graphic, and reads Power, Stamina, Stability, Cardio with no speed or mobility",
+    aboutPage.includes("Rotate between the two all class</li>") &&
+      aboutPage.includes("Finish with point play</li>") &&
+      ["Power", "Stamina", "Stability", "Cardio"].every((label) => count(aboutPage, `${label}</li>`) === 1) &&
+      !/\b(speed|mobility)\b/i.test(aboutText),
+    aboutText.match(/.{0,30}\b(speed|mobility)\b.{0,10}/i)?.[0]
+  );
+}
 
 console.log("The words that never appear");
 {
@@ -923,8 +942,13 @@ const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
 // Later items append their scripts after this one (audit N), so it is pinned as run, not as last.
 check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-joining-flow.ts"));
 
-if (failed > 0) {
-  console.log(`\n${failed} check(s) failed.`);
-  process.exit(1);
-}
-console.log("\nAll joining-flow checks passed.");
+homePageChecks()
+  .then(aboutPageChecks)
+  .catch((err) => check("the home page and About render", false, err instanceof Error ? err.message : String(err)))
+  .then(() => {
+    if (failed > 0) {
+      console.log(`\n${failed} check(s) failed.`);
+      process.exit(1);
+    }
+    console.log("\nAll joining-flow checks passed.");
+  });

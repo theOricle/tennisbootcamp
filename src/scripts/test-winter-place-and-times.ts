@@ -228,7 +228,9 @@ async function main() {
   check("home's program cards and the dashboard's suggestion line: who, then the days and times to be announced", programWhoWhenLine(groupsForProgram("youth-programs")) === `Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}` && programWhoWhenLine(groupsForProgram("bootcamps")) === `16 and up · ${TIMES_TO_BE_ANNOUNCED}` && read("src/app/dashboard/DashboardView.tsx").includes("programWhoWhenLine(groups)"));
 
   setCohortRows([]);
-  const home = render(createElement(HomePage));
+  // Re-pinned for backlog #115: the home page reads whether a block is open
+  // for its closing line, so it is async and is rendered by awaiting it.
+  const home = render(await HomePage());
   const homeWords = words(home);
   check("home: the program cards say the days and times are to be announced", homeWords.includes(`Ages 7–17 · ${TIMES_TO_BE_ANNOUNCED}`) && homeWords.includes(`16 and up · ${TIMES_TO_BE_ANNOUNCED}`));
   check("home: Where we train names the city and how a group's place is set, and no club", homeWords.includes(`Where we train ${WHERE_WE_TRAIN_CITY} ${WHERE_WE_TRAIN_LINE}`) && !home.includes(CLUB.name) && !home.includes("google.com/maps"));

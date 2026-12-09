@@ -16,6 +16,9 @@
 //      to lessons_cta_click. Fix round: the page's outline "Email
 //      info@tennisbootcamp.ca" carries the same subject, and no Private
 //      Lessons string mentions the quiz; its words offer the email.
+//      Backlog #115: that outline button left, so the page has one button
+//      to the email with the address under it as plain text, and it closes
+//      on its own ask, the address a text link to the same email.
 //
 // The repo has no DOM test runner: the screens are rendered to static markup,
 // and a button's click handler is read off the elements its component
@@ -275,25 +278,58 @@ async function main() {
     () => pageAsk.length === 1 && pageAsk[0].className.includes("bg-[#B4E655]") && pageAsk[0].className.includes("w-full") && pageAsk[0].html.includes("data-main-cta"),
     () => pageError || pageAsk[0]?.html || "no Ask about lessons link"
   );
+  // Re-pinned for backlog #115: the address under the button was a second
+  // button, the outline "Email info@tennisbootcamp.ca"; it is written there
+  // as plain text now, so the page has one button to that email.
+  const afterAsk = pageAsk[0] ? page.slice(page.indexOf(pageAsk[0].html) + pageAsk[0].html.length) : "";
   check(
-    "…with the address written right under it (the outline Email info@tennisbootcamp.ca, which signed-in visitors see too)",
-    () => wordsAfter(page, pageAsk[0]?.html).startsWith(`Email ${ADDRESS}`),
+    "…with the address written right under it, as plain text, not a second button",
+    () => wordsAfter(page, pageAsk[0]?.html).startsWith(ADDRESS) && afterAsk.trimStart().startsWith("<p ") && afterAsk.indexOf(ADDRESS) < afterAsk.indexOf("<a "),
     () => pageError || wordsAfter(page, pageAsk[0]?.html)
   );
   // Fix round: the page offers only the email, in its words and on both of
   // its buttons. Its closing (the main action and the quiz side line, below
   // the levels) is the site's own and stays.
-  const pageEmail = anchors(page).find((a) => a.text === `Email ${ADDRESS}`);
+  // Re-pinned for backlog #115: one button to the email, and the page closes
+  // on its own ask, never on group bootcamps: "Tell us what you want to work
+  // on." and the address as a text link (no button) to the same email, the
+  // way in for a signed-in holder, whose panel has no Ask about lessons.
+  const mailLinks = anchors(page).filter((a) => a.href.startsWith("mailto:"));
+  const closingLink = anchors(page).find((a) => a.text === ADDRESS);
+  const isButton = (a: Anchor) => /\bbg-\[#B4E655\]|\bborder\b/.test(a.className);
   check(
-    "both buttons carry the subject: Ask about lessons and the outline Email info@tennisbootcamp.ca under it",
-    () => pageAsk.length === 1 && pageAsk[0].href === LESSONS_MAILTO && pageEmail?.href === LESSONS_MAILTO,
-    () => pageError || `${pageAsk[0]?.href} | ${pageEmail?.href}`
+    "one button to the email, Ask about lessons; the closing's address is a text link to the same email, with its subject",
+    () =>
+      pageAsk.length === 1 &&
+      pageAsk[0].href === LESSONS_MAILTO &&
+      !anchors(page).some((a) => a.text === `Email ${ADDRESS}`) &&
+      mailLinks.filter(isButton).length === 1 &&
+      closingLink?.href === LESSONS_MAILTO &&
+      !isButton(closingLink) &&
+      mailLinks.length === 2,
+    () => pageError || mailLinks.map((a) => `${a.text} → ${a.href}`).join(" | ")
   );
-  const pageTop = pageEmail ? page.slice(0, page.indexOf(pageEmail.html) + pageEmail.html.length) : "";
+  // The panel now ends on the address under the button (it ended on the
+  // outline button); the closing is checked on its own.
+  const askAt = pageAsk[0] ? page.indexOf(pageAsk[0].html) : -1;
+  const pageTop = askAt === -1 ? "" : page.slice(0, page.indexOf("</p>", askAt) + 4);
   check(
-    "the page, from its title to the panel's last button, never mentions the quiz or links to it",
-    () => pageTop.length > 0 && !/quiz/i.test(words(pageTop)) && !pageTop.includes("/intake"),
-    () => pageError || words(pageTop).match(/.{0,60}quiz.{0,20}/i)?.[0] || "no Email button found"
+    "the page, from its title to the address under the panel's button, never mentions the quiz or links to it",
+    () => pageTop.length > 0 && pageTop.includes(ADDRESS) && !/quiz/i.test(words(pageTop)) && !pageTop.includes("/intake"),
+    () => pageError || words(pageTop).match(/.{0,60}quiz.{0,20}/i)?.[0] || "no Ask about lessons button found"
+  );
+  const lessonsClosing = /<section aria-labelledby="lessons-closing-title"[\s\S]*?<\/section>/.exec(page)?.[0] ?? "";
+  const closingFacts = {
+    words: words(lessonsClosing) === `Tell us what you want to work on. Email ${ADDRESS}`,
+    "no quiz or bootcamp in it": !/\bquiz\b|\bbootcamps?\b/i.test(words(lessonsClosing)),
+    "no group closing": !page.includes('aria-labelledby="join-closing-title"'),
+    "no main button to the groups": !anchors(page).some((a) => a.html.includes("data-main-cta") && a.href.startsWith("/programs")),
+    "after the panel": lessonsClosing.length > 0 && page.indexOf(lessonsClosing) > askAt,
+  };
+  check(
+    "its closing is its own ask: Tell us what you want to work on, and the address; no quiz, no Join a bootcamp, no group closing",
+    () => Object.values(closingFacts).every(Boolean),
+    () => pageError || Object.entries(closingFacts).filter(([, ok]) => !ok).map(([fact]) => fact).join(", ")
   );
   const privateLessons = listedPrograms.find((p) => p.slug === "private-lessons")!;
   const privateWords = [privateLessons, groupById("private-lessons")!].flatMap((entry) =>

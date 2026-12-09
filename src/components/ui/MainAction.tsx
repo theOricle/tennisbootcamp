@@ -39,8 +39,11 @@ export const PADDED_INLINE_LINK =
   "focus-visible:after:ring-2 focus-visible:after:ring-[#B4E655]/50 " +
   "focus-visible:after:ring-offset-2 focus-visible:after:ring-offset-[#061427]";
 
-/** The side line's link is the line's one action, so it is a 44px target. */
-const SIDE_LINE_LINK = `${LIME_LINK_TEXT} ${PADDED_INLINE_LINK}`;
+/**
+ * The side line's link is the line's one action, so it is a 44px target.
+ * The Private Lessons closing's email link wears it too (backlog #115).
+ */
+export const SIDE_LINE_LINK = `${LIME_LINK_TEXT} ${PADDED_INLINE_LINK}`;
 
 /**
  * The quiz as a side line. A signed-in account with quiz answers on file is

@@ -48,6 +48,7 @@ import {
 } from "../content/locations";
 import { COHORT_TOTAL_CENTS, COHORT_WEEKS, listedPrograms, programGroups } from "../content/programs";
 import { JOIN_CTA_LABEL } from "../lib/mainAction";
+import { CLOSING_NO_DATES_HEADING, CLOSING_OPEN_HEADING } from "../components/sections/JoinClosing";
 import { cohortWhereLine } from "../lib/locationCatalog";
 import {
   EMPTY_QUERY,
@@ -267,7 +268,9 @@ async function locationsPageChecks() {
   check("\"We train at one club right now\" is gone, and no club is named while none is set", !shown.includes("We train at one club right now") && !shown.includes("meets there") && !page.includes(NAME) && !page.includes("google.com/maps"));
   check("one card: Location to be announced, the city under it, every group listed in it", (page.match(/<section aria-labelledby="location-/g) ?? []).length === 1 && page.includes(`id="location-unset" class="mt-4 break-words text-2xl font-semibold tracking-tight text-white">${PLACE_TO_BE_ANNOUNCED}</h2>`) && page.includes(`>${WHERE_WE_TRAIN_CITY}</p>`) && programGroups.every((g) => page.includes(`>${g.name}</span>`)));
   check("what runs there, as each card says it: days and times to be announced, Dates coming soon, By arrangement", shown.includes("Days and times to be announced") && shown.includes("Dates coming soon") && shown.includes("By arrangement") && !/Saturdays|Sundays/.test(shown));
-  check("each program links to its page; Browse Programs to the whole catalog; the main action to close", listedPrograms.every((p) => page.includes(`href="/programs/${p.slug}"`)) && page.includes(">Browse Programs<") && page.includes('href="/programs"') && page.includes(">Groups are open to join.</h2>") && page.includes(`>${JOIN_CTA_LABEL}</a>`) && JOIN_CTA_LABEL === "Join a bootcamp" && page.includes("Not sure which group?") && page.includes("Take the 2-minute quiz"));
+  // Re-pinned for backlog #115: the closing read "Groups are open to join."
+  // with no block open; it says so only while one is (checked below, too).
+  check("each program links to its page; Browse Programs to the whole catalog; the main action to close", listedPrograms.every((p) => page.includes(`href="/programs/${p.slug}"`)) && page.includes(">Browse Programs<") && page.includes('href="/programs"') && page.includes(`>${CLOSING_NO_DATES_HEADING}</h2>`) && !page.includes(`>${CLOSING_OPEN_HEADING}</h2>`) && page.includes(`>${JOIN_CTA_LABEL}</a>`) && JOIN_CTA_LABEL === "Join a bootcamp" && page.includes("Not sure which group?") && page.includes("Take the 2-minute quiz"));
   check("no club-membership line while no group trains at the club it describes", !shown.includes("club requirements") && !shown.includes("$100"));
 
   setCohortRows([row("at-club", "Newtonbrook Tennis Club, courts 1–2"), row("typed", "Downsview Park, court 3")]);
@@ -278,6 +281,7 @@ async function locationsPageChecks() {
   check("…its Browse Programs chooses the club; the others open the whole catalog", placed.includes('href="/programs?location=newtonbrook"'));
   check("a typed place: its own card, as typed, with no area and no map link of its own", (placed.match(/google\.com\/maps/g) ?? []).length === 1 && placed.includes(">Downsview Park, court 3</h2>"));
   check("the groups with no place yet stay under Location to be announced", placed.includes(`>${PLACE_TO_BE_ANNOUNCED}</h2>`) && (placed.match(/<section aria-labelledby="location-/g) ?? []).length === 3);
+  check("…and with a block open, the closing says groups are open to join", placed.includes(`>${CLOSING_OPEN_HEADING}</h2>`) && !placed.includes(`>${CLOSING_NO_DATES_HEADING}</h2>`));
   setCohortRows([]);
 
   const locationsSrc = read("src/app/locations/page.tsx");

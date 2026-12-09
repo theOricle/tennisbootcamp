@@ -167,6 +167,8 @@ const SECTIONS = [
   "src/components/sections/WhereAndWho.tsx",
   "src/components/sections/GoodToKnow.tsx",
   "src/components/sections/JoinClosing.tsx",
+  // Backlog #115: the Private Lessons page's closing.
+  "src/components/sections/LessonsClosing.tsx",
   "src/components/sections/BootcampClass.tsx",
   "src/components/sections/EventsList.tsx",
   "src/components/sections/EmailCapture.tsx",

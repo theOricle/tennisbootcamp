@@ -527,7 +527,9 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             #115). A signed-in holder is on our list already (audit M32);
             their next step sits in the panel. A program booked by
             arrangement closes on its own ask instead, for everyone, never
-            on group bootcamps (backlog #115). */}
+            on group bootcamps (backlog #115): its address links to the same
+            email, so a signed-in holder, whose panel has no Ask about
+            lessons, still has a way to ask. */}
         {arranged ? (
           <LessonsClosing className="mt-12" />
         ) : (
