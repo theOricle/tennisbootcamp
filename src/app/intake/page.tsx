@@ -1067,6 +1067,7 @@ function IntakePageInner() {
   // ── Already taken ─────────────────────────────────────────────────────────
   // Only once the draft has been checked (a half-finished quiz is never
   // hidden behind the panel) and on the first step, untouched.
+  /* eslint-disable react-hooks/refs -- draftInProgress is written in the same tick that sets draftChecked, so the render that reads it sees its value */
   if (
     quiz.state === "taken" &&
     !skipTakenPanel &&
@@ -1078,6 +1079,7 @@ function IntakePageInner() {
     // whose ages take one of its players (never a flash of the others).
     !household.loading
   ) {
+    /* eslint-enable react-hooks/refs */
     return (
       <AlreadyTakenPanel
         playerCount={quiz.playerCount}
