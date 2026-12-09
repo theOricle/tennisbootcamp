@@ -328,7 +328,8 @@ check("VENUE_LINE is gone from every surface and from membership.ts", sources.ev
   );
   check("…and for any other place, or none, there is no line", membershipNoteFor(null) === null && membershipNoteFor(undefined) === null && membershipNoteFor({ id: "elsewhere" }) === null && membershipNoteFor(locationForCohort({ locationId: "Downsview Park" })) === null);
   process.env.NEXT_PUBLIC_CLUB_GUEST_OK = "true";
-  check("the flag's variants name the club's fall season, so they too show only for that club", (membershipNoteFor(club) ?? "").includes("$100 until November") && membershipNoteFor({ id: "elsewhere" }) === null);
+  // Re-pinned for backlog #48/#49: the variants read "$100 until November"; the fee is per season, with no month.
+  check("the flag's variants name the club's season fee, with no month, so they too show only for that club", (membershipNoteFor(club) ?? "").includes("$100 a season") && !/November|until/.test(membershipNoteFor(club) ?? "") && membershipNoteFor({ id: "elsewhere" }) === null);
   if (flag === undefined) delete process.env.NEXT_PUBLIC_CLUB_GUEST_OK;
   else process.env.NEXT_PUBLIC_CLUB_GUEST_OK = flag;
 }
