@@ -23,8 +23,9 @@ export const NO_DATES_LINE = "No group has dates yet.";
 /**
  * What is true when blocks are open but none is listed for this household:
  * each is by approval, or for other ages (or, on the dashboard, one the
- * account is already in). `whom` is "you", "your players", or a player's
- * first name.
+ * account is already in), or, on the quiz's already-taken screen, each is
+ * full (backlog #118). `whom` is "you", "your players", or a player's first
+ * name.
  */
 export function noOpenGroupLine(whom: string): string {
   return `No group with dates is open to ${whom} right now.`;
