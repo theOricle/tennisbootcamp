@@ -425,7 +425,8 @@ check("detail: the groups as cards, one per open block, with its seats", detail.
 check("detail: Levels in this program lights the groups' tags on the ladder", detail.includes("Levels in this program") && /<TierLine variant="ladder" orientation="vertical"[^>]*tiers=\{tags\}/.test(detail) && detail.includes("programLevelTags(groups)"));
 // One name for one link (fix round, 2026-11-17): the home page and /programs read "How levels work →" to the same ladder.
 check("detail: the ladder link reads How levels work, like the strip's", /<Link href="\/assessment#ladder" className=\{`mt-2 \$\{TEXT_LINK_LIME\}`\}>\s*How levels work →\s*<\/Link>/.test(detail) && !detail.includes("How tiers work"));
-// The closing one block below reads "Groups are open to join.", so the empty state no longer opens on "Groups are forming."
+// The closing one block below read "Groups are open to join.", so the empty state no longer opens on "Groups are forming."
+// Backlog #115: the closing now says that only while a block is open; with none, as here, that dates for new cohorts are coming.
 check("detail: with no public cohort, the line says the dates are not public yet, and no longer that groups are forming", detail.includes("Cohort dates aren&apos;t public yet.{\" \"}") && !/>\s*Groups are forming\./.test(detail) && !detail.includes("Groups are forming. Cohort dates"));
 // Re-pinned for backlog #85 (fix round): the list of cohort cards under the
 // groups repeated the open blocks in older words ("Spots open" on a
@@ -440,11 +441,20 @@ check(
 );
 // Re-pinned for backlog #103 (fix round): the button opens the same email as
 // Ask about lessons, the subject filled in; it read a plain mailto: link.
+// Re-pinned for backlog #115: the outline "Email info@…" button under the
+// panel left, so the page has one button to that email; the inbox outside
+// the panel is now the page's closing, LessonsClosing, for everyone, its
+// address a link to the same email.
 {
-  const inbox = /\{arranged && \(\s*<Button[^>]*href=\{ASK_ABOUT_LESSONS_HREF\}[^>]*>\s*Email \{CONTACT_EMAIL\}/.exec(detail);
+  const lessonsClosing = read("src/components/sections/LessonsClosing.tsx");
+  const closing = /\{arranged \? \(\s*<LessonsClosing className="mt-12" \/>\s*\) : \(/.exec(detail);
   check(
     "detail: a program booked by arrangement offers the inbox outside the viewer panel, so a signed-in holder sees it too, with the lessons subject",
-    !!inbox && inbox.index > panelClose && !detail.includes("href={`mailto:${CONTACT_EMAIL}`}")
+    !!closing &&
+      closing.index > panelClose &&
+      /<TrackedLink href=\{ASK_ABOUT_LESSONS_HREF\} track="lessons"[^>]*>\s*\{CONTACT_EMAIL\}\s*<\/TrackedLink>/.test(lessonsClosing) &&
+      !/Email \{CONTACT_EMAIL\}/.test(detail) &&
+      !detail.includes("href={`mailto:${CONTACT_EMAIL}`}")
   );
 }
 const dashboardPage = read("src/app/dashboard/page.tsx");

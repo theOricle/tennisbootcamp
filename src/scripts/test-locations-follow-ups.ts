@@ -301,9 +301,10 @@ async function main() {
   console.log("A change in admin shows on /locations at once, as on /programs");
   check("COHORT_PAGES includes /locations", () => (COHORT_PAGES as readonly string[]).includes("/locations"), () => json(COHORT_PAGES));
   // Re-pinned for backlog #106: the quiz joins them after /locations (test-quiz-refresh.ts).
+  // Re-pinned for backlog #115: About joins them after the quiz, its closing reading whether a block is open (test-live-check-fixes.ts).
   check(
-    "…beside the pages it already held, and nothing else: /, /programs and /locations, then the quiz (backlog #106); the program pages' route unchanged",
-    () => json(COHORT_PAGES) === json(["/", "/programs", "/locations", "/intake"]) && COHORT_DETAIL_ROUTE === "/programs/[slug]",
+    "…beside the pages it already held, and nothing else: /, /programs and /locations, then the quiz (backlog #106) and /about (backlog #115); the program pages' route unchanged",
+    () => json(COHORT_PAGES) === json(["/", "/programs", "/locations", "/intake", "/about"]) && COHORT_DETAIL_ROUTE === "/programs/[slug]",
     () => `${json(COHORT_PAGES)} ${COHORT_DETAIL_ROUTE}`
   );
   {
@@ -320,8 +321,8 @@ async function main() {
       cache.revalidatePath = real;
     }
     check(
-      "revalidateCohortPages marks /locations stale with /programs, and otherwise only what it marked before and the quiz (backlog #106)",
-      () => json(marked) === json(["/", "/programs", "/locations", "/intake", "/programs/[slug] (page)"]),
+      "revalidateCohortPages marks /locations stale with /programs, and otherwise only what it marked before, the quiz (backlog #106) and About (backlog #115)",
+      () => json(marked) === json(["/", "/programs", "/locations", "/intake", "/about", "/programs/[slug] (page)"]),
       () => json(marked)
     );
   }

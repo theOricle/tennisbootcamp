@@ -31,7 +31,7 @@ export const INLINE_LIME_LINK = `${LIME_LINK_TEXT} ${FOCUS_RING}`;
  * everything around it, where it was. The focus ring is the one ring, drawn
  * on a pseudo-element inset by that padding, so it hugs the words instead of
  * crossing the line above or below. The quiz side line and the program
- * titles on /programs use it.
+ * titles on /programs and /locations use it.
  */
 export const PADDED_INLINE_LINK =
   "relative py-[13px] focus:outline-none " +
@@ -39,8 +39,11 @@ export const PADDED_INLINE_LINK =
   "focus-visible:after:ring-2 focus-visible:after:ring-[#B4E655]/50 " +
   "focus-visible:after:ring-offset-2 focus-visible:after:ring-offset-[#061427]";
 
-/** The side line's link is the line's one action, so it is a 44px target. */
-const SIDE_LINE_LINK = `${LIME_LINK_TEXT} ${PADDED_INLINE_LINK}`;
+/**
+ * The side line's link is the line's one action, so it is a 44px target.
+ * The Private Lessons closing's email link wears it too (backlog #115).
+ */
+export const SIDE_LINE_LINK = `${LIME_LINK_TEXT} ${PADDED_INLINE_LINK}`;
 
 /**
  * The quiz as a side line. A signed-in account with quiz answers on file is

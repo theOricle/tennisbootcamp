@@ -271,7 +271,8 @@ for (const file of files) {
 }
 check("no text, placeholder or micro type below the floor", offenders.length === 0, `\n      ${offenders.join("\n      ")}`);
 const input = read("src/components/ui/Input.tsx");
-check("inputs keep a 3:1 border", input.includes("border-white/35") && input.includes("placeholder:text-white/45"));
+// Re-pinned for backlog #115: the shared input's placeholder is white/50, at or above 4.5:1, as the newsletter's fields are (test-live-check-fixes.ts).
+check("inputs keep a 3:1 border and a 4.5:1 placeholder", input.includes("border-white/35") && input.includes("placeholder:text-white/50") && !input.includes("placeholder:text-white/45"));
 check("off availability cells keep a 3:1 outline", read("src/components/ui/AvailabilityGrid.tsx").includes('"border-white/35 bg-white/5 text-white/70'));
 check("Coming Soon is the neutral chip, not the warn yellow", !read("src/components/sections/ProgramCard.tsx").includes("Coming Soon") || !/yellow-[0-9]{3}[^\n]*\n\s*Coming Soon/.test(read("src/components/sections/ProgramCard.tsx")));
 check("design-system.md documents the floor", read("ops/briefs/design-system.md").includes("### Contrast floor (audit M23)"));

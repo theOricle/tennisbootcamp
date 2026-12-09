@@ -464,6 +464,26 @@ export function openBlockCards(cards: readonly GroupCard[]): GroupCard[] {
   return cards.filter((c) => c.block !== null);
 }
 
+/**
+ * Is this card's block open to join? It shows a block, and the card's own
+ * rule (groupStatus) does not call it Full: "Enroll", the last spots or a
+ * by-approval "Ask to join". A full block is not open, nor a group with no
+ * block. Seats that could not be read leave a block open, as its card then
+ * reads "Open to join".
+ */
+export function cardOpenToJoin(card: GroupCard): boolean {
+  return card.block !== null && groupStatus(card.group, card.block.seatsLeft)?.kind !== "full";
+}
+
+/**
+ * Is any group open to join (cardOpenToJoin)? The /programs lead and the
+ * closing on every page read this one rule (backlog #115), so neither says
+ * groups are open above cards that all read "Full".
+ */
+export function anyBlockOpenToJoin(cards: readonly GroupCard[]): boolean {
+  return cards.some(cardOpenToJoin);
+}
+
 // ─── Signed in (owner, 2026-11-19: no dead end) ─────────────────────────────
 
 /**

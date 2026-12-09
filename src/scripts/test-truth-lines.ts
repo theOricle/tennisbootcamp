@@ -22,6 +22,10 @@
 // as source without comments. Source reads normalise line endings. Exits
 // non-zero on any failure.
 
+// First (backlog #115): /about reads whether a block is open for its closing
+// line, through the stand-in database client, never the real one.
+import "./stub-server-only";
+import "./stub-cohort-reads";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement, type ReactElement } from "react";
@@ -106,47 +110,52 @@ check(
 );
 
 // ── /about ──────────────────────────────────────────────────────────────────
-console.log("/about: no move-up promise, no founder text, and the page still reads complete");
-const aboutHtml = render(createElement(AboutPage));
-const aboutText = text(aboutHtml);
-const aboutSrc = withoutComments(read("src/app/about/page.tsx"));
+// Re-pinned for backlog #115: About reads whether a block is open for its
+// closing line, so the page is async and is rendered by awaiting it (no rows:
+// no block open). Run last, below; the checks are unchanged.
+async function aboutChecks() {
+  console.log("/about: no move-up promise, no founder text, and the page still reads complete");
+  const aboutHtml = render(await AboutPage());
+  const aboutText = text(aboutHtml);
+  const aboutSrc = withoutComments(read("src/app/about/page.tsx"));
 
-check(
-  "the cohort card: a start date and an end date, and our coaches set each player's level",
-  aboutText.includes(`Each ${COHORT_LENGTH_ADJ} block has a start date and an end date, and our coaches set each player's level.`)
-);
-// The promise that left: "at the end you move to a harder block, not the
-// same one again". It may return only with the owner's line (TIER_RERATE_LINE).
-const MOVE_UP = [
-  /\bmove[sd]?\s+(?:you\s+|them\s+|players?\s+)?up\b/i,
-  /\bmove[sd]?\s+(?:you\s+|them\s+)?(?:on\s+)?to\s+a\s+(?:harder|higher|new|next)\b/i,
-  /\b(?:harder|higher|next)\s+(?:block|cohort|level|group)\b/i,
-  /\bnot the same one again\b/i,
-  /\bdefined objectives\b/i,
-  /\bat the end,? you\b/i,
-];
-const moveUp = MOVE_UP.find((re) => re.test(aboutText));
-check("no move-up promise while no move-up rule is on file (TIER_RERATE_LINE is null)", TIER_RERATE_LINE === null && !moveUp, String(moveUp ?? "TIER_RERATE_LINE is set: re-pin"));
-check(
-  "no founder text: neither paragraph, no coach's name or title, nothing read from coaches.ts",
-  !/single conviction|four pillars|His coaching|built Tennis Bootcamp/i.test(aboutText) &&
-    coaches.every((c) => !aboutText.includes(c.name) && !aboutText.includes(c.role)) &&
-    !/\b(?:Sina|Kassaian)\b/.test(aboutText) &&
-    !aboutSrc.includes("content/coaches") &&
-    !/\blead\.(?:name|role)\b/.test(aboutSrc)
-);
-const h2s = aboutHtml.split(/<h2\b/).slice(1).map((chunk) => {
-  const end = chunk.indexOf("</h2>");
-  return { heading: text(chunk.slice(chunk.indexOf(">") + 1, end)), under: words(text(chunk.slice(end + 5))) };
-});
-const bare = h2s.filter((h) => h.under < 8);
-check("every section heading has text under it", h2s.length >= 2 && bare.length === 0, bare.map((h) => h.heading).join(", "));
-const sections = [...aboutHtml.matchAll(/<section\b[^>]*>([\s\S]*?)<\/section>/g)].map((m) => words(text(m[1])));
-check("no empty section", sections.length >= 2 && sections.every((n) => n >= 8), sections.join(", "));
-check(
-  "nothing stands in for a person or a quote: no placeholder, no blockquote, no quotation marks",
-  !/lorem|placeholder|coming soon|\bTBD\b|\[NEED/i.test(aboutText) && !/<blockquote|<q\b|<figcaption/i.test(aboutHtml) && !/[“”]/.test(aboutText)
-);
+  check(
+    "the cohort card: a start date and an end date, and our coaches set each player's level",
+    aboutText.includes(`Each ${COHORT_LENGTH_ADJ} block has a start date and an end date, and our coaches set each player's level.`)
+  );
+  // The promise that left: "at the end you move to a harder block, not the
+  // same one again". It may return only with the owner's line (TIER_RERATE_LINE).
+  const MOVE_UP = [
+    /\bmove[sd]?\s+(?:you\s+|them\s+|players?\s+)?up\b/i,
+    /\bmove[sd]?\s+(?:you\s+|them\s+)?(?:on\s+)?to\s+a\s+(?:harder|higher|new|next)\b/i,
+    /\b(?:harder|higher|next)\s+(?:block|cohort|level|group)\b/i,
+    /\bnot the same one again\b/i,
+    /\bdefined objectives\b/i,
+    /\bat the end,? you\b/i,
+  ];
+  const moveUp = MOVE_UP.find((re) => re.test(aboutText));
+  check("no move-up promise while no move-up rule is on file (TIER_RERATE_LINE is null)", TIER_RERATE_LINE === null && !moveUp, String(moveUp ?? "TIER_RERATE_LINE is set: re-pin"));
+  check(
+    "no founder text: neither paragraph, no coach's name or title, nothing read from coaches.ts",
+    !/single conviction|four pillars|His coaching|built Tennis Bootcamp/i.test(aboutText) &&
+      coaches.every((c) => !aboutText.includes(c.name) && !aboutText.includes(c.role)) &&
+      !/\b(?:Sina|Kassaian)\b/.test(aboutText) &&
+      !aboutSrc.includes("content/coaches") &&
+      !/\blead\.(?:name|role)\b/.test(aboutSrc)
+  );
+  const h2s = aboutHtml.split(/<h2\b/).slice(1).map((chunk) => {
+    const end = chunk.indexOf("</h2>");
+    return { heading: text(chunk.slice(chunk.indexOf(">") + 1, end)), under: words(text(chunk.slice(end + 5))) };
+  });
+  const bare = h2s.filter((h) => h.under < 8);
+  check("every section heading has text under it", h2s.length >= 2 && bare.length === 0, bare.map((h) => h.heading).join(", "));
+  const sections = [...aboutHtml.matchAll(/<section\b[^>]*>([\s\S]*?)<\/section>/g)].map((m) => words(text(m[1])));
+  check("no empty section", sections.length >= 2 && sections.every((n) => n >= 8), sections.join(", "));
+  check(
+    "nothing stands in for a person or a quote: no placeholder, no blockquote, no quotation marks",
+    !/lorem|placeholder|coming soon|\bTBD\b|\[NEED/i.test(aboutText) && !/<blockquote|<q\b|<figcaption/i.test(aboutHtml) && !/[“”]/.test(aboutText)
+  );
+}
 
 // ── /assessment/book ────────────────────────────────────────────────────────
 console.log("/assessment/book: the footnote names what the Program Policies hold, never refunds");
@@ -165,8 +174,12 @@ const nextH2 = sectionAt < 0 ? -1 : policySrc.indexOf("<h2", sectionAt + 4);
 const section = sectionAt < 0 ? "" : policySrc.slice(sectionAt, nextH2 < 0 ? undefined : nextH2);
 check("the Program Policies' $20 assessment section holds weather rebooking and the credit", sectionAt >= 0 && /weather/i.test(section) && /credit|comes off/i.test(section));
 
-if (failed > 0) {
-  console.error(`\n${failed} check(s) failed.`);
-  process.exit(1);
-}
-console.log("\nAll truth-line checks passed.");
+aboutChecks()
+  .catch((err) => check("/about renders", false, err instanceof Error ? err.message : String(err)))
+  .then(() => {
+    if (failed > 0) {
+      console.error(`\n${failed} check(s) failed.`);
+      process.exit(1);
+    }
+    console.log("\nAll truth-line checks passed.");
+  });
