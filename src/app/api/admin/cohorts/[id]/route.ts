@@ -30,6 +30,7 @@ import { directStatusRefusal } from "@/lib/cohortOpening";
 import { emailGroup } from "@/lib/groupForEmail";
 import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
 import { inviteSeatName } from "@/lib/paidSeats";
+import { cohortActionRefusal, cohortUpdateRefusal } from "@/lib/adminInput";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -122,6 +123,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const body = await req.json();
+    // Every action's fields, checked on the server before the action runs
+    // (backlog #83): type, length and allowed values.
+    const unreadable = cohortActionRefusal(body);
+    if (unreadable) {
+      return NextResponse.json({ error: unreadable }, { status: 400 });
+    }
     const action = String(body.action ?? "");
 
     if (action === "invite") {
@@ -349,6 +356,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
 
     if (action === "update") {
+      // Each field sent, and the pairs it belongs to (a minimum never above
+      // the capacity, a card block never under the card minimum), weighed
+      // against the cohort as stored (backlog #83).
+      const stored = await getCohortById(id);
+      if (!stored) return NextResponse.json({ error: "Cohort not found." }, { status: 404 });
+      const refusedEdit = cohortUpdateRefusal(body, stored);
+      if (refusedEdit) {
+        return NextResponse.json({ error: refusedEdit }, { status: 400 });
+      }
       const patch: Record<string, unknown> = {};
       for (const key of [
         "label",

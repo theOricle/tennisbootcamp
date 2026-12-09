@@ -16,7 +16,6 @@ import {
   buildAssessmentRequestReceivedEmail,
   buildAssessmentRequestAdminEmail,
   buildCohortInviteEmail,
-  cohortInviteSubject,
   buildCohortConfirmedEmail,
   buildSessionCancelledEmail,
   buildAssessmentCompleteEmail,
@@ -98,7 +97,9 @@ export async function sendLinkEmail(
 ): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${subject} for ${to}:\n${link}`);
+    // The link signs its reader in, so it never reaches a log, nor does the
+    // address it was for (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A link email was skipped.");
     return;
   }
   await deliver({ to, ...buildLinkEmail(subject, link, actionLabel) });
@@ -200,9 +201,8 @@ export async function sendCohortInviteEmail(
 ): Promise<void> {
   const { to, ...rest } = params;
   if (!process.env.RESEND_API_KEY) {
-    console.log(
-      `[STUB EMAIL — set RESEND_API_KEY] ${cohortInviteSubject(rest)} for ${to}:\n${rest.enrollUrl}`
-    );
+    // The enroll link carries the invite's token: never logged (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A cohort invitation email was skipped.");
     return;
   }
   await deliver({ to, ...buildCohortInviteEmail(rest), replyTo: CONTACT_EMAIL });
@@ -376,7 +376,8 @@ export async function sendAccountSetupEmail(params: {
   const { to, ...rest } = params;
   const email = buildAccountSetupEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}:\n${rest.link}`);
+    // The link sets up or opens the account: never logged (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An account email was skipped.");
     return;
   }
   await deliver({ to, ...email });

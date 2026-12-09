@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { updateHolderContact } from "@/lib/players";
-import { phoneError } from "@/lib/formValidation";
+import { FIELD_MESSAGES, nameHasWebAddress, phoneError } from "@/lib/formValidation";
 
 // /profile's "Save changes" (audit M34): the holder's name and phone. Written
 // through src/lib/players.ts so the profile and the holder's own player row
@@ -28,6 +28,10 @@ export async function POST(req: NextRequest) {
     const phone = typeof body.phone === "string" ? body.phone : "";
     const problem = phoneError(phone, { required: false });
     if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    // A web address typed as the name is refused (backlog #83).
+    if (nameHasWebAddress(fullName)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
+    }
     const result = await updateHolderContact(user.id, { fullName, phone });
     if (!result.ok) {
       console.error("Profile save failed:", result.error);

@@ -45,7 +45,46 @@ export const FIELD_MESSAGES = {
   playerNameMissing: `This player has no name on file. Go back and choose someone else, or email ${INFO_EMAIL} and we'll add it.`,
   consentMissing: "Tick the box to agree before you continue.",
   signatureMissing: "Type your full name to sign.",
+  nameWebAddress: "A name can't include a web address. Type the name only, with a space after any period.",
 } as const;
+
+/**
+ * True when a typed name carries a web address (backlog #83): "www.", "://"
+ * or a bare domain, a word, a period and two or more letters with no space
+ * between ("example.com", "bit.ly/x", "sam@example.com"). Mail apps turn
+ * each into a link, so a name could put one into an email we sign. Names
+ * with a period, a hyphen or an apostrophe pass ("St. John", "Mary-Ann",
+ * "J.R. O'Neil"): a period followed by a space, or by one letter, is no
+ * domain. Anything that is not text names nothing and passes.
+ */
+export function nameHasWebAddress(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return /www\.|:\/\/|[\p{L}\p{N}][\p{L}\p{N}-]*\.\p{L}{2,}/iu.test(value);
+}
+
+/** True when any of these typed names carries a web address. */
+export function anyNameHasWebAddress(names: readonly unknown[]): boolean {
+  return names.some(nameHasWebAddress);
+}
+
+/**
+ * Every name a sign-up request types (the enroll, checkout and e-transfer
+ * routes): the player's, each listed player's, the account holder's, the
+ * guardian's and the signature. Read loosely: a field that is missing or is
+ * not text adds nothing.
+ */
+export function signupTypedNames(body: unknown): unknown[] {
+  if (typeof body !== "object" || body === null) return [];
+  const b = body as Record<string, unknown>;
+  const players = Array.isArray(b.participants) ? b.participants : [];
+  return [
+    b.participantName,
+    b.accountName,
+    b.guardianName,
+    b.consentSignedName,
+    ...players.map((p) => (typeof p === "object" && p !== null ? (p as Record<string, unknown>).name : undefined)),
+  ];
+}
 
 /** Null when the email is fine. */
 export function emailError(value: string): string | null {
@@ -59,9 +98,13 @@ export function phoneError(value: string, { required = true } = {}): string | nu
   return isValidPhone(value) ? null : FIELD_MESSAGES.phoneInvalid;
 }
 
-/** Null when the name is fine. `missing` overrides the default words. */
+/**
+ * Null when the name is fine. `missing` overrides the default words. A name
+ * that carries a web address is refused in its own words (backlog #83).
+ */
 export function requiredError(value: string, missing: string = FIELD_MESSAGES.nameMissing): string | null {
-  return value.trim() ? null : missing;
+  if (!value.trim()) return missing;
+  return nameHasWebAddress(value) ? FIELD_MESSAGES.nameWebAddress : null;
 }
 
 /** Null when the new password is fine. */

@@ -65,7 +65,7 @@ import {
   logBotDrop,
 } from "@/lib/botCheck";
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
-import { FIELD_MESSAGES } from "@/lib/formValidation";
+import { FIELD_MESSAGES, anyNameHasWebAddress, signupTypedNames } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -155,6 +155,10 @@ export async function POST(req: NextRequest) {
     // here, before anything reads it.
     if (unreadablePlayers(enrollmentMeta?.participants)) {
       return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
+    }
+    // A web address typed as a name (backlog #83): refused before any row.
+    if (anyNameHasWebAddress(signupTypedNames(enrollmentMeta))) {
+      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // row, credit or Stripe session. A body with no contact email saves no

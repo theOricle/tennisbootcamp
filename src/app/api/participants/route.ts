@@ -8,7 +8,9 @@ import {
   removeParticipant,
   setParticipantProfile,
   updateParticipantDetails,
+  playerIsMinor,
 } from "@/lib/players";
+import { FIELD_MESSAGES, nameHasWebAddress } from "@/lib/formValidation";
 import { isAgeBand, type AgeBand } from "@/lib/ageBand";
 import { PARTICIPANT_CAP_ERROR, findExistingParticipant } from "@/lib/participantInput";
 
@@ -42,7 +44,9 @@ function toPublic(p: {
     id: p.id,
     name: p.full_name,
     relationship: p.relationship,
-    isMinor: p.is_minor,
+    // Under 18 by the rule the sign-up routes use (playerIsMinor): the age
+    // band when there is one, the stored flag only without it (backlog #83).
+    isMinor: playerIsMinor(p),
     level: p.level,
     // The band they last answered (migration 0009, audit M31) seeds the
     // chooser; null before 0009 or when never asked.
@@ -101,6 +105,10 @@ export async function POST(req: NextRequest) {
     const fullName = String(body.fullName ?? "").trim().slice(0, NAME_MAX);
     if (!fullName) {
       return NextResponse.json({ error: "Enter their full name." }, { status: 400 });
+    }
+    // A web address typed as a name is refused (backlog #83).
+    if (nameHasWebAddress(fullName)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
     }
     const relationship = isRelationship(body.relationship) ? body.relationship : "other";
 
@@ -167,6 +175,9 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const id = typeof body.id === "string" ? body.id.trim() : "";
     if (!id) return NextResponse.json({ error: "Pick the player." }, { status: 400 });
+    if (nameHasWebAddress(body.fullName)) {
+      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
+    }
     const result = await updateParticipantDetails(account.id, id, {
       fullName: typeof body.fullName === "string" ? body.fullName.slice(0, NAME_MAX) : undefined,
       ageBand: body.ageBand,

@@ -7,6 +7,7 @@ import { trackEvent } from "@/lib/analytics";
 import { PasswordToggleIcon } from "@/components/ui/PasswordToggleIcon";
 import {
   FIELD_MESSAGES,
+  nameHasWebAddress,
   newPasswordError,
   passwordUpdateErrorMessage,
 } from "@/lib/formValidation";
@@ -22,7 +23,7 @@ import {
 } from "@/components/ui/Input";
 import { FOCUS_RING } from "@/components/ui/focus";
 
-type FieldErrors = { password?: string; confirm?: string };
+type FieldErrors = { name?: string; password?: string; confirm?: string };
 
 function confirmError(password: string, confirm: string): string | undefined {
   if (!confirm) return "Type the same password again.";
@@ -46,12 +47,16 @@ export default function SetPasswordPage() {
     e.preventDefault();
     if (loading) return;
     const nextErrors: FieldErrors = {
+      // A web address typed as the name is refused under the field (backlog #83).
+      name: nameHasWebAddress(fullName) ? FIELD_MESSAGES.nameWebAddress : undefined,
       password: newPasswordError(password) ?? undefined,
       confirm: confirmError(password, confirm),
     };
     setFieldErrors(nextErrors);
-    if (nextErrors.password || nextErrors.confirm) {
-      document.getElementById(nextErrors.password ? "sp-password" : "sp-confirm")?.focus();
+    if (nextErrors.name || nextErrors.password || nextErrors.confirm) {
+      document
+        .getElementById(nextErrors.name ? "sp-fullname" : nextErrors.password ? "sp-password" : "sp-confirm")
+        ?.focus();
       return;
     }
 
@@ -106,10 +111,17 @@ export default function SetPasswordPage() {
               type="text"
               autoComplete="name"
               value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              onChange={(e) => {
+                setFullName(e.target.value);
+                if (fieldErrors.name && !nameHasWebAddress(e.target.value)) {
+                  setFieldErrors((f) => ({ ...f, name: undefined }));
+                }
+              }}
               placeholder="Your full name"
               className={INPUT_CLASS}
+              {...fieldA11y("sp-fullname", { error: fieldErrors.name })}
             />
+            <FieldError fieldId="sp-fullname" message={fieldErrors.name} />
           </div>
 
           <div className="grid gap-1.5">

@@ -17,6 +17,7 @@ import {
   type PlayerRecord,
 } from "@/lib/players";
 import { holderIsPlayer } from "@/lib/householdView";
+import { playerUpdateRefusal } from "@/lib/adminInput";
 
 // Admin player pool: every participant on every account — the holder
 // themselves, their children, a spouse — leveled or not, each carrying the
@@ -140,6 +141,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    // Every field, checked on the server (backlog #83).
+    const refused = playerUpdateRefusal(body);
+    if (refused) {
+      return NextResponse.json({ error: refused }, { status: 400 });
+    }
     // The id is the participant's — the person, not the account.
     const id = String(body.id ?? "").trim();
     if (!id) {

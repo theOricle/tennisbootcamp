@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/adminAuth";
 import { updateBlock } from "@/lib/assessments";
+import { adminId, assessmentBlockRefusal } from "@/lib/adminInput";
 
 export async function PATCH(
   req: NextRequest,
@@ -12,6 +13,11 @@ export async function PATCH(
   const { id } = await params;
   try {
     const body = await req.json();
+    // Every field, checked on the server (backlog #83).
+    const refused = adminId(id) === null ? "Pick the block." : assessmentBlockRefusal(body, { requireAll: false });
+    if (refused) {
+      return NextResponse.json({ error: refused }, { status: 400 });
+    }
     if (
       body.startTime != null &&
       body.endTime != null &&
