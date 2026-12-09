@@ -74,7 +74,7 @@ import {
 } from "@/lib/paymentTransitions";
 import { setEnrollmentStatusByEmail, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { DECLINED_INVITE_ERROR, type CheckoutInviteRow } from "@/lib/checkoutInvite";
-import { etransferRowPlan, pickEtransferSeat, seatNamesStored } from "@/lib/enrollGate";
+import { etransferCardUrl, etransferRowPlan, pickEtransferSeat, seatNamesStored } from "@/lib/enrollGate";
 import { ilikePattern, rowsWithEmail } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { INVALID_EMAIL_ERROR, isValidEmail } from "@/lib/botCheck";
@@ -733,7 +733,7 @@ type InviteRef = Pick<
   | "participant_id"
   | "user_id"
 > &
-  Partial<Pick<InviteRow, "invited_at" | "player_name">>;
+  Partial<Pick<InviteRow, "invited_at" | "player_name" | "token" | "cohort_id">>;
 
 async function findInviteById(cohortId: string, inviteId: string): Promise<InviteRef | null> {
   const supabase = createServiceClient();
@@ -772,9 +772,8 @@ export async function findInviteRefByToken(
  * Mark the invite paid and confirm the cohort once paid invites reach
  * capacity_min: status → confirmed, sessions generated, confirmed email to
  * every member. The invite is found by id (admin mark-paid, and since backlog
- * #30 the Stripe webhook and mock checkout too), else by token (only a Stripe
- * session created before the #30 deploy still carries one), else the newest
- * live invite for the email.
+ * #30 the Stripe webhook and mock checkout too), else the newest live invite
+ * for the email. Never by its token: that read left with backlog #39.
  *
  * `invited` and `expired` both flip to `paid` — paying inside checkout, or an
  * e-transfer landing late, honors a hold that lapsed in the meantime. The
@@ -787,13 +786,6 @@ export async function findInviteRefByToken(
 export async function markInvitePaidAndMaybeConfirm(params: {
   cohortId: string;
   email?: string;
-  /**
-   * Legacy: a Stripe session created before the backlog #30 deploy. A session
-   * lives 24 h and Stripe retries a failed webhook delivery for up to ~3 days
-   * after that, so remove this param and its branch below no earlier than
-   * 2026-10-12 (≥4 days after the #30 deploy on 2026-10-08).
-   */
-  inviteToken?: string;
   inviteId?: string;
   /** Narrows the email lookup when one account holds several invites. */
   participantId?: string;
@@ -826,7 +818,7 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   alreadyPaid?: boolean;
   duplicateInviteId?: string;
 }> {
-  const { cohortId, email, inviteToken, inviteId, participantId, payment } = params;
+  const { cohortId, email, inviteId, participantId, payment } = params;
   const cardSessionId = (params.cardSessionId ?? "").trim();
   let duplicateInviteId: string | undefined;
   // Invites store the address lowercased (createInvites, recordEtransferIntent).
@@ -840,16 +832,6 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   if (inviteId) {
     target = await findInviteById(cohortId, inviteId);
     if (!target && strict) return { ok: false, error: "Invite not found." };
-  } else if (inviteToken) {
-    // Legacy path — remove no earlier than 2026-10-12 (≥4 days after the #30
-    // deploy on 2026-10-08: a 24 h session plus ~3 days of webhook retries).
-    const { data } = await supabase
-      .from("cohort_invites")
-      .select("*")
-      .eq("token", inviteToken)
-      .eq("cohort_id", cohortId)
-      .maybeSingle();
-    target = (data as InviteRef | null) ?? null;
   } else if (participantId || email) {
     // With several players on one account the email alone is ambiguous, so
     // the participant narrows it. The newest-live-invite-for-the-email
@@ -953,7 +935,7 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   // found nothing payable only because this player's invite is paid already
   // (a Stripe retry of a settled session) — nothing to flag.
   let alreadyPaid = false;
-  if (!target && !inviteId && !inviteToken && (participantId || email)) {
+  if (!target && !inviteId && (participantId || email)) {
     let q = supabase
       .from("cohort_invites")
       .select("*")
@@ -1985,6 +1967,9 @@ export async function recordEtransferIntent(params: {
   // Resolve the invite: token first, then the newest live invite for the
   // email, else create one so the admin has a row to mark paid.
   let invite: InviteRef | null = null;
+  // The invitation the request's token matched in this block, if any: the
+  // instructions email reads it for its card link (backlog #83).
+  let tokenInvite: InviteRef | null = null;
   if (inviteToken) {
     const { data } = await supabase
       .from("cohort_invites")
@@ -1993,6 +1978,7 @@ export async function recordEtransferIntent(params: {
       .eq("cohort_id", cohortId)
       .maybeSingle();
     invite = (data as InviteRef | null) ?? null;
+    tokenInvite = invite;
     // A declined invite is refused here exactly as the card route refuses it
     // (#34/#38): it never becomes an e-transfer hold, and it never falls
     // through to a sibling's invite by email.
@@ -2198,11 +2184,18 @@ export async function recordEtransferIntent(params: {
   // "Pay by card instead" is offered only while card payments are live
   // (backlog #101), decided here on the server from the payment settings: in
   // test mode the email carries no card line.
-  const cardUrl = !cardPaymentIsLive()
-    ? null
-    : inviteToken
-      ? `${siteUrl()}/enroll/${cohortId}?invite=${inviteToken}`
-      : `${siteUrl()}/enroll/${cohortId}`;
+  // Its link carries the invitation's token only when the token the request
+  // sent matched an invitation for this block and this address (backlog
+  // #83): text a request made up never rides in an email the site sends.
+  const cardUrl = etransferCardUrl({
+    cardLive: cardPaymentIsLive(),
+    siteUrl: siteUrl(),
+    cohortId,
+    email,
+    tokenInvite: tokenInvite
+      ? { token: tokenInvite.token ?? "", cohortId: tokenInvite.cohort_id ?? "", email: tokenInvite.email }
+      : null,
+  });
   await sendEtransferInstructionsEmail({
     to: email,
     firstName,

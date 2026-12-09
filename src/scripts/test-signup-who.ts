@@ -366,9 +366,9 @@ console.log("7. The sign-up page wires it, and nothing else does");
     wizard.includes('isMinor: dobIsMinor(dobs[g.key] ?? "")') && !/\bg\.(isMinor|ageBand)\b/.test(wizard)
   );
   check("on a youth group the guardian block is on screen from the start of step 2", () =>
-    wizard.includes("(!household.signedIn && youthGroup) ||")
+    wizard.includes("const isMinor = signupNeedsGuardian({") && read("src/lib/enrollPlayers.ts").includes("return (!input.signedIn && isYouthGroup(input.group)) || input.minors.some(Boolean);")
   );
-  check("step 2's date-of-birth check is the age check", () => wizard.includes("dobAgeError(group, age)"));
+  check("step 2's date-of-birth check is the age check", () => wizard.includes("const dob = dobIssue(group, p.dob);") && read("src/lib/enrollPlayers.ts").includes("return dobAgeError(group, age);"));
   const quiz = read("src/app/intake/page.tsx");
   const booking = read("src/app/assessment/book/page.tsx");
   check("the quiz and the booking pass no sign-up choices", () => !quiz.includes("signup=") && !booking.includes("signup="));

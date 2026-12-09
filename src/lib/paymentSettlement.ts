@@ -61,7 +61,6 @@ export type SettlementInput = {
   /** What each of them took off, in cents. */
   perCreditCents: number;
   inviteId?: string;
-  legacyInviteToken?: string;
   participantIds: readonly string[];
   /** The seat holds the checkout took for this payment (backlog #87), if any. */
   holdIds?: readonly string[];
@@ -70,7 +69,6 @@ export type SettlementInput = {
 /** How one player's invite is looked up (inviteSettlement's answer). */
 export type InviteLookupBy = {
   inviteId?: string;
-  inviteToken?: string;
   participantId?: string;
   email?: string;
 };
@@ -290,7 +288,7 @@ export async function settleEnrollmentPayment(
   // never meet a minimum. Backlog #38: the email fallback only serves a
   // legacy session that names neither an invite nor a participant, and never
   // a private cohort. Once the first player has settled onto an invite row
-  // by id or token, later players on the same session may use it.
+  // by its id, later players on the same session may use it.
   const unmatched: { playerIndex: number; playerCount: number }[] = [];
   // Invites this payment found already paid by something else: a second
   // payment, which the coach is told about once, in the invite's note.
@@ -302,7 +300,6 @@ export async function settleEnrollmentPayment(
     for (let i = 0; i < playerCount; i++) {
       const by = inviteSettlement({
         inviteId: input.inviteId,
-        legacyInviteToken: input.legacyInviteToken,
         participantId: input.participantIds[i],
         contactEmail: input.contactEmail,
         requiresInvite,

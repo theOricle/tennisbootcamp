@@ -94,9 +94,9 @@ export async function POST(req: NextRequest) {
     const contactEmail = session.metadata?.contactEmail ?? "";
     const supabaseEnrollmentId = session.metadata?.supabaseEnrollmentId ?? null;
     const cohortId = session.metadata?.cohortId ?? "";
-    // Backlog #30: payment → invite by row id. The token fallback only serves
-    // a session created before this deploy.
-    const { inviteId, legacyInviteToken } = inviteLinkFromMetadata(session.metadata);
+    // Backlog #30: payment → invite by row id, the only link there is (the
+    // old token read left with backlog #39).
+    const { inviteId } = inviteLinkFromMetadata(session.metadata);
     const assessmentBookingId = session.metadata?.assessmentBookingId ?? "";
     const assessmentCreditCents = Number(session.metadata?.assessmentCreditCents ?? 0);
 
@@ -317,7 +317,6 @@ export async function POST(req: NextRequest) {
         // the one amount it took off.
         perCreditCents: bookingIds.length > 0 ? ASSESSMENT_CREDIT_CENTS : assessmentCreditCents,
         inviteId,
-        legacyInviteToken,
         participantIds,
         holdIds: seatHoldIds,
       }
