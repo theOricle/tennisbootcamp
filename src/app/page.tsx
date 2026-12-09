@@ -14,7 +14,8 @@ import { listedPrograms, programGroups } from "@/content/programs";
 import { events } from "@/content/events";
 import { SITE_DESCRIPTION } from "@/content/site";
 import { getPublicCohorts } from "@/lib/cohortsDb";
-import { groupCards, openBlockCards } from "@/lib/groupBlocks";
+import { readBlockSeats } from "@/lib/groupSeats";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
 
 // Incremental static regeneration (audit M39), at the catalog's cadence: the
 // admin's cohort actions revalidate this page with /programs
@@ -33,9 +34,13 @@ export default async function HomePage() {
   // the first real entry in src/content/events.ts.
   const hasRealEvents = events.some((e) => !e.placeholder);
   // Whether any group has a block open to join, read as /programs reads it
-  // (backlog #115): the closing says "Groups are open to join." only then.
-  // One read on the server per rebuild; nothing is fetched in the browser.
-  const open = openBlockCards(groupCards(programGroups, await getPublicCohorts())).length > 0;
+  // (backlog #115): the blocks, then their seats, so a full block does not
+  // count. The closing says "Groups are open to join." only then. One read
+  // of each on the server per rebuild, and no seat read while no block is
+  // open; nothing is fetched in the browser.
+  const publicCohorts = await getPublicCohorts();
+  const seats = await readBlockSeats(publicCohorts);
+  const open = anyBlockOpenToJoin(groupCards(programGroups, publicCohorts, seats));
 
   return (
     <main className="min-h-screen bg-[#061427] text-white">

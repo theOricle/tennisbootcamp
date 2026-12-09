@@ -342,12 +342,16 @@ async function main() {
     () => privateWords.length > 10 && privateWords.every((w) => !/quiz/i.test(w)),
     () => privateWords.filter((w) => /quiz/i.test(w)).join(" | ")
   );
+  // Re-pinned for backlog #115: the paragraph no longer asks for the email (it
+  // ended " Email info@tennisbootcamp.ca and tell us what you want to work on.");
+  // the panel right under it and the page's closing carry the ask.
   check(
-    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate",
+    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate (the search line and the panel line; the paragraph ends on the rates)",
     () =>
       privateLessons.metaDescription ===
         "Private tennis lessons in Toronto for any age and level. Rates on request. Email us what you want to work on, and we'll come back with times and a rate." &&
-      privateLessons.longDescription.endsWith(" Email info@tennisbootcamp.ca and tell us what you want to work on.") &&
+      privateLessons.longDescription.endsWith(" Any age and any level. Times are arranged with you, and rates are on request.") &&
+      !/email|@/i.test(privateLessons.longDescription) &&
       privateLessons.priceLine === "Rates on request. Email us, and we'll come back to you with times and a rate.",
     () => [privateLessons.metaDescription, privateLessons.longDescription, privateLessons.priceLine].join(" | ")
   );

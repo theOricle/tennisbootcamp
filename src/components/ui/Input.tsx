@@ -14,12 +14,13 @@ import { FOCUS_RING } from "@/components/ui/focus";
 
 /**
  * Text inputs, selects and textareas. The border is white/35 (about 3.1:1 on
- * the navy, WCAG 1.4.11), the placeholder white/45 (the floor for hint
- * text), and a field with an error turns its border red.
+ * the navy, WCAG 1.4.11), the placeholder white/50 (about 5.1:1 on the
+ * field, above the 4.5:1 floor for text; backlog #115), and a field with an
+ * error turns its border red.
  */
 export const INPUT_CLASS =
   "w-full rounded-2xl border border-white/35 bg-white/5 px-4 py-3 text-base text-white " +
-  "placeholder:text-white/45 transition-colors hover:border-white/50 " +
+  "placeholder:text-white/50 transition-colors hover:border-white/50 " +
   "aria-[invalid=true]:border-red-400 " +
   `${FOCUS_RING} md:text-sm`;
 

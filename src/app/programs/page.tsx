@@ -3,7 +3,7 @@ import { COHORT_LENGTH_ADJ, listedPrograms, programGroups } from "@/content/prog
 import { PROGRAMS_DESCRIPTION, PROGRAMS_NO_DATES_LINE } from "@/content/site";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readBlockSeats } from "@/lib/groupSeats";
-import { groupCards, openBlockCards } from "@/lib/groupBlocks";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
 import { ProgramCatalog, type CatalogProgram } from "@/components/sections/ProgramCatalog";
 import { GoodToKnow } from "@/components/sections/GoodToKnow";
 import { LevelsStrip } from "@/components/sections/LevelsStrip";
@@ -31,9 +31,11 @@ export default async function ProgramsPage() {
   // One card per open block, and one per planned group with none (owner,
   // 2026-11-19; src/lib/groupBlocks.ts).
   const cards = groupCards(programGroups, publicCohorts, seats);
-  // With no block open anywhere, every card's button reads "Notify me", so
-  // the lead says dates are coming instead of "Pick your group and enroll."
-  const anyOpen = openBlockCards(cards).length > 0;
+  // With no block open to join anywhere (none open, or every one full),
+  // every card's button reads "Notify me", so the lead says dates are coming
+  // instead of "Pick your group and enroll." The closing on every other page
+  // reads the same rule (anyBlockOpenToJoin, backlog #115), so the two agree.
+  const anyOpen = anyBlockOpenToJoin(cards);
   const catalogPrograms: CatalogProgram[] = listedPrograms.map((p) => ({ slug: p.slug, title: p.title }));
 
   return (

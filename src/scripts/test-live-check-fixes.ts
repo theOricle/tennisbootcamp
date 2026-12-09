@@ -4,9 +4,11 @@
 //  1. The closing (JoinClosing) reads "Groups are open to join." only while
 //     a block is open to join, and "Dates for new cohorts are coming." while
 //     none is: on home, About and /locations, any group's block, as the
-//     /programs lead reads it (openBlockCards); on a program page, one of its
-//     own groups'. Each page reads it on the server, where it reads its
-//     groups, and passes it in: the closing itself fetches nothing.
+//     /programs lead reads it (anyBlockOpenToJoin); on a program page, one of
+//     its own groups'. A full block is not open to join, and seats that could
+//     not be read leave a block open, as its card then reads. Each page reads
+//     it on the server, where it reads its groups and their seats, and passes
+//     it in: the closing itself fetches nothing.
 //  2. Private Lessons asks for one thing: one button to the email ("Ask
 //     about lessons", the subject filled in), the address under it as plain
 //     text, one lime button on the page, and a closing of its own, never the
@@ -37,10 +39,12 @@ import { EmailCapture } from "../components/sections/EmailCapture";
 import { CLOSING_NO_DATES_HEADING, CLOSING_OPEN_HEADING, JoinClosing } from "../components/sections/JoinClosing";
 import { LESSONS_CLOSING_HEADING } from "../components/sections/LessonsClosing";
 import { PADDED_INLINE_LINK, SIDE_LINE_LINK } from "../components/ui/MainAction";
-import { ASK_ABOUT_LESSONS_HREF, COHORT_TOTAL_CENTS, COHORT_WEEKS, CONTACT_EMAIL } from "../content/programs";
+import { ASK_ABOUT_LESSONS_HREF, COHORT_TOTAL_CENTS, COHORT_WEEKS, CONTACT_EMAIL, programGroups } from "../content/programs";
 import { PROGRAMS_NO_DATES_LINE } from "../content/site";
 import { COHORT_PAGES } from "../lib/cohortRevalidate";
-import type { CohortRow } from "../lib/cohortsDb";
+import { mapRowToCohort, type CohortRow } from "../lib/cohortsDb";
+import { anyBlockOpenToJoin, cardOpenToJoin, groupCards } from "../lib/groupBlocks";
+import { groupStatus } from "../lib/programCatalog";
 import { todayIso } from "../lib/cohortVisibility";
 import { JOIN_CTA_LABEL, QUIZ_CTA_LABEL, QUIZ_SIDE_LEAD } from "../lib/mainAction";
 
@@ -164,16 +168,21 @@ async function closingChecks() {
     program: read("src/app/programs/[slug]/page.tsx"),
   };
   check(
-    "each page reads it on the server where it reads its groups, as /programs does, and passes it in",
-    PAGES.home.includes("const open = openBlockCards(groupCards(programGroups, await getPublicCohorts())).length > 0;") &&
-      PAGES.about.includes("const open = openBlockCards(groupCards(programGroups, await getPublicCohorts())).length > 0;") &&
-      PAGES.locations.includes("const open = openBlockCards(cards).length > 0;") &&
-      PAGES.program.includes("const open = openBlockCards(cards).length > 0;") &&
+    "each page reads it on the server where it reads its groups and their seats, as /programs does, and passes it in",
+    [PAGES.home, PAGES.about].every(
+      (src) =>
+        src.includes("const publicCohorts = await getPublicCohorts();") &&
+        src.includes("const seats = await readBlockSeats(publicCohorts);") &&
+        src.includes("const open = anyBlockOpenToJoin(groupCards(programGroups, publicCohorts, seats));")
+    ) &&
+      PAGES.locations.includes("const open = anyBlockOpenToJoin(cards);") &&
+      PAGES.program.includes("const open = anyBlockOpenToJoin(cards);") &&
+      !Object.values(PAGES).some((src) => src.includes("openBlockCards")) &&
       PAGES.home.includes('<JoinClosing source="home-closing" open={open} />') &&
       PAGES.about.includes('<JoinClosing source="about-closing" open={open} />') &&
       PAGES.locations.includes('<JoinClosing source="locations-closing" open={open} />') &&
       /<JoinClosing\s+className="mt-12"\s+source="program-closing"\s+open=\{open\}/.test(PAGES.program) &&
-      read("src/app/programs/page.tsx").includes("const anyOpen = openBlockCards(cards).length > 0;")
+      read("src/app/programs/page.tsx").includes("const anyOpen = anyBlockOpenToJoin(cards);")
   );
   check(
     "home and About follow a change: rebuilt within the minute, and at once by the cohort actions",
@@ -219,7 +228,55 @@ async function closingChecks() {
   const startedOnly = render(await HomePage());
   check("nor a block whose first class has passed", closingHeading(startedOnly) === CLOSING_NO_DATES_HEADING, String(closingHeading(startedOnly)));
   setCohortRows([]);
+
+  // A full block is not open to join: the rule the /programs lead and every
+  // closing read, on the cards each page builds with its seats. The seats
+  // come from the enrollment sheet, which `npm test` never reads, so the
+  // states are built here the way the pages build them.
+  const full = mapRowToCohort(adultBlock());
+  const roomy = mapRowToCohort(adultBlock({ id: "sample-adult-block-2", label: "Second sample block", level_min: 1, level_max: 1.5 }));
+  const cardOf = (cards: ReturnType<typeof groupCards>, id: string) => cards.find((c) => c.block?.cohortId === id);
+  const closingOn = (cards: ReturnType<typeof groupCards>) =>
+    closingHeading(render(createElement(JoinClosing, { source: "test", open: anyBlockOpenToJoin(cards) })));
+  const soldOut = groupCards(programGroups, [full], { [full.id]: 0 });
+  const soldOutCard = cardOf(soldOut, full.id);
+  check(
+    "one block, sold out: its card still shows it as Full, nothing is open to join, and the closing says dates are coming",
+    soldOutCard !== undefined &&
+      groupStatus(soldOutCard.group, soldOutCard.block?.seatsLeft)?.kind === "full" &&
+      !cardOpenToJoin(soldOutCard) &&
+      !anyBlockOpenToJoin(soldOut) &&
+      closingOn(soldOut) === CLOSING_NO_DATES_HEADING,
+    String(closingOn(soldOut))
+  );
+  const mixed = groupCards(programGroups, [full, roomy], { [full.id]: 0, [roomy.id]: 3 });
+  check(
+    "one block full and one with seats: the one with seats is open to join, so the closing says Groups are open to join.",
+    cardOf(mixed, full.id) !== undefined &&
+      !cardOpenToJoin(cardOf(mixed, full.id)!) &&
+      cardOf(mixed, roomy.id) !== undefined &&
+      cardOpenToJoin(cardOf(mixed, roomy.id)!) &&
+      anyBlockOpenToJoin(mixed) &&
+      closingOn(mixed) === CLOSING_OPEN_HEADING,
+    String(closingOn(mixed))
+  );
+  const lastSpot = groupCards(programGroups, [full], { [full.id]: 1 });
+  check("a block down to its last spot is still open to join", anyBlockOpenToJoin(lastSpot) && closingOn(lastSpot) === CLOSING_OPEN_HEADING);
+  const unread = groupCards(programGroups, [full], {});
+  check(
+    "seats that could not be read leave a block open, as its card then reads Open to join (the fallback before this rule)",
+    anyBlockOpenToJoin(unread) && groupStatus(cardOf(unread, full.id)!.group, null)?.kind === "open" && closingOn(unread) === CLOSING_OPEN_HEADING
+  );
+  check(
+    "no block at all: nothing is open to join",
+    !anyBlockOpenToJoin(groupCards(programGroups, [], {})) && groupCards(programGroups, [], {}).every((c) => !cardOpenToJoin(c))
+  );
 }
+
+/** The Private Lessons paragraph, with no email line since backlog #115. */
+const LESSONS_PARAGRAPH =
+  "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you. " +
+  "Any age and any level. Times are arranged with you, and rates are on request.";
 
 async function lessonsChecks() {
   // ── 2. Private Lessons asks for one thing ─────────────────────────────────
@@ -245,6 +302,12 @@ async function lessonsChecks() {
       afterAsk.slice(0, 120)
     );
     check(`${state}: one lime button on the page`, links.filter(isLime).length === 1, links.filter(isLime).map((a) => a.text).join(" | "));
+    const paragraph = words(/<p class="mt-5 text-sm leading-relaxed text-white\/75">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? "");
+    check(
+      `${state}: the paragraph ends on the rates and leaves the ask to the panel and the closing: the address shows twice, under the button and in the closing`,
+      paragraph === LESSONS_PARAGRAPH && count(words(page), CONTACT_EMAIL) === 2,
+      `${paragraph} | ${count(words(page), CONTACT_EMAIL)}`
+    );
     const closing = /<section aria-labelledby="lessons-closing-title"[\s\S]*?<\/section>/.exec(page)?.[0] ?? "";
     const closingLinks = anchors(closing);
     check(

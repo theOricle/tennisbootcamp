@@ -13,7 +13,7 @@ import {
 import { programGroups } from "@/content/programs";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readBlockSeats } from "@/lib/groupSeats";
-import { groupCards, openBlockCards } from "@/lib/groupBlocks";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
 import { catalogHref, EMPTY_QUERY } from "@/lib/programFilters";
 import { cardWhen, cardsByPlace } from "@/lib/locationCatalog";
 import { membershipNoteFor } from "@/lib/membership";
@@ -145,9 +145,9 @@ export default async function LocationsPage() {
   const cards = groupCards(programGroups, publicCohorts, seats);
   // Each place the cards train at, the groups with none yet last.
   const places = cardsByPlace(cards);
-  // The closing says "Groups are open to join." only while a card shows an
-  // open block, as /programs reads it (backlog #115).
-  const open = openBlockCards(cards).length > 0;
+  // The closing says "Groups are open to join." only while a card shows a
+  // block open to join, one not full, as /programs reads it (backlog #115).
+  const open = anyBlockOpenToJoin(cards);
   return (
     <main className="min-h-screen bg-[#061427] text-white">
       <div className="tb-gradient">

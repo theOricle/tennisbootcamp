@@ -18,7 +18,8 @@ import {
   programGroups,
 } from "@/content/programs";
 import { getPublicCohorts } from "@/lib/cohortsDb";
-import { groupCards, openBlockCards } from "@/lib/groupBlocks";
+import { readBlockSeats } from "@/lib/groupSeats";
+import { anyBlockOpenToJoin, groupCards } from "@/lib/groupBlocks";
 
 // Incremental static regeneration, as home: the closing's line reads whether
 // a block is open (backlog #115), so the page is rebuilt at most once a
@@ -38,9 +39,12 @@ export const metadata: Metadata = {
 const TITLE_SENTENCE = "inline-block";
 
 export default async function AboutPage() {
-  // Whether any group has a block open to join, read as /programs reads it:
-  // the closing says "Groups are open to join." only then (backlog #115).
-  const open = openBlockCards(groupCards(programGroups, await getPublicCohorts())).length > 0;
+  // Whether any group has a block open to join, read as /programs reads it,
+  // the blocks and then their seats, so a full block does not count: the
+  // closing says "Groups are open to join." only then (backlog #115).
+  const publicCohorts = await getPublicCohorts();
+  const seats = await readBlockSeats(publicCohorts);
+  const open = anyBlockOpenToJoin(groupCards(programGroups, publicCohorts, seats));
   return (
     <main>
       {/* ── Hero ──────────────────────────────────────────────────────────── */}

@@ -37,9 +37,10 @@ export function JoinClosing({
   /** Analytics source for the quiz link, e.g. "home-closing". */
   source: string;
   /**
-   * Whether a block is open to join: on a program page, one of its own
-   * groups' (the button scrolls to them); elsewhere, any group's, as
-   * /programs reads it (openBlockCards, src/lib/groupBlocks.ts).
+   * Whether a block is open to join, one not full: on a program page, one
+   * of its own groups' (the button scrolls to them); elsewhere, any
+   * group's, as the /programs lead reads it (anyBlockOpenToJoin,
+   * src/lib/groupBlocks.ts).
    */
   open: boolean;
   /** The quiz link; a program page passes `/intake?program={slug}`. */

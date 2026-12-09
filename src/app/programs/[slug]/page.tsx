@@ -27,8 +27,8 @@ import {
   cardsPlaces,
   cardsPrice,
   cardsScheduleLine,
+  anyBlockOpenToJoin,
   groupCards,
-  openBlockCards,
   type GroupCard,
 } from "@/lib/groupBlocks";
 import { seatsFromSnapshot } from "@/lib/seatCount";
@@ -136,10 +136,11 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // reads these cards, never the planned lineup alone (fix round, #85),
   // which sets no place, day or time (owner, 2026-11-30).
   const cards = groupCards(groups, openCohorts, seatCounts).filter((c) => !isArrangedGroup(c.group));
-  // Whether one of these cards shows an open block: the closing's button
-  // scrolls to them, so it says "Groups are open to join." only then
-  // (backlog #115), and that dates are coming while none does.
-  const open = openBlockCards(cards).length > 0;
+  // Whether one of these cards shows a block open to join, one not full:
+  // the closing's button scrolls to them, so it says "Groups are open to
+  // join." only then (backlog #115), and that dates are coming while none
+  // does.
+  const open = anyBlockOpenToJoin(cards);
   // Where the program's groups train: each place its open blocks name, once,
   // and "Location to be announced" for the groups with none; a program with
   // no fixed class has none set either.
