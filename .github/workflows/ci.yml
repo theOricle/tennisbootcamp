@@ -30,3 +30,9 @@ jobs:
       - run: npm run build
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+
+      # Fails on any known high or critical advisory in a package the live site
+      # runs on. Dev-only tools (lint, tests, build) are left out; moderate and
+      # low advisories are listed but do not fail. Last, so the checks above
+      # still report when a new advisory lands on a package already in use.
+      - run: npm audit --omit=dev --audit-level=high

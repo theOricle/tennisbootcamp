@@ -60,7 +60,6 @@ import {
 } from "../lib/programFilters";
 import { groupsFor, recommendPrograms } from "../lib/recommend";
 import { catalogTierFor } from "../lib/level";
-import { accountQuizStatus, quizFlagFor } from "../lib/quizStatus";
 import { levelNote } from "../lib/enrollPlayers";
 import { ProgramGroupCard } from "../components/sections/ProgramGroupCard";
 import { ProgramCard } from "../components/sections/ProgramCard";
@@ -276,7 +275,7 @@ async function main() {
   check("catalogTierFor: a competitive or tournament junior or teen gets no level; every other answer keeps its provisional tier", catalogTierFor("teen", "competitive") === null && catalogTierFor("junior", "elite") === null && catalogTierFor("teen", "rally")?.id === 2 && catalogTierFor("junior", "new")?.id === 1 && catalogTierFor("adult", "competitive")?.id === 3 && catalogTierFor("adult", "elite")?.id === 4 && catalogTierFor(undefined, "competitive")?.id === 3 && catalogTierFor("teen", "unsure") === null && catalogTierFor("teen", "") === null);
   check("quizCatalogHref: Browse Programs for a competitive teen lists every teen group; the rest keep the level", quizCatalogHref("teen", "competitive") === "/programs?age=teen" && quizCatalogHref("junior", "competitive") === "/programs?age=junior" && quizCatalogHref("teen", "elite") === "/programs?age=teen" && quizCatalogHref("teen", "rally") === "/programs?age=teen&level=novice" && quizCatalogHref("adult", "elite") === "/programs?age=adult&level=advanced" && quizCatalogHref("junior", undefined) === "/programs?age=junior");
   check("that list carries the High Performance Youth Bootcamp, which the exact filter at the provisional tier would not", filtered("age=teen").includes("high-performance") && filtered("age=junior").includes("high-performance") && !filtered("age=teen&level=intermediate").includes("high-performance") && !filtered("age=teen&level=advanced").includes("high-performance"));
-  check("the quiz flag and the account read the same rule: a competitive youth's See your groups carries the band alone, an adult keeps the tier", quizFlagFor({ playerCount: 1, ageBand: "teen", selfLevel: "competitive" }).tierSlug === null && quizFlagFor({ playerCount: 1, ageBand: "adult", selfLevel: "competitive" }).tierSlug === "intermediate" && accountQuizStatus([{ self_level: "elite", age_band: "junior" }]).matchedHref === "/programs?age=junior" && accountQuizStatus([{ self_level: "elite", age_band: "adult" }]).matchedHref === "/programs?age=adult&level=advanced");
+  // Backlog #73: "the quiz flag and the account read the same rule" left with quizFlagFor and the account's matchedHref (the retired "See your groups" link). The rule itself, catalogTierFor, and the link that still uses it, quizCatalogHref, are pinned by the two checks above.
   check("the result screen passes the self-estimate, so the rule runs in one place", intake.includes("<ResultLinks catalogHref={quizCatalogHref(result.ageBand, result.level)} />"));
   check("the recommender still puts High Performance first for the same player", ids(rec("teen", "competitive").groups).startsWith("high-performance") && ids(rec("junior", "elite").groups).startsWith("high-performance"));
 

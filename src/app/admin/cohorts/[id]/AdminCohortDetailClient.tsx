@@ -648,6 +648,7 @@ function PaymentSettings({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the picker follows the saved mode when a reload brings a new one
     setMode(paymentMode);
   }, [paymentMode]);
 
@@ -1153,6 +1154,7 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
   }, [cohortId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- refresh() sets state only once its read returns
     refresh();
   }, [refresh]);
 
