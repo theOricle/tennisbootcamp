@@ -22,12 +22,16 @@ import {
   FIELD_MESSAGES,
   anyNameHasWebAddress,
   nameHasWebAddress,
+  nameRefusal,
+  nameTooLong,
+  namesRefusal,
   requiredError,
   signupTypedNames,
 } from "../lib/formValidation";
 import { decideIntake, sanitizeIntakeBody } from "../lib/intakeGuard";
 import { FILL_TIME_FIELD, HONEYPOT_FIELD, MIN_FILL_TIME_MS, stripBotFields } from "../lib/botCheck";
-import { unreadablePlayers } from "../lib/participantInput";
+import { PARTICIPANT_NAME_MAX, unreadablePlayers } from "../lib/participantInput";
+import { withoutAddresses } from "../lib/emailResult";
 import { householdIssues, householdFieldIds } from "../components/participants/WhoIsThisFor";
 import {
   ADMIN_LIMITS,
@@ -37,6 +41,9 @@ import {
   PAYMENT_MODE_LINE,
   adminId,
   assessmentBlockRefusal,
+  blockTimesRefusal,
+  cohortUpdatePatch,
+  isCalendarDate,
   assessmentCompleteRefusal,
   assessmentRequestRefusal,
   cohortActionRefusal,
@@ -463,16 +470,180 @@ async function main() {
     check("…and any one with a web address refuses the request", anyNameHasWebAddress(signupTypedNames({ participantName: "Leo", guardianName: "www.example.com" })) && anyNameHasWebAddress(signupTypedNames({ participants: [{ name: "Leo" }, { name: "leo.example.com" }] })) && anyNameHasWebAddress(signupTypedNames({ consentSignedName: "https://x.io" })) && anyNameHasWebAddress(signupTypedNames({ accountName: "x.io" })) && !anyNameHasWebAddress(signupTypedNames({ participantName: "J.R. O'Neil", guardianName: "Mary-Ann St. John", participants: [{ name: "St. John" }] })) && !anyNameHasWebAddress(signupTypedNames(null)));
     for (const [file, arg] of [["src/app/api/enroll/route.ts", "body"], ["src/app/api/checkout/route.ts", "enrollmentMeta"], ["src/app/api/enroll/etransfer/route.ts", "enrollmentMeta"]] as const) {
       const src = code(file);
-      const at = src.indexOf(`if (anyNameHasWebAddress(signupTypedNames(${arg}))) {\n      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });`);
+      const at = src.indexOf(`const nameRefused = namesRefusal(signupTypedNames(${arg}));\n    if (nameRefused) {\n      return NextResponse.json({ error: nameRefused }, { status: 400 });`);
       check(`${file}: refuses it with a 400 before the gate, a hold or a row`, at !== -1 && ["resolveEnrollGate(", "checkSubmissionLimit("].every((w) => src.indexOf(w) > at));
     }
     const book = code("src/app/api/assessment/book/route.ts");
-    const bookAt = book.indexOf("if (anyNameHasWebAddress([name, (body.participant as { name?: unknown } | null | undefined)?.name])) {");
+    const bookAt = book.indexOf("const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);\n    if (nameRefused) {\n      return NextResponse.json({ error: nameRefused }, { status: 400 });");
     check("the booking route refuses it before a player is looked up or a booking made", bookAt !== -1 && ["resolveSubmissionParticipant(", "checkSubmissionLimit(", "createCheckoutSession"].every((w) => book.indexOf(w) === -1 || book.indexOf(w) > bookAt) && book.indexOf("checkBot(body)") < bookAt);
     const people = code("src/app/api/participants/route.ts");
-    check("adding and renaming a player refuse it before any write", people.indexOf("if (nameHasWebAddress(fullName)) {") !== -1 && people.indexOf("if (nameHasWebAddress(fullName)) {") < people.indexOf("createParticipant({") && people.indexOf("if (nameHasWebAddress(body.fullName)) {") !== -1 && people.indexOf("if (nameHasWebAddress(body.fullName)) {") < people.indexOf("updateParticipantDetails(account.id"));
+    const ASK = "const nameRefused = nameRefusal(body.fullName);\n    if (nameRefused) return NextResponse.json({ error: nameRefused }, { status: 400 });";
+    const firstAsk = people.indexOf(ASK);
+    const secondAsk = people.indexOf(ASK, firstAsk + 1);
+    check("adding and renaming a player refuse it before any write, and before the name is read at all", firstAsk !== -1 && firstAsk < people.indexOf("String(body.fullName") && firstAsk < people.indexOf("createParticipant({") && secondAsk !== -1 && secondAsk < people.indexOf("updateParticipantDetails(account.id") && people.indexOf("nameHasWebAddress") === -1);
     const profile = code("src/app/api/profile/route.ts");
-    check("the profile route refuses it before the save", profile.indexOf("if (nameHasWebAddress(fullName)) {") !== -1 && profile.indexOf("if (nameHasWebAddress(fullName)) {") < profile.indexOf("updateHolderContact("));
+    check("the profile route refuses it before the save", profile.indexOf(ASK) !== -1 && profile.indexOf(ASK) < profile.indexOf("updateHolderContact(") && profile.indexOf(ASK) < profile.indexOf("phoneError("));
+
+    // ── 6b. The name check on long input ─────────────────────────────────────
+    console.log("\n6b. The name check keeps its speed on long input, and a name has a longest length");
+    const earlier = /www\.|:\/\/|[\p{L}\p{N}][\p{L}\p{N}-]*\.\p{L}{2,}/iu;
+    const every = [...refused, ...fine, "", " ", "a.b", "a.bc", ".com", "a .com", "a. com", "1.5", "v2.0", "No.1", "x.y.z", "über.de", "Jr.", "a.b.cd", "http:/x", "www", "www ."];
+    check("every name in the lists gets the answer it got before", every.every((n) => nameHasWebAddress(n) === earlier.test(n)), every.filter((n) => nameHasWebAddress(n) !== earlier.test(n)));
+    const long = ["a".repeat(200_000), "a-".repeat(100_000), "a.".repeat(100_000), "ab1-".repeat(50_000) + ".", "w".repeat(200_000), ":/".repeat(100_000), "é".repeat(200_000), "a.b ".repeat(50_000)];
+    const started = performance.now();
+    const answers = long.map(nameHasWebAddress);
+    const took = performance.now() - started;
+    check("eight 200,000-letter names are answered in under a second, all told", took < 1000 && answers.every((a) => a === false), { took, answers });
+    const startedRefusal = performance.now();
+    const longRefusals = long.map(nameRefusal);
+    check("…and each is refused for its length, without the pattern reading it", longRefusals.every((r) => r === FIELD_MESSAGES.nameTooLong) && performance.now() - startedRefusal < 1000);
+    const TOO_LONG = FIELD_MESSAGES.nameTooLong;
+    check("a name is 120 characters at most, the length the site already kept", PARTICIPANT_NAME_MAX === 120 && TOO_LONG === "Keep the name to 120 characters or fewer." && nameRefusal("a".repeat(120)) === null && nameRefusal("a".repeat(121)) === TOO_LONG && nameRefusal(` ${"a".repeat(120)} `) === null && nameRefusal("Sam example.com") === LINE && nameRefusal("J.R. O'Neil") === null && [undefined, null, 5, {}].every((v) => nameRefusal(v) === null));
+    check("the first refusal among several names is the answer", namesRefusal(["Leo", "a".repeat(121), "x.io"]) === TOO_LONG && namesRefusal(["Leo", "x.io"]) === LINE && namesRefusal(["Leo", undefined, "St. John"]) === null && namesRefusal(signupTypedNames({ participants: [{ name: "a".repeat(500) }] })) === TOO_LONG && namesRefusal(signupTypedNames({ consentSignedName: "a".repeat(121) })) === TOO_LONG);
+    check("the forms' name check answers it too", requiredError("a".repeat(121)) === TOO_LONG);
+    // The quiz keeps what it always did with a long name: it is cut to a
+    // name's longest length, then checked. The check never sees the rest.
+    const startedQuiz = performance.now();
+    const longQuiz = decideIntake({ ...wizard, name: "a".repeat(200_000), participants: [{ ...wizard.participants[0], name: "b-".repeat(100_000) }], participantProfiles: { p1: { name: "c.".repeat(100_000) } } });
+    check("the quiz route cuts a long name to 120 before the check reads it, as it always did", performance.now() - startedQuiz < 1000 && longQuiz.action === "accept" && (longQuiz.body as { name: string }).name.length === PARTICIPANT_NAME_MAX && ((longQuiz.body as unknown as { participants: { name: string }[] }).participants[0].name).length === PARTICIPANT_NAME_MAX && code("src/lib/intakeGuard.ts").indexOf("const body = sanitizeIntakeBody(raw);") < code("src/lib/intakeGuard.ts").indexOf("namesRefusal(typedNames)"));
+    check("…and a web address inside the kept part is still refused", JSON.stringify(decideIntake({ ...wizard, name: `Sam example.com ${"a".repeat(500)}` })) === JSON.stringify(reject));
+    const users = ["src/lib/intakeGuard.ts", "src/app/api/assessment/book/route.ts", "src/app/api/enroll/route.ts", "src/app/api/checkout/route.ts", "src/app/api/enroll/etransfer/route.ts", "src/app/api/participants/route.ts", "src/app/api/profile/route.ts"];
+    check("every route that checks a name asks the one helper that weighs the length first, and none runs the pattern itself", users.every((f) => /\bnames?Refusal\(/.test(code(f)) && !/nameHasWebAddress|anyNameHasWebAddress/.test(code(f))), users.filter((f) => /nameHasWebAddress|anyNameHasWebAddress/.test(code(f))));
+    const helper = code("src/lib/formValidation.ts");
+    const helperBody = helper.slice(helper.indexOf("export function nameRefusal("), helper.indexOf("export function namesRefusal("));
+    check("…the helper weighs the length before the pattern", helperBody.indexOf("if (nameTooLong(value)) return FIELD_MESSAGES.nameTooLong;") !== -1 && helperBody.indexOf("nameTooLong(value)") < helperBody.indexOf("nameHasWebAddress(") && nameTooLong("a".repeat(121)) && !nameTooLong("a".repeat(120)) && !nameTooLong(5));
+
+    // ── 6c. The signature and the set-password page ──────────────────────────
+    console.log("\n6c. The signature field and the set-password page");
+    const enrollWizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
+    check("the signature field runs the name check in the browser, under the field", enrollWizard.includes("const sn = requiredError(form.consentSignedName, FIELD_MESSAGES.signatureMissing);\n      if (sn) out.push({ id: FIELD_IDS.signature, message: sn });") && requiredError("", FIELD_MESSAGES.signatureMissing) === FIELD_MESSAGES.signatureMissing && requiredError("Sam example.com", FIELD_MESSAGES.signatureMissing) === LINE && requiredError("Sam Reyes", FIELD_MESSAGES.signatureMissing) === null);
+    const setPassword = code("src/app/set-password/page.tsx");
+    check("the set-password page saves the name through the profile route, never from the browser", setPassword.includes('fetch("/api/profile", {') && !setPassword.includes('.from("profiles")') && !/full_name/.test(setPassword));
+    check("…before the password is set, and a refused name stops there", setPassword.indexOf('fetch("/api/profile"') !== -1 && setPassword.indexOf('fetch("/api/profile"') < setPassword.indexOf("supabase.auth.updateUser({ password })") && setPassword.indexOf("if (res?.status === 400) {") < setPassword.indexOf("supabase.auth.updateUser({ password })") && /if \(res\?\.status === 400\) \{[\s\S]*?return;\s*\}\s*\}\s*const \{ error: pwError \}/.test(setPassword));
+    check("…a name left blank asks nothing of the server, as before", setPassword.includes("if (fullName.trim()) {\n      const res = await fetch("));
+    check("…and the profile route keeps the stored phone on a name-only save", profile.includes("const nameOnly = body.phone === undefined;") && profile.includes("updateHolderContact(user.id, nameOnly ? { fullName } : { fullName, phone })") && code("src/lib/players.ts").includes("...(input.phone === undefined ? {} : { phone })"));
+  }
+
+  // ── 7. No address, name, link or token in a log line ───────────────────────
+  console.log("\n7. No address, name, link or token in a log line");
+  {
+    const { readdirSync, statSync } = await import("node:fs");
+    const walk = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir)).flatMap((name) => {
+        const path = `${dir}/${name}`;
+        return statSync(join(ROOT, path)).isDirectory() ? (path === "src/scripts" ? [] : walk(path)) : /\.tsx?$/.test(name) ? [path] : [];
+      });
+    /** Every console call in a file, whole, by matching its brackets. */
+    const consoleCalls = (src: string): string[] => {
+      const calls: string[] = [];
+      const start = /console\.(log|warn|error|info|debug)\(/g;
+      for (let m = start.exec(src); m; m = start.exec(src)) {
+        let i = m.index + m[0].length;
+        for (let depth = 1; depth > 0 && i < src.length; i++) depth += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;
+        calls.push(src.slice(m.index, i));
+      }
+      return calls;
+    };
+    /** What a call computes: its fixed text taken out, its ${…} parts kept. */
+    const computed = (call: string) =>
+      call
+        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        .replace(/`(?:[^`\\]|\\.)*`/g, (t) => (t.match(/\$\{[^}]*\}/g) ?? []).join(" "))
+        // An error's own name, code or message is not a person's.
+        .replace(/\b\w*(?:err|error|Err|Error)\??\.(?:name|message|code)\b/g, "");
+    const PERSONAL = /\b(to|email|emails|recipient\w*|subject|memo|link|enrollUrl|cardUrl|url|token|tokens|otp|fullName|full_name|participantName|playerName|playerNames|holderName|guardianName|name|names|phone)\b/;
+    const files = walk("src");
+    const all = files.flatMap((f) => consoleCalls(code(f)).map((c) => ({ f, c })));
+    const leaks = all.filter(({ c }) => PERSONAL.test(computed(c)));
+    check("the scan reads the log calls there are", all.length > 80 && PERSONAL.test(computed("console.log(`x ${to}`)")) && PERSONAL.test(computed("console.error(`Invite email to ${invite.email} failed:`, err)")) && PERSONAL.test(computed("console.log(`${email.subject} for you`)")) && PERSONAL.test(computed('console.log("sent", link)')) && !PERSONAL.test(computed('console.error("The email to the name on file failed:", err.name)')), all.length);
+    check("no log call under src/ puts an address, a name, a link or a token in its text", leaks.length === 0, leaks.map(({ f, c }) => `${f}: ${c.replace(/\s+/g, " ").slice(0, 140)}`));
+
+    const emailSrc = code("src/lib/email.ts");
+    const stubs = consoleCalls(emailSrc).filter((c) => c.includes("STUB EMAIL"));
+    check("every skipped-email line is a fixed label for its kind", stubs.length === 19 && stubs.every((c) => /^console\.log\(["`]\[STUB EMAIL — set RESEND_API_KEY\] An? [A-Za-z0-9 $-]+ email was skipped(\."\)| → \$\{INBOX\}(\\n {2}\$\{adminUrl\})?`\))$/.test(c)), stubs.filter((c) => !/email was skipped/.test(c)));
+    check("…the coach's inbox and the admin page's link are the only things a label carries", stubs.every((c) => (c.match(/\$\{[^}]*\}/g) ?? []).every((v) => v === "${INBOX}" || v === "${adminUrl}")) && emailSrc.includes('const INBOX = "info@tennisbootcamp.ca";'));
+
+    // The same, at run time: every email skipped with sample people in it.
+    const saved = { key: process.env.RESEND_API_KEY, log: console.log, warn: console.warn, error: console.error, info: console.info };
+    delete process.env.RESEND_API_KEY;
+    const lines: string[] = [];
+    console.log = console.warn = console.error = console.info = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+    const email = await import("../lib/email");
+    const sample: Record<string, unknown> = {
+      to: "sam.reyes@example.com",
+      email: "sam.reyes@example.com",
+      name: "Sam Reyes",
+      participantName: "Leo Reyes",
+      playerName: "Leo Reyes",
+      playerNames: ["Leo Reyes"],
+      holderName: "Sam Reyes",
+      phone: "(647) 555-0100",
+      preferredTimes: ["Sat morning"],
+      programTitle: "Youth Bootcamps",
+      group: { name: "Beginner Junior Bootcamp", days: "Saturdays 12–1pm", dates: "Jan 16 – Feb 20" },
+      amountCents: 4321,
+      recipientEmail: "pay@example.com",
+      memo: "Leo Reyes winter",
+      link: "https://tennisbootcamp.ca/auth/callback?token_hash=SECRETHASH123",
+      enrollUrl: "https://tennisbootcamp.ca/enroll/c1?invite=SECRETINVITETOKEN",
+      adminUrl: "https://tennisbootcamp.ca/admin/cohorts/c1",
+      tierNames: [],
+      paid: true,
+    };
+    const senders = Object.entries(email).filter(([n, fn]) => /^send\w+Email$/.test(n) && typeof fn === "function" && n !== "sendLinkEmail" && n !== "sendRecommendationEmail");
+    let reached = 0;
+    for (const [, fn] of senders) {
+      // A sender whose email cannot be built from the sample is passed over:
+      // the source checks above hold for it all the same.
+      try {
+        await (fn as (p: unknown) => Promise<void>)(sample);
+        reached++;
+      } catch {
+        /* the sample did not fit this email's shape */
+      }
+    }
+    Object.assign(console, { log: saved.log, warn: saved.warn, error: saved.error, info: saved.info });
+    if (saved.key !== undefined) process.env.RESEND_API_KEY = saved.key;
+    const text = lines.join("\n");
+    check("skipped at run time with sample people in them, the lines name nobody", reached >= 6 && lines.length >= reached && !/Reyes|Leo|sam\.reyes|pay@example|example\.com|SECRET|token_hash|invite=|555|4321|43.21/.test(text) && (text.match(/[^\s]+@[^\s]+/g) ?? []).every((a) => a === "info@tennisbootcamp.ca"), { reached, senders: senders.length, lines });
+
+    // The error a refused send raises.
+    const refused = new email.EmailSendError("validation_error HTTP 422: Invalid `to` field: sam.reyes@example.com, <leo@example.com>");
+    check("a refused send's error names nobody, in its message or on itself", refused.name === "EmailSendError" && refused.message === "Resend refused the message: validation_error HTTP 422: Invalid `to` field: [address], <[address]>" && !/@/.test(JSON.stringify({ ...refused }) + String(refused) + (refused.stack ?? "")) && Object.keys(refused).every((k) => !/recipient|to|email/i.test(k)) && email.EmailSendError.length === 1);
+    check("…and what a log says about a failed send is its name and that reason, or the name alone", email.emailFailureForLog(refused) === `EmailSendError: ${refused.message}` && email.emailFailureForLog(new TypeError("fetch failed for sam@example.com")) === "TypeError" && email.emailFailureForLog("sam@example.com") === "string");
+    check("an address is taken out of any text in one pass", withoutAddresses("a@b.co") === "[address]" && withoutAddresses("to <sam.reyes+x@example.com>; and leo@example.com.") === "to <[address]>; and [address]" && withoutAddresses("no address here") === "no address here" && (() => { const t = performance.now(); withoutAddresses("a@".repeat(100_000) + "x".repeat(200_000)); return performance.now() - t < 1000; })());
+    check("the send module raises the error without the recipient", emailSrc.includes('throw new EmailSendError("RESEND_API_KEY is not set");') && emailSrc.includes("throw new EmailSendError(formatResendError(error));") && !/EmailSendError\(params\.to/.test(emailSrc));
+    const actions = code("src/lib/cohortActions.ts");
+    check("the cohort actions log a failed email by the error's name and reason, never the address", ['console.error("Invite email failed:", emailFailureForLog(err));', 'console.error("Payment receipt email failed (non-blocking):", emailFailureForLog(err));', 'console.error("E-transfer instructions email failed (non-blocking):", emailFailureForLog(err))', 'console.error("Confirmed email failed (non-blocking):", emailFailureForLog(err))', 'console.error("Cancellation email failed (non-blocking):", emailFailureForLog(err))'].every((l) => actions.includes(l)));
+  }
+
+  // ── 8. The admin fields left over ──────────────────────────────────────────
+  console.log("\n8. Four more admin fields");
+  {
+    const bookings = code("src/app/api/assessment/admin/bookings/route.ts");
+    check("the bookings list takes a real calendar day or none, else a 400, before any read", bookings.includes('if (date !== undefined && !isCalendarDate(date)) {\n    return NextResponse.json({ error: "Enter the date as YYYY-MM-DD." }, { status: 400 });') && bookings.indexOf("isCalendarDate(date)") < bookings.indexOf("listBookings(") && bookings.indexOf("await getAdminUser()") < bookings.indexOf("searchParams") && isCalendarDate("2027-01-09") && ["2027-02-30", "2027-1-9", "today", "2027-01-09' or 1=1", ""].every((d) => !isCalendarDate(d)));
+    const detail = code("src/app/api/admin/cohorts/[id]/route.ts");
+    const get = detail.slice(detail.indexOf("export async function GET("), detail.indexOf("export async function POST("));
+    const post = detail.slice(detail.indexOf("export async function POST("));
+    check("a cohort address that carries no id is a 404 before any read, on both handlers", get.indexOf("if (adminId(id) === null) {") !== -1 && get.indexOf("if (adminId(id) === null) {") < get.indexOf("readCohortForAdmin(id)") && post.indexOf("if (adminId(id) === null) {") !== -1 && post.indexOf("if (adminId(id) === null) {") < post.indexOf("await req.json()") && /if \(adminId\(id\) === null\) \{\s+return NextResponse\.json\(\{ error: "[^"]+" \}, \{ status: 404 \}\);/.test(post) && ["a b", "x'; drop table cohorts; --", "../etc", "", "x".repeat(201), "%00"].every((v) => adminId(v) === null) && adminId("bootcamps-winter-2027-01-16") !== null);
+
+    const edit = { action: "update", label: "  Winter Saturday  ", locationLabel: "  Court 2 ", startDate: " 2027-01-16 ", weeks: "6", priceCents: " 21000 ", capacityMin: "3", capacityMax: 6, visibility: "public", inviteHoldHours: "48", makeupMaxWeeks: "2", sessions: [{ day: " Sat", start: "12:00 ", end: " 13:00", extra: "x" }], levelMin: " 3 ", levelMax: "3.5", paymentMode: "card", somethingElse: "x" };
+    const stored = { capacityMin: 3, capacityMax: 6, priceCents: 21000, paymentMode: "etransfer" as "card" | "etransfer", levelMin: 2, levelMax: 3 };
+    check("an edit writes the values it weighed, trimmed and as numbers, and nothing it was not asked for", cohortUpdateRefusal(edit, stored) === null && JSON.stringify(cohortUpdatePatch(edit)) === JSON.stringify({ label: "Winter Saturday", locationLabel: "Court 2", startDate: "2027-01-16", weeks: 6, priceCents: 21000, capacityMin: 3, capacityMax: 6, inviteHoldHours: 48, makeupMaxWeeks: 2, visibility: "public", sessions: [{ day: "Sat", start: "12:00", end: "13:00" }], levelMin: 3, levelMax: 3.5, paymentMode: "card" }), cohortUpdatePatch(edit));
+    check("…a field not sent is not written, a cleared level or note is written empty", JSON.stringify(cohortUpdatePatch({ action: "update", paymentMode: "etransfer" })) === '{"paymentMode":"etransfer"}' && JSON.stringify(cohortUpdatePatch({ action: "update", levelMin: "", levelMax: null, locationLabel: "  ", label: null, weeks: null })) === '{"locationLabel":null,"levelMin":null,"levelMax":null}' && JSON.stringify(cohortUpdatePatch({ action: "update" })) === "{}");
+    const upd = detail.slice(detail.indexOf('if (action === "update") {'));
+    check("…the route writes that patch, after the check, and no raw field", upd.indexOf("const refusedEdit = cohortUpdateRefusal(body, stored);") < upd.indexOf("const patch = cohortUpdatePatch(body);") && upd.indexOf("const patch = cohortUpdatePatch(body);") < upd.indexOf("updateCohort(id, patch as Partial<CohortInput>)") && !/patch\[\w+\] = body\[/.test(upd) && !/patch\.\w+ = body\./.test(upd));
+
+    const at = { start_time: "09:00:00", end_time: "11:00:00" };
+    check("a block's start sent alone, or its end alone, is weighed against the stored other end", blockTimesRefusal({ startTime: "11:30" }, at) === "End time must be after start time." && blockTimesRefusal({ startTime: "11:00" }, at) === "End time must be after start time." && blockTimesRefusal({ startTime: "10:40" }, at) === null && blockTimesRefusal({ endTime: "08:30" }, at) === "End time must be after start time." && blockTimesRefusal({ endTime: "09:00" }, at) === "End time must be after start time." && blockTimesRefusal({ endTime: " 09:20 " }, at) === null);
+    check("…both sent, or neither, is the pair check's own business", blockTimesRefusal({ startTime: "12:00", endTime: "13:00" }, at) === null && blockTimesRefusal({ notes: "Bring water" }, at) === null && blockTimesRefusal({ startTime: null, endTime: null }, at) === null && assessmentBlockRefusal({ startTime: "13:00", endTime: "12:00" }, { requireAll: false }) === "End time must be after start time.");
+    const blockRoute = code("src/app/api/assessment/admin/blocks/[id]/route.ts");
+    check("…the route reads the stored block for it, before the write, and a block that is not there is a 404", blockRoute.indexOf("const stored = await getBlockTimes(id);") !== -1 && blockRoute.indexOf("const stored = await getBlockTimes(id);") < blockRoute.indexOf("updateBlock(id, {") && blockRoute.indexOf("blockTimesRefusal(body, stored)") < blockRoute.indexOf("updateBlock(id, {") && blockRoute.includes('if (!stored) return NextResponse.json({ error: "Block not found." }, { status: 404 });') && blockRoute.indexOf("assessmentBlockRefusal(body, { requireAll: false })") < blockRoute.indexOf("getBlockTimes(id)"));
+
+    const sql = read("supabase/migrations/0017_cohorts_read_open_or_own.sql");
+    check("0017's header says what a signed-out read gets: a permission error, before and after", /signed-out visitors \(the anon role has no read rule\s+-- of its own on either table, and a read by it ends in a permission error\s+-- from is_admin\(\)/.test(sql) && !/reads nothing, as before/.test(sql));
+    const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
+    check("this file runs in npm test, last, and nowhere else", scripts.test.endsWith(" && npx tsx src/scripts/test-hardening-headers.ts") && scripts.test.split("test-hardening-headers").length === 2 && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
   }
 
   console.log(failed === 0 ? "\nAll hardening checks passed." : `\n${failed} check(s) failed.`);

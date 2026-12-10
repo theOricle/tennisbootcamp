@@ -92,6 +92,24 @@ function optionalText(v: unknown, max: number): boolean {
   return blank(v) || (typeof v === "string" && v.trim().length <= max);
 }
 
+/**
+ * An edit to an assessment block that sends its start alone, or its end
+ * alone, weighed against the stored other end: the end comes after the
+ * start. Null when both or neither are sent (assessmentBlockRefusal has
+ * the pair), or when the times are in order.
+ */
+export function blockTimesRefusal(
+  body: Rec,
+  stored: { start_time: string; end_time: string }
+): string | null {
+  const sent = (key: string) => body[key] !== undefined && body[key] !== null;
+  if (sent("startTime") === sent("endTime")) return null;
+  const hhmm = (v: unknown) => String(v).trim().slice(0, 5);
+  const start = hhmm(sent("startTime") ? body.startTime : stored.start_time);
+  const end = hhmm(sent("endTime") ? body.endTime : stored.end_time);
+  return end > start ? null : "End time must be after start time.";
+}
+
 // ─── Cohorts ─────────────────────────────────────────────────────────────────
 
 /** The stored values an edit is weighed against. */
@@ -265,6 +283,37 @@ export const COHORT_UPDATE_FIELDS = [
   "levelMax",
   "paymentMode",
 ] as const;
+
+/**
+ * The values an accepted edit writes: the ones cohortUpdateRefusal weighed,
+ * trimmed and turned to numbers the same way, never the raw ones. Call it
+ * only on a body cohortUpdateRefusal has passed. A field that is not sent
+ * (or is null where null means "not sent") is left out.
+ */
+export function cohortUpdatePatch(body: Rec): Rec {
+  const patch: Rec = {};
+  const sent = (key: string) => body[key] !== undefined && body[key] !== null;
+  if (sent("label")) patch.label = String(body.label).trim();
+  if (body.locationLabel !== undefined) {
+    patch.locationLabel = typeof body.locationLabel === "string" ? body.locationLabel.trim() || null : null;
+  }
+  if (sent("startDate")) patch.startDate = String(body.startDate).trim();
+  for (const key of ["weeks", "priceCents", "capacityMin", "capacityMax", "inviteHoldHours", "makeupMaxWeeks"] as const) {
+    if (sent(key)) patch[key] = wholeNumber(body[key]);
+  }
+  if (sent("visibility")) patch.visibility = body.visibility;
+  if (sent("sessions")) {
+    patch.sessions = (body.sessions as Rec[]).map((s) => ({
+      day: String(s.day).trim(),
+      start: String(s.start).trim(),
+      end: String(s.end).trim(),
+    }));
+  }
+  if (body.levelMin !== undefined) patch.levelMin = blank(body.levelMin) ? null : level(body.levelMin);
+  if (body.levelMax !== undefined) patch.levelMax = blank(body.levelMax) ? null : level(body.levelMax);
+  if (sent("paymentMode")) patch.paymentMode = body.paymentMode;
+  return patch;
+}
 
 /**
  * An edit to a cohort: each field that is sent is checked as on create, and

@@ -10,7 +10,7 @@ import {
   updateParticipantDetails,
   playerIsMinor,
 } from "@/lib/players";
-import { FIELD_MESSAGES, nameHasWebAddress } from "@/lib/formValidation";
+import { nameRefusal } from "@/lib/formValidation";
 import { isAgeBand, type AgeBand } from "@/lib/ageBand";
 import { PARTICIPANT_CAP_ERROR, findExistingParticipant } from "@/lib/participantInput";
 
@@ -102,13 +102,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    // A name that is too long, or carries a web address, is refused before
+    // anything else reads it (backlog #83).
+    const nameRefused = nameRefusal(body.fullName);
+    if (nameRefused) return NextResponse.json({ error: nameRefused }, { status: 400 });
     const fullName = String(body.fullName ?? "").trim().slice(0, NAME_MAX);
     if (!fullName) {
       return NextResponse.json({ error: "Enter their full name." }, { status: 400 });
-    }
-    // A web address typed as a name is refused (backlog #83).
-    if (nameHasWebAddress(fullName)) {
-      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
     }
     const relationship = isRelationship(body.relationship) ? body.relationship : "other";
 
@@ -175,9 +175,8 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const id = typeof body.id === "string" ? body.id.trim() : "";
     if (!id) return NextResponse.json({ error: "Pick the player." }, { status: 400 });
-    if (nameHasWebAddress(body.fullName)) {
-      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
-    }
+    const nameRefused = nameRefusal(body.fullName);
+    if (nameRefused) return NextResponse.json({ error: nameRefused }, { status: 400 });
     const result = await updateParticipantDetails(account.id, id, {
       fullName: typeof body.fullName === "string" ? body.fullName.slice(0, NAME_MAX) : undefined,
       ageBand: body.ageBand,

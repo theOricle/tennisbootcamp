@@ -27,10 +27,12 @@
 -- by the site from the class days.
 --
 -- Unchanged: cohorts_admin_all and cohort_sessions_admin_all (an admin reads
--- and writes every row); signed-out visitors (the anon role has no rule on
--- either table and reads nothing, as before); every write (the site writes
--- with the service role, which row rules do not apply to); every table,
--- column, index and row.
+-- and writes every row); signed-out visitors (the anon role has no read rule
+-- of its own on either table, and a read by it ends in a permission error
+-- from is_admin(), which the admin rule calls and anon may not run: no rows
+-- either way, before and after); every write (the site writes with the
+-- service role, which row rules do not apply to); every table, column, index
+-- and row.
 --
 -- The site reads both tables with the service role only, so it behaves the
 -- same before and after this runs.

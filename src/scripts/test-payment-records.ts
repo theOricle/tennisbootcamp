@@ -830,11 +830,11 @@ async function main() {
     const first = await land("cs_live_late");
     const booking = () => rowsOf("assessment_bookings")[0];
     check("the payment is kept on a booking that holds no time, and nobody is booked", first.booked === null && booking().status === "cancelled" && booking().paid === true && booking().stripe_session_id === "cs_live_late", booking());
-    const toFamily = first.emails.find((l) => l.includes("for parent@example.com"));
-    const toCoach = first.emails.find((l) => l.includes("→ info@tennisbootcamp.ca"));
-    check("the family is emailed that the time was taken (nobody was told)", Boolean(toFamily) && /assessment time on .*Dec.* was taken/.test(toFamily ?? ""), first.emails);
-    check("the coach is emailed too", Boolean(toCoach) && (toCoach ?? "").includes("Paid assessment, time taken: Leo Reyes"), first.emails);
-    check("no booking confirmation goes out for a time they do not have", first.emails.length === 2 && !first.emails.some((l) => /booked:/.test(l)));
+    const toFamily = first.emails.find((l) => l.endsWith("An assessment time taken email was skipped."));
+    const toCoach = first.emails.find((l) => l.includes("An admin assessment time taken email was skipped → info@tennisbootcamp.ca"));
+    check("the family is emailed that the time was taken (nobody was told)", Boolean(toFamily) && !/@|Reyes/.test(toFamily ?? ""), first.emails);
+    check("the coach is emailed too", Boolean(toCoach) && !/Reyes|parent@/.test(toCoach ?? ""), first.emails);
+    check("no booking confirmation goes out for a time they do not have", first.emails.length === 2 && !first.emails.some((l) => /booking confirmation/.test(l)));
     check("nothing is refunded and no $20 credit is spent by the site", booking().credit_status === "unused" && booking().paid === true);
 
     const again = await land("cs_live_late");
@@ -856,7 +856,7 @@ async function main() {
     // confirmation goes.
     setTables(fixture());
     const free = await land("cs_live_free");
-    check("when the time is still free the booking is restored and confirmed, as before", free.booked !== null && booking().status === "booked" && free.emails.some((l) => /booked:/.test(l)) && !free.emails.some((l) => /was taken|time taken/.test(l)), free.emails);
+    check("when the time is still free the booking is restored and confirmed, as before", free.booked !== null && booking().status === "booked" && free.emails.some((l) => /booking confirmation/.test(l)) && !free.emails.some((l) => /time taken/.test(l)), free.emails);
 
     const family = buildAssessmentSlotTakenEmail({ name: "Dana <i>Reyes</i>", participantName: "Leo <b>Reyes</b>", dateLabel: "Sat, Dec 5", timeLabel: "10:20am", holdMinutes: 15, price: "$20" });
     check("the family's email states the fact in its subject", family.subject === "Leo's assessment time on Sat, Dec 5 was taken");

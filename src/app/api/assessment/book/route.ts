@@ -16,7 +16,7 @@ import {
 } from "@/lib/assessments";
 import { createServiceClient } from "@/lib/supabase/service";
 import { parseAvailability } from "@/lib/availability";
-import { FIELD_MESSAGES, anyNameHasWebAddress } from "@/lib/formValidation";
+import { namesRefusal } from "@/lib/formValidation";
 import {
   currentUser,
   resolveSubmissionParticipant,
@@ -74,8 +74,9 @@ export async function POST(req: NextRequest) {
     }
     // A web address typed as a name is refused before anything is read or
     // written (backlog #83), with the line the form shows under the field.
-    if (anyNameHasWebAddress([name, (body.participant as { name?: unknown } | null | undefined)?.name])) {
-      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
+    const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);
+    if (nameRefused) {
+      return NextResponse.json({ error: nameRefused }, { status: 400 });
     }
     const availability = body.availability
       ? parseAvailability(body.availability)

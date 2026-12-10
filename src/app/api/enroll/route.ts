@@ -26,7 +26,7 @@ import {
   logBotDrop,
 } from "@/lib/botCheck";
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
-import { FIELD_MESSAGES, anyNameHasWebAddress, signupTypedNames } from "@/lib/formValidation";
+import { FIELD_MESSAGES, namesRefusal, signupTypedNames } from "@/lib/formValidation";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { issueRowToken } from "@/lib/enrollRowToken";
@@ -106,8 +106,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
     // A web address typed as a name (backlog #83): refused before any row.
-    if (anyNameHasWebAddress(signupTypedNames(body))) {
-      return NextResponse.json({ error: FIELD_MESSAGES.nameWebAddress }, { status: 400 });
+    const nameRefused = namesRefusal(signupTypedNames(body));
+    if (nameRefused) {
+      return NextResponse.json({ error: nameRefused }, { status: 400 });
     }
 
     // Backlog #38: the enroll page's gate, before any row is appended, so a

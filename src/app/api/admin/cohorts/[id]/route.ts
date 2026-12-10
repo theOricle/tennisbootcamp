@@ -30,7 +30,7 @@ import { directStatusRefusal } from "@/lib/cohortOpening";
 import { emailGroup } from "@/lib/groupForEmail";
 import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
 import { inviteSeatName } from "@/lib/paidSeats";
-import { cohortActionRefusal, cohortUpdateRefusal } from "@/lib/adminInput";
+import { adminId, cohortActionRefusal, cohortUpdatePatch, cohortUpdateRefusal } from "@/lib/adminInput";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -45,6 +45,10 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await params;
+  // An address that carries no id reads nothing (backlog #83).
+  if (adminId(id) === null) {
+    return NextResponse.json({ error: "We couldn't find this cohort." }, { status: 404 });
+  }
   // This page's own read (backlog #104): a read that failed is a 500 the
   // page can retry, and only a cohort that does not exist is a 404.
   const found = await readCohortForAdmin(id);
@@ -121,6 +125,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await params;
+  // An address that carries no id reads and writes nothing (backlog #83).
+  if (adminId(id) === null) {
+    return NextResponse.json({ error: "Cohort not found." }, { status: 404 });
+  }
   try {
     const body = await req.json();
     // Every action's fields, checked on the server before the action runs
@@ -365,34 +373,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (refusedEdit) {
         return NextResponse.json({ error: refusedEdit }, { status: 400 });
       }
-      const patch: Record<string, unknown> = {};
-      for (const key of [
-        "label",
-        "locationLabel",
-        "startDate",
-        "weeks",
-        "priceCents",
-        "capacityMin",
-        "capacityMax",
-        "visibility",
-        "inviteHoldHours",
-        "makeupMaxWeeks",
-        "sessions",
-      ]) {
-        if (body[key] !== undefined) patch[key] = body[key];
-      }
-      if (body.levelMin !== undefined) {
-        patch.levelMin = body.levelMin === null || body.levelMin === "" ? null : Number(body.levelMin);
-      }
-      if (body.levelMax !== undefined) {
-        patch.levelMax = body.levelMax === null || body.levelMax === "" ? null : Number(body.levelMax);
-      }
-      if (body.paymentMode !== undefined) {
-        if (!["card", "etransfer"].includes(String(body.paymentMode))) {
-          return NextResponse.json({ error: "Payment mode is card or etransfer." }, { status: 400 });
-        }
-        patch.paymentMode = body.paymentMode;
-      }
+      // The values the check weighed, trimmed and numbered the same way,
+      // are the ones written: never the raw ones.
+      const patch = cohortUpdatePatch(body);
 
       const result = await updateCohort(id, patch as Partial<CohortInput>);
       if (!result.ok) {
