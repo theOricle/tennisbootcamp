@@ -1364,9 +1364,8 @@ export function EnrollWizard({
     if (step === 3) {
       const out: FieldIssue[] = [];
       if (!form.consentChecked) out.push({ id: FIELD_IDS.consent, message: FIELD_MESSAGES.consentMissing });
-      if (!form.consentSignedName.trim()) {
-        out.push({ id: FIELD_IDS.signature, message: FIELD_MESSAGES.signatureMissing });
-      }
+      const sn = requiredError(form.consentSignedName, FIELD_MESSAGES.signatureMissing);
+      if (sn) out.push({ id: FIELD_IDS.signature, message: sn });
       return out;
     }
     return [];

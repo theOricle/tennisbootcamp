@@ -600,8 +600,9 @@ console.log("src/: every write to the three tables");
     .filter((w) => w.chain.client !== "service")
     .map((w) => `${w.file} ${w.chain.client} ${w.chain.table}.${w.chain.method}(${(w.chain.columns ?? []).join(", ")})`);
   check(
-    "setting a password still saves the name, from the browser",
-    offService.includes("src/app/set-password/page.tsx browser profiles.update(full_name)"),
+    "setting a password saves the name through the profile route, no longer from the browser (backlog #83)",
+    !offService.some((w) => w.startsWith("src/app/set-password/page.tsx ")) &&
+      readFileSync(join(process.cwd(), "src/app/set-password/page.tsx"), "utf8").includes('fetch("/api/profile", {'),
   );
   check(
     "profiles: the server's own writes go through the service client",

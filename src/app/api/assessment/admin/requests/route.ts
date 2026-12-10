@@ -7,6 +7,7 @@ import {
   setBookingPaid,
 } from "@/lib/assessments";
 import { availabilityChips } from "@/lib/availability";
+import { assessmentRequestRefusal } from "@/lib/adminInput";
 
 export async function GET() {
   const admin = await getAdminUser();
@@ -38,6 +39,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    // Every field, checked on the server (backlog #83).
+    const refused = assessmentRequestRefusal(body);
+    if (refused) {
+      return NextResponse.json({ error: refused }, { status: 400 });
+    }
     const bookingId = String(body.bookingId ?? "").trim();
     const action = String(body.action ?? "");
     if (!bookingId) {
@@ -77,7 +83,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "set_paid") {
-      const result = await setBookingPaid(bookingId, Boolean(body.paid));
+      const result = await setBookingPaid(bookingId, body.paid === true);
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }

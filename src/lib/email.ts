@@ -1,7 +1,7 @@
 import "server-only";
 import { Resend } from "resend";
 import type { Recommendation } from "@/lib/recommend";
-import { formatResendError } from "@/lib/emailResult";
+import { formatResendError, withoutAddresses } from "@/lib/emailResult";
 import { CONTACT_EMAIL } from "@/content/business";
 import {
   buildAssessmentSlotTakenAdminEmail,
@@ -16,7 +16,6 @@ import {
   buildAssessmentRequestReceivedEmail,
   buildAssessmentRequestAdminEmail,
   buildCohortInviteEmail,
-  cohortInviteSubject,
   buildCohortConfirmedEmail,
   buildSessionCancelledEmail,
   buildAssessmentCompleteEmail,
@@ -26,7 +25,6 @@ import {
   buildAccountSetupEmail,
   buildEtransferPendingAdminEmail,
   buildPaymentUnmatchedAdminEmail,
-  moneyCAD,
   type CohortInviteParams,
   type EmailGroup,
 } from "@/lib/emailBodies";
@@ -51,12 +49,27 @@ export function emailConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY);
 }
 
-/** A send the provider refused. Carries the provider's own words. */
+/**
+ * A send the provider refused. Carries the provider's own words with any
+ * email address taken out, and never the recipient, in its message or as a
+ * property: an error is logged whole, and no address reaches a log
+ * (backlog #83).
+ */
 export class EmailSendError extends Error {
-  constructor(recipient: string, reason: string) {
-    super(`Resend refused the message to ${recipient}: ${reason}`);
+  constructor(reason: string) {
+    super(`Resend refused the message: ${withoutAddresses(reason)}`);
     this.name = "EmailSendError";
   }
+}
+
+/**
+ * What a log line says about a failed send: the error's name, and the
+ * provider's reason when the error is ours (its addresses are already
+ * out). Any other error gives its name only.
+ */
+export function emailFailureForLog(err: unknown): string {
+  if (err instanceof EmailSendError) return `${err.name}: ${err.message}`;
+  return err instanceof Error ? err.name : typeof err;
 }
 
 /**
@@ -78,11 +91,11 @@ async function deliver(params: {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     // Callers stub out before reaching here; this is the safety net.
-    throw new EmailSendError(params.to, "RESEND_API_KEY is not set");
+    throw new EmailSendError("RESEND_API_KEY is not set");
   }
   const resend = new Resend(key);
   const { error } = await resend.emails.send({ from: FROM, ...params });
-  if (error) throw new EmailSendError(params.to, formatResendError(error));
+  if (error) throw new EmailSendError(formatResendError(error));
 }
 
 // ─── Player emails ────────────────────────────────────────────────────────────
@@ -98,7 +111,9 @@ export async function sendLinkEmail(
 ): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${subject} for ${to}:\n${link}`);
+    // The link signs its reader in, so it never reaches a log, nor does the
+    // address it was for (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A link email was skipped.");
     return;
   }
   await deliver({ to, ...buildLinkEmail(subject, link, actionLabel) });
@@ -118,7 +133,7 @@ export async function sendRecommendationEmail(
 ): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] recommendations for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A recommendations email was skipped.");
     return;
   }
   await deliver({
@@ -141,7 +156,7 @@ export async function sendBookingConfirmationEmail(params: {
   const { to, ...rest } = params;
   const email = buildBookingConfirmationEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A booking confirmation email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -157,7 +172,7 @@ export async function sendAssessmentRequestReceivedEmail(params: {
   const { to, ...rest } = params;
   const email = buildAssessmentRequestReceivedEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An assessment request received email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -176,10 +191,7 @@ export async function sendAssessmentRequestAdminEmail(params: {
 }): Promise<void> {
   const email = buildAssessmentRequestAdminEmail(params);
   if (!process.env.RESEND_API_KEY) {
-    console.log(
-      `[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${INBOX} — ` +
-        `${params.email} · ${params.preferredTimes.join(", ") || "no times given"}`
-    );
+    console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin assessment request email was skipped → ${INBOX}`);
     return;
   }
   await deliver({ to: INBOX, ...email });
@@ -200,9 +212,8 @@ export async function sendCohortInviteEmail(
 ): Promise<void> {
   const { to, ...rest } = params;
   if (!process.env.RESEND_API_KEY) {
-    console.log(
-      `[STUB EMAIL — set RESEND_API_KEY] ${cohortInviteSubject(rest)} for ${to}:\n${rest.enrollUrl}`
-    );
+    // The enroll link carries the invite's token: never logged (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A cohort invitation email was skipped.");
     return;
   }
   await deliver({ to, ...buildCohortInviteEmail(rest), replyTo: CONTACT_EMAIL });
@@ -221,7 +232,7 @@ export async function sendCohortConfirmedEmail(params: {
   const { to, ...rest } = params;
   const email = buildCohortConfirmedEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A cohort confirmed email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -243,7 +254,7 @@ export async function sendSessionCancelledEmail(params: {
   const { to, ...rest } = params;
   const email = buildSessionCancelledEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A session cancelled email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -263,7 +274,7 @@ export async function sendAssessmentCompleteEmail(params: {
   const { to, ...rest } = params;
   const email = buildAssessmentCompleteEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An assessment complete email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -294,9 +305,7 @@ export async function sendEtransferInstructionsEmail(params: {
   const { to, ...rest } = params;
   const email = buildEtransferInstructionsEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(
-      `[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}:\n  amount ${moneyCAD(rest.amountCents)} → ${rest.recipientEmail}\n  message "${rest.memo}"`
-    );
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An e-transfer instructions email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -327,9 +336,7 @@ export async function sendPaymentReceivedEmail(params: {
   const { to, ...rest } = params;
   const email = buildPaymentReceivedEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(
-      `[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}: ${moneyCAD(rest.amountCents)}`
-    );
+    console.log("[STUB EMAIL — set RESEND_API_KEY] A payment received email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -353,7 +360,7 @@ export async function sendEnrolledEmail(params: {
   const { to, ...rest } = params;
   const email = buildEnrolledEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An enrolled email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -376,7 +383,8 @@ export async function sendAccountSetupEmail(params: {
   const { to, ...rest } = params;
   const email = buildAccountSetupEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}:\n${rest.link}`);
+    // The link sets up or opens the account: never logged (backlog #83).
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An account email was skipped.");
     return;
   }
   await deliver({ to, ...email });
@@ -393,7 +401,7 @@ export async function sendEtransferPendingAdminEmail(params: {
 }): Promise<void> {
   const { adminUrl, ...email } = buildEtransferPendingAdminEmail(params);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+    console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin e-transfer pending email was skipped → ${INBOX}\n  ${adminUrl}`);
     return;
   }
   await deliver({ to: INBOX, ...email });
@@ -410,12 +418,12 @@ export async function sendPaymentUnmatchedAdminEmail(
   try {
     const { adminUrl, ...email } = buildPaymentUnmatchedAdminEmail(params);
     if (!process.env.RESEND_API_KEY) {
-      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin unmatched payment email was skipped → ${INBOX}\n  ${adminUrl}`);
       return;
     }
     await deliver({ to: INBOX, ...email });
   } catch (err) {
-    console.error("Unmatched-payment admin email failed (non-blocking):", err);
+    console.error("Unmatched-payment admin email failed (non-blocking):", emailFailureForLog(err));
   }
 }
 
@@ -430,7 +438,7 @@ export async function sendDoublePaymentAdminEmail(
   try {
     const { adminUrl, ...email } = buildDoublePaymentAdminEmail(params);
     if (!process.env.RESEND_API_KEY) {
-      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin second payment email was skipped → ${INBOX}\n  ${adminUrl}`);
       return;
     }
     await deliver({ to: INBOX, ...email });
@@ -450,7 +458,7 @@ export async function sendPaidOntoClosedCohortAdminEmail(
   try {
     const { adminUrl, ...email } = buildPaidOntoClosedCohortAdminEmail(params);
     if (!process.env.RESEND_API_KEY) {
-      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin paid onto a closed cohort email was skipped → ${INBOX}\n  ${adminUrl}`);
       return;
     }
     await deliver({ to: INBOX, ...email });
@@ -470,7 +478,7 @@ export async function sendAssessmentSlotTakenEmail(
   const { to, ...rest } = params;
   const email = buildAssessmentSlotTakenEmail(rest);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${to}`);
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An assessment time taken email was skipped.");
     return;
   }
   await deliver({ to, ...email, replyTo: CONTACT_EMAIL });
@@ -483,7 +491,7 @@ export async function sendAssessmentSlotTakenAdminEmail(
   try {
     const { adminUrl, ...email } = buildAssessmentSlotTakenAdminEmail(params);
     if (!process.env.RESEND_API_KEY) {
-      console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} → ${INBOX}\n  ${adminUrl}`);
+      console.log(`[STUB EMAIL — set RESEND_API_KEY] An admin assessment time taken email was skipped → ${INBOX}\n  ${adminUrl}`);
       return;
     }
     await deliver({ to: INBOX, ...email });

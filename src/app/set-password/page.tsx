@@ -7,6 +7,7 @@ import { trackEvent } from "@/lib/analytics";
 import { PasswordToggleIcon } from "@/components/ui/PasswordToggleIcon";
 import {
   FIELD_MESSAGES,
+  nameRefusal,
   newPasswordError,
   passwordUpdateErrorMessage,
 } from "@/lib/formValidation";
@@ -22,7 +23,7 @@ import {
 } from "@/components/ui/Input";
 import { FOCUS_RING } from "@/components/ui/focus";
 
-type FieldErrors = { password?: string; confirm?: string };
+type FieldErrors = { name?: string; password?: string; confirm?: string };
 
 function confirmError(password: string, confirm: string): string | undefined {
   if (!confirm) return "Type the same password again.";
@@ -46,12 +47,16 @@ export default function SetPasswordPage() {
     e.preventDefault();
     if (loading) return;
     const nextErrors: FieldErrors = {
+      // A web address typed as the name is refused under the field (backlog #83).
+      name: nameRefusal(fullName) ?? undefined,
       password: newPasswordError(password) ?? undefined,
       confirm: confirmError(password, confirm),
     };
     setFieldErrors(nextErrors);
-    if (nextErrors.password || nextErrors.confirm) {
-      document.getElementById(nextErrors.password ? "sp-password" : "sp-confirm")?.focus();
+    if (nextErrors.name || nextErrors.password || nextErrors.confirm) {
+      document
+        .getElementById(nextErrors.name ? "sp-fullname" : nextErrors.password ? "sp-password" : "sp-confirm")
+        ?.focus();
       return;
     }
 
@@ -59,22 +64,33 @@ export default function SetPasswordPage() {
     setError(null);
     const supabase = createClient();
 
+    // The name is saved by the server, which checks it, and before the
+    // password is set: a refused name changes nothing (backlog #83). Any
+    // other failure to save it is passed over, as it always was.
+    if (fullName.trim()) {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fullName: fullName.trim() }),
+      }).catch(() => null);
+      if (res?.status === 400) {
+        const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+        setFieldErrors((f) => ({
+          ...f,
+          name: typeof data.error === "string" ? data.error : FIELD_MESSAGES.nameWebAddress,
+        }));
+        setLoading(false);
+        document.getElementById("sp-fullname")?.focus();
+        return;
+      }
+    }
+
     const { error: pwError } = await supabase.auth.updateUser({ password });
     if (pwError) {
       // Plain words and the way out, never Supabase's own text.
       setError(passwordUpdateErrorMessage(pwError.message));
       setLoading(false);
       return;
-    }
-
-    if (fullName.trim()) {
-      const { data: userData } = await supabase.auth.getUser();
-      if (userData.user?.id) {
-        await supabase
-          .from("profiles")
-          .update({ full_name: fullName.trim() })
-          .eq("id", userData.user.id);
-      }
     }
 
     trackEvent("password_set_success");
@@ -106,10 +122,17 @@ export default function SetPasswordPage() {
               type="text"
               autoComplete="name"
               value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              onChange={(e) => {
+                setFullName(e.target.value);
+                if (fieldErrors.name && !nameRefusal(e.target.value)) {
+                  setFieldErrors((f) => ({ ...f, name: undefined }));
+                }
+              }}
               placeholder="Your full name"
               className={INPUT_CLASS}
+              {...fieldA11y("sp-fullname", { error: fieldErrors.name })}
             />
+            <FieldError fieldId="sp-fullname" message={fieldErrors.name} />
           </div>
 
           <div className="grid gap-1.5">

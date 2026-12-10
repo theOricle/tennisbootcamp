@@ -4,6 +4,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { mapRowToCohort, type CohortRow } from "@/lib/cohortsDb";
 import { createCohort, paidSeatsByCohort, type CohortInput } from "@/lib/cohortActions";
 import { youthLevelsRefusal } from "@/lib/youthLevels";
+import { cohortCreateRefusal } from "@/lib/adminInput";
 
 // Admin cohort list + create. Reads the database directly (no static fallback):
 // the admin edits real rows, so "run migration 0004" surfaces as dbReady: false.
@@ -53,6 +54,11 @@ export async function GET() {
 const VALID_DAYS = new Set(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 
 function parseInput(body: Record<string, unknown>): CohortInput | string {
+  // Every field, on the server (backlog #83): its type, its length, its
+  // allowed values and its range, then the rules that read two fields
+  // together. Nothing below runs on a body this refuses.
+  const refused = cohortCreateRefusal(body);
+  if (refused) return refused;
   const programId = String(body.programId ?? "").trim();
   const label = String(body.label ?? "").trim();
   const startDate = String(body.startDate ?? "").trim();

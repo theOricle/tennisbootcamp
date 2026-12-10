@@ -21,6 +21,7 @@ import {
 } from "@/lib/botCheck";
 import type { IntakeFormSnapshot } from "@/lib/recommend";
 import { LEAD_SOURCE_FIELD, sanitizeLeadSource, type FirstTouch } from "@/lib/leadSource";
+import { namesRefusal } from "@/lib/formValidation";
 
 export const INTAKE_INVALID_EMAIL = "Please provide a valid email.";
 
@@ -127,6 +128,23 @@ export function decideIntake(parsed: unknown): IntakeDecision {
   // The wizard already enforces this client-side; a real player never sees it.
   if (!isValidEmail(body.email)) {
     return { action: "reject", status: 400, error: INTAKE_INVALID_EMAIL };
+  }
+
+  // A web address typed as a name (backlog #83): the quiz shows this line
+  // under the field first; a request sent past it writes nothing. The row
+  // of a good submission is unchanged. The names read here are already cut
+  // to a name's longest length by sanitizeIntakeBody above, as the quiz
+  // always did, so the check never reads more than that.
+  const typedNames = [
+    body.name,
+    ...(Array.isArray(body.participants) ? body.participants : []).map((p) => (isRecord(p) ? p.name : undefined)),
+    ...(isRecord(body.participantProfiles) ? Object.values(body.participantProfiles) : []).map((p) =>
+      isRecord(p) ? p.name : undefined
+    ),
+  ];
+  const nameRefused = namesRefusal(typedNames);
+  if (nameRefused) {
+    return { action: "reject", status: 400, error: nameRefused };
   }
 
   return { action: "accept", body: body as IntakeAcceptedBody };

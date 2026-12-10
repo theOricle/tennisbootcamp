@@ -269,7 +269,11 @@ async function main() {
     const route = read("src/app/api/admin/cohorts/[id]/route.ts");
     const update = route.slice(route.indexOf('if (action === "update") {'), route.indexOf('return NextResponse.json({ error: "Unknown action." }'));
     check("the route's update writes only through updateCohort and answers its refusal with a 400", update.includes("const result = await updateCohort(id, patch as Partial<CohortInput>);\n      if (!result.ok) {\n        return NextResponse.json({ error: result.error }, { status: 400 });") && !/createServiceClient|\.from\(/.test(route));
-    check("…and passes each locked field through as sent", ['"startDate"', '"weeks"', '"visibility"', '"sessions"'].every((k) => update.includes(k)));
+    // The route hands updateCohort the values it checked (backlog #83):
+    // each locked field that is sent still reaches the guard.
+    const { cohortUpdatePatch } = await import("../lib/adminInput");
+    const sentLocked = cohortUpdatePatch({ startDate: "2027-01-16", weeks: 6, visibility: "public", sessions: [{ day: "Sat", start: "12:00", end: "13:00" }] });
+    check("…and passes each locked field through as sent", update.includes("const patch = cohortUpdatePatch(body);") && JSON.stringify(sentLocked) === JSON.stringify({ startDate: "2027-01-16", weeks: 6, visibility: "public", sessions: [{ day: "Sat", start: "12:00", end: "13:00" }] }));
     const page = read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx");
     const settings = page.slice(page.indexOf("function PaymentSettings("), page.indexOf("// ─── Invite section"));
     check("the page shows a refused update's line where it shows its other refusals", settings.includes('body: JSON.stringify({ action: "update", paymentMode: mode })') && settings.includes('setError(data.error ?? "That didn\'t save. Try again.");') && settings.includes('{error && <p className="text-sm text-red-300">{error}</p>}'));

@@ -16,6 +16,7 @@ import {
 } from "@/lib/assessments";
 import { createServiceClient } from "@/lib/supabase/service";
 import { parseAvailability } from "@/lib/availability";
+import { namesRefusal } from "@/lib/formValidation";
 import {
   currentUser,
   resolveSubmissionParticipant,
@@ -70,6 +71,12 @@ export async function POST(req: NextRequest) {
         ageBand: cleanText(p.ageBand, TEXT_LIMITS.short),
         selfLevel: cleanText(p.selfLevel, TEXT_LIMITS.short),
       };
+    }
+    // A web address typed as a name is refused before anything is read or
+    // written (backlog #83), with the line the form shows under the field.
+    const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);
+    if (nameRefused) {
+      return NextResponse.json({ error: nameRefused }, { status: 400 });
     }
     const availability = body.availability
       ? parseAvailability(body.availability)

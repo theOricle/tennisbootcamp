@@ -53,6 +53,7 @@ import { openCreditFlagBooking, recordPaymentFlag, resolvePaymentFlags } from "@
 import type { CreditOtherUse } from "@/lib/paymentFlags";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
+  emailFailureForLog,
   emailConfigured,
   sendCohortInviteEmail,
   sendCohortConfirmedEmail,
@@ -405,7 +406,7 @@ export async function createInvites(
     } catch (err) {
       // The spot is held and the token is valid — only the message failed.
       // Re-inviting the same email issues a fresh token and tries again.
-      console.error(`Invite email to ${email} failed:`, err);
+      console.error("Invite email failed:", emailFailureForLog(err));
       if (canEmail) {
         errors.push(
           `${email}: spot held, but the email didn't go out ` +
@@ -1365,7 +1366,7 @@ async function sendMarkPaidReceipt(
     return { status: "sent" };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    console.error(`Payment receipt to ${invite.email} failed (non-blocking):`, err);
+    console.error("Payment receipt email failed (non-blocking):", emailFailureForLog(err));
     return { status: "failed", detail };
   }
 }
@@ -2210,7 +2211,7 @@ export async function recordEtransferIntent(params: {
     // held for a stated time, and today's words until then.
     heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,
   }).catch((err) =>
-    console.error(`E-transfer instructions email to ${email} failed (non-blocking):`, err)
+    console.error("E-transfer instructions email failed (non-blocking):", emailFailureForLog(err))
   );
   await sendEtransferPendingAdminEmail({
     playerName: params.participantName,
@@ -2220,7 +2221,7 @@ export async function recordEtransferIntent(params: {
     amountCents,
     memo,
   }).catch((err) =>
-    console.error("E-transfer admin notification failed (non-blocking):", err)
+    console.error("E-transfer admin notification failed (non-blocking):", emailFailureForLog(err))
   );
 
   return { ok: true, ...settled, alreadyPaid: false, paidNamesPlayer: false };
@@ -2264,7 +2265,7 @@ export async function maybeConfirmCohort(cohortId: string): Promise<void> {
       group: emailGroup(cohort),
       sessionLines: lines,
     }).catch((err) =>
-      console.error(`Confirmed email to ${member.email} failed (non-blocking):`, err)
+      console.error("Confirmed email failed (non-blocking):", emailFailureForLog(err))
     );
   }
 }
@@ -2380,7 +2381,7 @@ export async function cancelSession(
         : null,
       makeupMaxWeeks: cohort.makeupMaxWeeks ?? 2,
     }).catch((err) =>
-      console.error(`Cancellation email to ${to} failed (non-blocking):`, err)
+      console.error("Cancellation email failed (non-blocking):", emailFailureForLog(err))
     );
   }
 

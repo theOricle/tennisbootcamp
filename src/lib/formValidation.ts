@@ -6,6 +6,8 @@
 //
 // No I/O, no React, so src/scripts/test-forms-a11y.ts can pin every message.
 
+import { PARTICIPANT_NAME_MAX } from "@/lib/participantInput";
+
 /** The human fallback every submit failure offers (voice.md, errors). */
 export const INFO_EMAIL = "info@tennisbootcamp.ca";
 
@@ -45,7 +47,75 @@ export const FIELD_MESSAGES = {
   playerNameMissing: `This player has no name on file. Go back and choose someone else, or email ${INFO_EMAIL} and we'll add it.`,
   consentMissing: "Tick the box to agree before you continue.",
   signatureMissing: "Type your full name to sign.",
+  nameWebAddress: "A name can't include a web address. Type the name only, with a space after any period.",
+  nameTooLong: `Keep the name to ${PARTICIPANT_NAME_MAX} characters or fewer.`,
 } as const;
+
+/**
+ * True when a typed name carries a web address (backlog #83): "www.", "://"
+ * or a bare domain, a word, a period and two or more letters with no space
+ * between ("example.com", "bit.ly/x", "sam@example.com"). Mail apps turn
+ * each into a link, so a name could put one into an email we sign. Names
+ * with a period, a hyphen or an apostrophe pass ("St. John", "Mary-Ann",
+ * "J.R. O'Neil"): a period followed by a space, or by one letter, is no
+ * domain. Anything that is not text names nothing and passes.
+ */
+export function nameHasWebAddress(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  // Each alternative reads a fixed few characters from where it starts, so
+  // the check takes time in step with the name's length, however long.
+  return /www\.|:\/\/|[\p{L}\p{N}]\.\p{L}{2}/iu.test(value);
+}
+
+/**
+ * Null when a typed name can be kept, else the line to show (backlog #83):
+ * longer than a name may be, or carrying a web address. The length is
+ * weighed first, so the pattern never reads more than a name's worth of
+ * text. Anything that is not text names nothing and passes.
+ */
+export function nameRefusal(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (nameTooLong(value)) return FIELD_MESSAGES.nameTooLong;
+  return nameHasWebAddress(value) ? FIELD_MESSAGES.nameWebAddress : null;
+}
+
+/** True when a typed name is longer than a name may be. */
+export function nameTooLong(value: unknown): boolean {
+  return typeof value === "string" && value.length > PARTICIPANT_NAME_MAX && value.trim().length > PARTICIPANT_NAME_MAX;
+}
+
+/** The first refusal among these typed names, or null. */
+export function namesRefusal(names: readonly unknown[]): string | null {
+  for (const name of names) {
+    const refused = nameRefusal(name);
+    if (refused) return refused;
+  }
+  return null;
+}
+
+/** True when any of these typed names carries a web address. */
+export function anyNameHasWebAddress(names: readonly unknown[]): boolean {
+  return names.some(nameHasWebAddress);
+}
+
+/**
+ * Every name a sign-up request types (the enroll, checkout and e-transfer
+ * routes): the player's, each listed player's, the account holder's, the
+ * guardian's and the signature. Read loosely: a field that is missing or is
+ * not text adds nothing.
+ */
+export function signupTypedNames(body: unknown): unknown[] {
+  if (typeof body !== "object" || body === null) return [];
+  const b = body as Record<string, unknown>;
+  const players = Array.isArray(b.participants) ? b.participants : [];
+  return [
+    b.participantName,
+    b.accountName,
+    b.guardianName,
+    b.consentSignedName,
+    ...players.map((p) => (typeof p === "object" && p !== null ? (p as Record<string, unknown>).name : undefined)),
+  ];
+}
 
 /** Null when the email is fine. */
 export function emailError(value: string): string | null {
@@ -59,9 +129,13 @@ export function phoneError(value: string, { required = true } = {}): string | nu
   return isValidPhone(value) ? null : FIELD_MESSAGES.phoneInvalid;
 }
 
-/** Null when the name is fine. `missing` overrides the default words. */
+/**
+ * Null when the name is fine. `missing` overrides the default words. A name
+ * that carries a web address is refused in its own words (backlog #83).
+ */
 export function requiredError(value: string, missing: string = FIELD_MESSAGES.nameMissing): string | null {
-  return value.trim() ? null : missing;
+  if (!value.trim()) return missing;
+  return nameRefusal(value);
 }
 
 /** Null when the new password is fine. */

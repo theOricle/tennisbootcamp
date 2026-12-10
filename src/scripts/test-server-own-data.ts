@@ -274,7 +274,7 @@ async function main() {
     const refused = { error: NOTHING_TO_PAY_ERROR, status: 409 };
     check("a seat the $20 covers in full is refused: nothing is charged", same(nothingToPayRefusal(2000, [2000]), refused) && same(nothingToPayRefusal(1500, [2000]), refused));
     check("…also when another player on the payment still owes", same(nothingToPayRefusal(2000, [0, 2000]), refused));
-    check("a seat with no $20 is never refused here (a block with no price is refused before it)", nothingToPayRefusal(2000, [0]) === null && nothingToPayRefusal(0, [0])?.error === PRICE_NOT_SET_ERROR);
+    check("a seat with no $20 goes on when its price is over the card minimum, and a $0 seat is refused with the price-not-set line", nothingToPayRefusal(2000, [0]) === null && nothingToPayRefusal(0, [0])?.error === PRICE_NOT_SET_ERROR);
     check("the line says what happened, that nothing was charged, and who finishes it", NOTHING_TO_PAY_ERROR.includes("nothing left to pay") && NOTHING_TO_PAY_ERROR.includes("nothing was charged") && NOTHING_TO_PAY_ERROR.includes("info@tennisbootcamp.ca") && NOTHING_TO_PAY_ERROR.includes("our coaches") && !/[—–!]| - /.test(NOTHING_TO_PAY_ERROR) && !/credited/i.test(NOTHING_TO_PAY_ERROR), NOTHING_TO_PAY_ERROR);
 
     const checkout = code(CHECKOUT);
