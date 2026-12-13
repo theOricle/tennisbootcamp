@@ -56,7 +56,8 @@ export async function POST(req: NextRequest) {
 
     const blockId = String(body.blockId ?? "").trim().slice(0, TEXT_LIMITS.short);
     const slotStart = String(body.slotStart ?? "").trim().slice(0, TEXT_LIMITS.short);
-    const name = String(body.name ?? "").trim().slice(0, TEXT_LIMITS.name);
+    // Names are trimmed, never cut: one too long is refused just below.
+    const name = String(body.name ?? "").trim();
     const email = String(body.email ?? "").trim().slice(0, TEXT_LIMITS.email);
     const phone = body.phone ? String(body.phone).trim().slice(0, TEXT_LIMITS.phone) : null;
     const selfLevel = body.selfLevel
@@ -66,14 +67,15 @@ export async function POST(req: NextRequest) {
       const p = body.participant as Record<string, unknown>;
       body.participant = {
         ...p,
-        name: cleanText(p.name, TEXT_LIMITS.name),
+        name: typeof p.name === "string" ? p.name.trim() : p.name,
         relationship: cleanText(p.relationship, TEXT_LIMITS.short),
         ageBand: cleanText(p.ageBand, TEXT_LIMITS.short),
         selfLevel: cleanText(p.selfLevel, TEXT_LIMITS.short),
       };
     }
-    // A web address typed as a name is refused before anything is read or
-    // written (backlog #83), with the line the form shows under the field.
+    // A name that is too long or carries a web address is refused before
+    // anything is read or written (backlog #83), with the line the form
+    // shows under the field.
     const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);
     if (nameRefused) {
       return NextResponse.json({ error: nameRefused }, { status: 400 });

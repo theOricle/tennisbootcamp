@@ -516,6 +516,8 @@ async function main() {
     check("…and keeps one of exactly 120 whole", longest.action === "accept" && longest.body.name === "a".repeat(PARTICIPANT_NAME_MAX));
     const users = ["src/lib/intakeGuard.ts", "src/app/api/assessment/book/route.ts", "src/app/api/enroll/route.ts", "src/app/api/checkout/route.ts", "src/app/api/enroll/etransfer/route.ts", "src/app/api/participants/route.ts", "src/app/api/profile/route.ts"];
     check("every route that checks a name asks the one helper that weighs the length first, and none runs the pattern itself", users.every((f) => /\bnames?Refusal\(/.test(code(f)) && !/nameHasWebAddress|anyNameHasWebAddress/.test(code(f))), users.filter((f) => /nameHasWebAddress|anyNameHasWebAddress/.test(code(f))));
+    const booking = code("src/app/api/assessment/book/route.ts");
+    check("…and the booking route hands it the whole name, never one cut to fit", !/TEXT_LIMITS\.name/.test(booking) && booking.includes('const name = String(body.name ?? "").trim();') && booking.includes('name: typeof p.name === "string" ? p.name.trim() : p.name,'));
     const helper = code("src/lib/formValidation.ts");
     const helperBody = helper.slice(helper.indexOf("export function nameRefusal("), helper.indexOf("export function namesRefusal("));
     check("…the helper weighs the length before the pattern", helperBody.indexOf("if (nameTooLong(value)) return FIELD_MESSAGES.nameTooLong;") !== -1 && helperBody.indexOf("nameTooLong(value)") < helperBody.indexOf("nameHasWebAddress(") && nameTooLong("a".repeat(121)) && !nameTooLong("a".repeat(120)) && !nameTooLong(5));
