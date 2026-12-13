@@ -22,6 +22,19 @@ export function formatResendError(error: ResendErrorLike | null | undefined): st
   return message || parts || "unknown error";
 }
 
+/**
+ * The text with every email address replaced by "[address]", so a
+ * provider's reason can be logged or raised without naming anyone
+ * (backlog #83). Runs in linear time: one pass, no nested repeats.
+ */
+export function withoutAddresses(text: string): string {
+  if (!text.includes("@")) return text;
+  return text
+    .split(/([\s<>"'`,;:()]+)/)
+    .map((part) => (part.includes("@") ? "[address]" : part))
+    .join("");
+}
+
 export type InviteOutcome = {
   /** Invite rows written (a seat is held for each). */
   created: number;

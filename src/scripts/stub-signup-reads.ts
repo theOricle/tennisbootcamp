@@ -21,17 +21,45 @@ type Answer = { data: unknown; error: { message: string } | null };
 
 let tables: Record<string, Row[]> = {};
 let user: { id: string; email: string } | null = null;
+let writeError: { message: string } | null = null;
 
-/** The rows the next reads answer from, by table, and who is signed in (null: nobody). */
-export function setSignupReads(next: { tables?: Record<string, Row[]>; user?: { id: string; email: string } | null }): void {
+/** Each write asked for, in order: noted here and answered, never kept. */
+export const signupWrites: { table: string; kind: "insert" | "update" | "upsert"; values: Row }[] = [];
+
+/**
+ * The rows the next reads answer from, by table, who is signed in (null:
+ * nobody), and what a write is answered with (no error when left out).
+ */
+export function setSignupReads(next: {
+  tables?: Record<string, Row[]>;
+  user?: { id: string; email: string } | null;
+  writeError?: { message: string } | null;
+}): void {
   tables = Object.fromEntries(Object.entries(next.tables ?? {}).map(([name, rows]) => [name, [...rows]]));
   user = next.user ?? null;
+  writeError = next.writeError ?? null;
+  signupWrites.length = 0;
 }
 
-/** One query on a table: select, eq, order, limit, then single, maybeSingle or await. */
+/** One query on a table: select, eq, order, limit, a write, then single, maybeSingle or await. */
 function query(table: string) {
   let rows = [...(tables[table] ?? [])];
+  const write = (kind: "insert" | "update" | "upsert") => (values: Row) => {
+    signupWrites.push({ table, kind, values });
+    const answer: Answer = { data: writeError ? null : { ...values }, error: writeError };
+    const w = {
+      eq: () => w,
+      select: () => w,
+      single: () => Promise.resolve(answer),
+      maybeSingle: () => Promise.resolve(answer),
+      then: (resolve: (a: Answer) => unknown) => Promise.resolve(answer).then(resolve),
+    };
+    return w;
+  };
   const q = {
+    insert: write("insert"),
+    update: write("update"),
+    upsert: write("upsert"),
     select: () => q,
     eq: (column: string, value: unknown) => {
       rows = rows.filter((r) => r[column] === value);

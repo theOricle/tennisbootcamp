@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Cohort } from "@/types/cohort";
-import { COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
+import { COHORT_TOTAL, COHORT_WEEKS, GROUP_MAX_PLAYERS, listedPrograms as programs } from "@/content/programs";
 import { blockScheduleParts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { seasonEndWarning } from "@/lib/seasonEnd";
 import { TierLine, TierRangeBadges } from "@/components/tiers";
@@ -447,6 +447,7 @@ function CreateCohortForm({
             id="new-cohort-min"
             type="number"
             min={1}
+            max={GROUP_MAX_PLAYERS}
             value={capacityMin}
             onChange={(e) => setCapacityMin(Number(e.target.value))}
             className={inputClass}
@@ -458,6 +459,7 @@ function CreateCohortForm({
             id="new-cohort-capacity"
             type="number"
             min={1}
+            max={GROUP_MAX_PLAYERS}
             value={capacityMax}
             onChange={(e) => setCapacityMax(Number(e.target.value))}
             className={inputClass}

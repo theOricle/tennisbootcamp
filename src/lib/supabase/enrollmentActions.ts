@@ -290,7 +290,8 @@ export async function issueActivationLink(
       `${siteUrl()}/auth/callback?token_hash=${magicData.properties.hashed_token}&type=magiclink&next=/set-password`;
     await (message ?? defaultActivationMessage(email, "set your password and access your account"))(magicUrl);
   } else {
-    console.error("Failed to generate activation link:", magicError?.message);
+    // The status alone: the sign-in service's own message can repeat the address.
+    console.error("Failed to generate activation link (status", magicError?.status ?? "n/a", ")");
   }
   return { userId: existingId, created: false };
 }

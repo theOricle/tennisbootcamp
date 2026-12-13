@@ -854,14 +854,19 @@ export async function listPlayerEvidence(): Promise<{
  */
 export async function updateHolderContact(
   accountId: string,
-  input: { fullName: string | null; phone: string | null }
+  // `phone` left out (undefined) keeps the stored phone: the set-password
+  // page saves a name alone (backlog #83).
+  input: { fullName: string | null; phone?: string | null }
 ): Promise<{ ok: boolean; error?: string }> {
   const supabase = createServiceClient();
   const fullName = input.fullName?.trim().replace(/\s+/g, " ").slice(0, 120) || null;
   const phone = input.phone?.trim().slice(0, 40) || null;
   const { error } = await supabase
     .from(PLAYER_TABLE)
-    .upsert({ id: accountId, full_name: fullName, phone }, { onConflict: "id" });
+    .upsert(
+      { id: accountId, full_name: fullName, ...(input.phone === undefined ? {} : { phone }) },
+      { onConflict: "id" }
+    );
   if (error) return { ok: false, error: error.message };
   if (fullName) {
     const self = await getSelfParticipant(accountId, supabase).catch(() => null);
