@@ -17,6 +17,8 @@ import {
   INTAKE_INVALID_EMAIL,
 } from "../lib/intakeGuard";
 import { buildIntakeRow, INTAKE_ALL_HEADERS } from "../lib/intakeRow";
+import { FIELD_MESSAGES } from "../lib/formValidation";
+import { PARTICIPANT_NAME_MAX } from "../lib/participantInput";
 
 let failures = 0;
 
@@ -210,14 +212,14 @@ console.log("input limits");
 
 const messy = decideIntake({
   ...human,
-  name: "  " + "N".repeat(500) + "  ",
+  name: "  " + "N".repeat(PARTICIPANT_NAME_MAX) + "  ",
   email: "  maya@example.com  ",
   phone: "1".repeat(100),
   notes: "n".repeat(5000),
   area: "a".repeat(1000),
   goals: Array.from({ length: 100 }, () => "g".repeat(200)),
   participants: Array.from({ length: 20 }, () => ({
-    name: " " + "p".repeat(300),
+    name: " " + "p".repeat(PARTICIPANT_NAME_MAX),
     relationship: "child",
     isMinor: true,
     ageBand: "junior",
@@ -226,7 +228,7 @@ const messy = decideIntake({
 });
 if (messy.action !== "accept") throw new Error("expected accept");
 const m = messy.body as Record<string, unknown>;
-check("name trimmed and capped", (m.name as string).length, TEXT_LIMITS.name);
+check("a name of the longest length is trimmed and kept whole", m.name, "N".repeat(PARTICIPANT_NAME_MAX));
 check("email trimmed", m.email, "maya@example.com");
 check("phone capped", (m.phone as string).length, TEXT_LIMITS.phone);
 check("notes capped", (m.notes as string).length, TEXT_LIMITS.note);
@@ -235,9 +237,9 @@ check("goals list capped to 50 items", (m.goals as string[]).length, 50);
 check("each goal capped", (m.goals as string[])[0].length, TEXT_LIMITS.short);
 check("participants capped to 10", (m.participants as unknown[]).length, 10);
 check(
-  "participant name trimmed and capped",
-  ((m.participants as { name: string }[])[0].name).length,
-  TEXT_LIMITS.name
+  "a participant's name of the longest length is trimmed and kept whole",
+  (m.participants as { name: string }[])[0].name,
+  "p".repeat(PARTICIPANT_NAME_MAX)
 );
 check(
   "participant non-text fields untouched",
@@ -257,6 +259,61 @@ check(
   "sanitize never adds keys",
   Object.keys(sanitizeIntakeBody({ email: "a@b.co" })),
   ["email"]
+);
+
+// ─── Names past their longest length ─────────────────────────────────────────
+
+console.log("names past their longest length");
+
+// Refused with the line the quiz shows under the field, never cut (#83).
+const longName = "N".repeat(PARTICIPANT_NAME_MAX + 1);
+const refusedForLength = { action: "reject", status: 400, error: FIELD_MESSAGES.nameTooLong };
+check(
+  "the holder's name over 120 characters → 400 with the line",
+  decideIntake({ ...human, name: longName }),
+  refusedForLength
+);
+check(
+  "a player's name over 120 characters → 400",
+  decideIntake({ ...human, participants: [{ ...wizard.participants[0], name: longName }] }),
+  refusedForLength
+);
+check(
+  "a name over 120 characters in a player's profile → 400",
+  decideIntake({ ...human, participantProfiles: { p1: { name: longName } } }),
+  refusedForLength
+);
+check(
+  "a bot with a long name is still dropped, not rejected",
+  decideIntake({ ...human, name: longName, [HONEYPOT_FIELD]: "x" }),
+  { action: "drop", reason: "honeypot" }
+);
+
+// ─── Names that are not text ─────────────────────────────────────────────────
+
+console.log("names that are not text");
+
+// A list, a number or an object is refused, never read as "no name" (#83).
+const refusedForType = { action: "reject", status: 400, error: FIELD_MESSAGES.nameMissing };
+check(
+  "the holder's name sent as a list, a number or an object → 400",
+  [["www.example.com"], ["Maya Chen"], [], 5, true, { name: "Maya Chen" }].map((name) => decideIntake({ ...human, name })),
+  Array(6).fill(refusedForType)
+);
+check(
+  "a player's name sent as a list → 400",
+  decideIntake({ ...human, participants: [{ ...wizard.participants[0], name: ["www.example.com"] }] }),
+  refusedForType
+);
+check(
+  "a name sent as a list in a player's profile → 400",
+  decideIntake({ ...human, participantProfiles: { p1: { name: ["www.example.com"] } } }),
+  refusedForType
+);
+check(
+  "a name left out is accepted as before",
+  [undefined, null, ""].map((name) => decideIntake({ ...human, name }).action),
+  ["accept", "accept", "accept"]
 );
 
 // ─── Done ─────────────────────────────────────────────────────────────────────

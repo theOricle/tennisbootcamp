@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/adminAuth";
 import { listBlocks, createBlock } from "@/lib/assessments";
+import { assessmentBlockRefusal } from "@/lib/adminInput";
 
 export async function GET() {
   const admin = await getAdminUser();
@@ -15,6 +16,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    // Every field, checked on the server (backlog #83).
+    const refused = assessmentBlockRefusal(body, { requireAll: true });
+    if (refused) {
+      return NextResponse.json({ error: refused }, { status: 400 });
+    }
     const blockDate = String(body.blockDate ?? "").trim();
     const startTime = String(body.startTime ?? "").trim();
     const endTime = String(body.endTime ?? "").trim();

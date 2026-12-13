@@ -138,16 +138,25 @@ export function tooManyPlayers(players: unknown): boolean {
 }
 
 /**
- * A players list a route cannot read: something that is not a list, or a
- * list with an entry that is not a player block (`[null]`, `["x"]`, `[[]]`).
- * The enroll, checkout and e-transfer routes answer it with a 400 and a
- * plain line before anything is read from it. No list at all is fine: that
- * is the single-player body.
+ * A players list a route cannot read: something that is not a list, a list
+ * with an entry that is not a player block (`[null]`, `["x"]`, `[[]]`), or
+ * a block whose `name`, `dob` or `participantId` is there and is neither
+ * text nor null (`{ name: 5 }`, `{ dob: {} }`; backlog #83: the routes read
+ * those three as text). The enroll, checkout and e-transfer routes answer
+ * it with a 400 and a plain line before anything is read from it. No list
+ * at all is fine: that is the single-player body.
  */
 export function unreadablePlayers(players: unknown): boolean {
   if (players === undefined || players === null) return false;
   if (!Array.isArray(players)) return true;
-  return players.some((p) => typeof p !== "object" || p === null || Array.isArray(p));
+  return players.some((p) => {
+    if (typeof p !== "object" || p === null || Array.isArray(p)) return true;
+    const block = p as Record<string, unknown>;
+    return (["name", "dob", "participantId"] as const).some((key) => {
+      const value = block[key];
+      return value !== undefined && value !== null && typeof value !== "string";
+    });
+  });
 }
 
 /** What createParticipant reports at the cap; the routes map it to a 409. */

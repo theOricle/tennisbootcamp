@@ -11,7 +11,7 @@ import {
 import { SELF_LEVELS, provisionalTierFor } from "@/lib/level";
 import { formatTierLevel } from "@/lib/tiers";
 import { TierLine } from "@/components/tiers";
-import { withHumanFallback, type FieldIssue } from "@/lib/formValidation";
+import { nameRefusal, withHumanFallback, type FieldIssue } from "@/lib/formValidation";
 import { PARTICIPANT_CAP_ERROR } from "@/lib/participantInput";
 import {
   accountAtCap,
@@ -380,6 +380,11 @@ export function householdIssues(
               : "Add the player's full name."
             : `Add a name for ${guestTitle(i, signedIn)}, or remove this player.`,
         });
+      } else {
+        // A name that is too long or carries a web address is refused under
+        // the field (backlog #83).
+        const refused = nameRefusal(g.name);
+        if (refused) issues.push({ id: householdFieldIds.guestName(g.key), message: refused });
       }
       if (requireProfile && !g.selfLevel) {
         issues.push({ id: householdFieldIds.guestLevel(g.key), message: levelMissing(self) });
@@ -656,7 +661,7 @@ function AddPersonForm({
   async function save() {
     if (busy) return;
     const nextErrors = {
-      name: fullName.trim() ? undefined : "Add their full name.",
+      name: fullName.trim() ? nameRefusal(fullName) ?? undefined : "Add their full name.",
       level: requireLevel && !selfLevel ? levelMissing(false) : undefined,
     };
     setFieldErrors(nextErrors);
@@ -714,7 +719,7 @@ function AddPersonForm({
           value={fullName}
           onChange={(e) => {
             setFullName(e.target.value);
-            if (fieldErrors.name && e.target.value.trim()) {
+            if (fieldErrors.name && e.target.value.trim() && !nameRefusal(e.target.value)) {
               setFieldErrors((f) => ({ ...f, name: undefined }));
             }
           }}

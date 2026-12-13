@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Cohort } from "@/types/cohort";
-import { COHORT_TOTAL, COHORT_WEEKS, listedPrograms as programs } from "@/content/programs";
+import { COHORT_TOTAL, COHORT_WEEKS, GROUP_MAX_PLAYERS, listedPrograms as programs } from "@/content/programs";
 import { blockScheduleParts, perClassFigure, perClassLine } from "@/lib/groupBlocks";
 import { seasonEndWarning } from "@/lib/seasonEnd";
 import { TierLine, TierRangeBadges } from "@/components/tiers";
@@ -34,7 +34,7 @@ const LOCATION_HELP = `Players and parents see this on the group's card, its sig
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
-  "placeholder:text-white/45 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
+  "placeholder:text-white/50 focus:border-[#B4E655]/60 focus:outline-none focus:ring-2 focus:ring-[#B4E655]/30";
 
 // The level band stays numeric; tier names are display only (LEVEL_OPTIONS
 // reads "3.0 · Intermediate", audit M29).
@@ -447,6 +447,7 @@ function CreateCohortForm({
             id="new-cohort-min"
             type="number"
             min={1}
+            max={GROUP_MAX_PLAYERS}
             value={capacityMin}
             onChange={(e) => setCapacityMin(Number(e.target.value))}
             className={inputClass}
@@ -458,6 +459,7 @@ function CreateCohortForm({
             id="new-cohort-capacity"
             type="number"
             min={1}
+            max={GROUP_MAX_PLAYERS}
             value={capacityMax}
             onChange={(e) => setCapacityMax(Number(e.target.value))}
             className={inputClass}

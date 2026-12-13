@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/adminAuth";
 import { completeBooking, markNoShow } from "@/lib/assessments";
+import { assessmentCompleteRefusal } from "@/lib/adminInput";
 
 export async function POST(req: NextRequest) {
   const admin = await getAdminUser();
@@ -8,6 +9,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    // Every field, checked on the server (backlog #83).
+    const refused = assessmentCompleteRefusal(body);
+    if (refused) {
+      return NextResponse.json({ error: refused }, { status: 400 });
+    }
     const bookingId = String(body.bookingId ?? "").trim();
     const action = String(body.action ?? "complete");
     if (!bookingId) {

@@ -273,10 +273,13 @@ async function closingChecks() {
   );
 }
 
-/** The Private Lessons paragraph, with no email line since backlog #115. */
+/**
+ * The Private Lessons paragraph, with no email line since backlog #115, and
+ * since backlog #118 no "Any age and any level. Times are arranged with you,
+ * and rates are on request.": the subtitle, the chips and the panel say each.
+ */
 const LESSONS_PARAGRAPH =
-  "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you. " +
-  "Any age and any level. Times are arranged with you, and rates are on request.";
+  "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you.";
 
 async function lessonsChecks() {
   // ── 2. Private Lessons asks for one thing ─────────────────────────────────
@@ -304,7 +307,7 @@ async function lessonsChecks() {
     check(`${state}: one lime button on the page`, links.filter(isLime).length === 1, links.filter(isLime).map((a) => a.text).join(" | "));
     const paragraph = words(/<p class="mt-5 text-sm leading-relaxed text-white\/75">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? "");
     check(
-      `${state}: the paragraph ends on the rates and leaves the ask to the panel and the closing: the address shows twice, under the button and in the closing`,
+      `${state}: the paragraph says what a lesson is and leaves the ask to the panel and the closing: the address shows twice, under the button and in the closing`,
       paragraph === LESSONS_PARAGRAPH && count(words(page), CONTACT_EMAIL) === 2,
       `${paragraph} | ${count(words(page), CONTACT_EMAIL)}`
     );
