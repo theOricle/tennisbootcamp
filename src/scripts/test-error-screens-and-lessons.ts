@@ -345,15 +345,34 @@ async function main() {
   // Re-pinned for backlog #115: the paragraph no longer asks for the email (it
   // ended " Email info@tennisbootcamp.ca and tell us what you want to work on.");
   // the panel right under it and the page's closing carry the ask.
+  // Re-pinned for backlog #118: nor does it say the ages, the level, the times
+  // or the rate (it ended " Any age and any level. Times are arranged with you,
+  // and rates are on request."): the subtitle, the chips, the levels note and
+  // the panel under it say each.
   check(
-    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate (the search line and the panel line; the paragraph ends on the rates)",
+    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate (the search line and the panel line; the paragraph says what a lesson is, and only that)",
     () =>
       privateLessons.metaDescription ===
         "Private tennis lessons in Toronto for any age and level. Rates on request. Email us what you want to work on, and we'll come back with times and a rate." &&
-      privateLessons.longDescription.endsWith(" Any age and any level. Times are arranged with you, and rates are on request.") &&
+      privateLessons.longDescription ===
+        "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you." &&
       !/email|@/i.test(privateLessons.longDescription) &&
       privateLessons.priceLine === "Rates on request. Email us, and we'll come back to you with times and a rate.",
     () => [privateLessons.metaDescription, privateLessons.longDescription, privateLessons.priceLine].join(" | ")
+  );
+  const paragraphAt = page.indexOf(`>${privateLessons.longDescription}</p>`);
+  const lessonFacts = {
+    "the paragraph shows, whole, once": paragraphAt !== -1 && page.indexOf(`>${privateLessons.longDescription}</p>`, paragraphAt + 1) === -1,
+    "it names no age, level, time or rate": !/\bage\b|\blevel\b|arranged|\brates?\b|\btimes?\b/i.test(privateLessons.longDescription),
+    "the subtitle above it: any age and level, at a time arranged with you": page.indexOf(`>${privateLessons.description}</p>`) !== -1 && page.indexOf(`>${privateLessons.description}</p>`) < paragraphAt && privateLessons.description === "One-to-one coaching for any age and level, at a time arranged with you.",
+    "the chips above it: Any age and All levels": /<span [^>]*>Any age<\/span>/.test(page.slice(0, paragraphAt)) && words(page.slice(0, paragraphAt)).includes("All levels"),
+    "the panel under it: Rates on request": words(page.slice(paragraphAt)).includes(privateLessons.priceLine ?? "-"),
+    "the levels note": words(page).includes(`${privateLessons.levelNote}.`) && privateLessons.levelNote === "Any level, from a first lesson to tournament play",
+  };
+  check(
+    "…and the page still says each fact the paragraph left once: the ages and the times in the subtitle and the chips, the level in the chips and the levels note, the rate in the panel",
+    () => Object.values(lessonFacts).every(Boolean),
+    () => pageError || Object.entries(lessonFacts).filter(([, ok]) => !ok).map(([fact]) => fact).join(", ")
   );
   let pageEvents: string[] = [];
   check(
