@@ -17,7 +17,6 @@ import type { Cohort } from "@/types/cohort";
 import type { EmailGroup } from "@/lib/emailBodies";
 import { CONTACT_EMAIL, OWNER_NAME } from "@/content/business";
 import { CLASS_IDEA } from "@/content/bootcamp";
-import { coaches } from "@/content/coaches";
 import { locationForCohort } from "@/content/locations";
 import { COOLING_OFF_DAYS } from "@/content/policies";
 import { todayIso } from "@/lib/cohortVisibility";
@@ -60,8 +59,6 @@ export type AgreementTerms = {
   supplier: {
     /** The supplier by name: the person who runs Tennis Bootcamp. */
     name: string;
-    /** The supplier's title, as the coach card gives it. */
-    title: string;
     /** From the server settings (BUSINESS_MAILING_ADDRESS, BUSINESS_PHONE); never typed in code. */
     address: string;
     phone: string;
@@ -92,8 +89,8 @@ export type AgreementTerms = {
     /** One player's price, the block's own. */
     seatCents: number;
     seats: number;
-    /** "6 classes" and "$35": the block's own per-class figure; null when it has none. */
-    perClass: { classes: number; amount: string } | null;
+    /** How many classes the price buys; null for a block with no dated class. */
+    classes: number | null;
     subtotalCents: number;
     /** The $20s that come off, in all; 0 when none applies. */
     creditCents: number;
@@ -170,13 +167,11 @@ export function agreementTerms(input: {
   const signedName = tidy(input.signedName);
   const holderName = tidy(input.holderName) || signedName;
   const guardianName = tidy(input.guardianName);
-  const coach = coaches[0];
 
   return {
     group: emailGroup(cohort),
     supplier: {
       name: OWNER_NAME,
-      title: coach?.name === OWNER_NAME ? coach.role : "",
       address: tidy(input.supplier.address),
       phone: tidy(input.supplier.phone),
       email: CONTACT_EMAIL,
@@ -196,7 +191,7 @@ export function agreementTerms(input: {
     price: {
       seatCents: cohort.priceCents,
       seats,
-      perClass: figure ? { classes: figure.classes, amount: figure.amount } : null,
+      classes: figure ? figure.classes : null,
       subtotalCents,
       creditCents,
       totalCents,
@@ -241,6 +236,10 @@ export function agreementSignupKey(cohort: Cohort, terms: AgreementTerms): strin
   return JSON.stringify([
     cohort.id,
     terms.holder.email.toLowerCase(),
+    // The names the agreement states: a family that corrects the holder's
+    // name or the signature gets a new agreement that is true.
+    normalizeParticipantName(terms.holder.name),
+    normalizeParticipantName(terms.signedName),
     terms.players.map((p) => normalizeParticipantName(p)).sort(),
     terms.classLines,
     terms.where,

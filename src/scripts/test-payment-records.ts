@@ -1251,7 +1251,7 @@ async function main() {
     check("the time the email names is the time the hold really ends", intent.ok && told !== null && new Date(String(row.expires_at)).getTime() === new Date(told).getTime(), [row.expires_at, told]);
 
     const actions = read("src/lib/cohortActions.ts");
-    check("the step hands the email that time, in words", actions.includes("heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,") && read("src/app/api/enroll/etransfer/route.ts").includes("holdExpiresAt: holdExpiresAt.toISOString(),"));
+    check("the step hands the email that time, in words", actions.includes("heldUntil: heldUntilIso ? fmtHoldDeadline(heldUntilIso) : null,") && read("src/app/api/enroll/etransfer/route.ts").includes("holdExpiresAt: holdExpiresAt.toISOString()"));
   }
 
   console.log("\n17. Counting and record leftovers: a paid seat is counted, seen and written as paid, and no sibling's row moves");

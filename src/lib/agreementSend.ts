@@ -3,13 +3,11 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { Cohort } from "@/types/cohort";
 import { businessPhone, mailingAddress } from "@/content/business";
-import { AGREEMENT_HELD_LINE } from "@/lib/agreementLines";
+import { AGREEMENT_BUSY_LINE, AGREEMENT_HELD_LINE } from "@/lib/agreementLines";
 import { agreementSignupKey, agreementTerms, type AgreementPayment, type AgreementTerms } from "@/lib/agreementTerms";
-import { creditsForSeats } from "@/lib/assessmentCredit";
 import { emailConfigured, sendEnrollmentAgreementEmail } from "@/lib/email";
 import { etransferRecipient } from "@/lib/paymentTransitions";
 import { cardPaymentIsLive } from "@/lib/payments";
-import { readReservedCredits } from "@/lib/seatHoldsDb";
 import { createServiceClient } from "@/lib/supabase/service";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 
@@ -136,7 +134,14 @@ export async function settleAgreementSend(ref: string, outcome: "accepted" | "re
 /** What the routes read: go on (sent, already sent, or skipped locally), or hold the payment step. */
 export type AgreementOutcome =
   | { status: "sent" | "already" | "skipped" }
-  | { status: "held"; reason: "settings" | "refused" | "busy" | "no_address" };
+  | { status: "held"; reason: "settings" | "refused" | "busy" | "no_address" | "limit" };
+
+/**
+ * The agreement send gives up after this long and counts as refused: the
+ * payment step holds with "Try again", and nothing has been recorded. Only
+ * this send: `deliver` (src/lib/email.ts) is as it was for every other email.
+ */
+export const AGREEMENT_SEND_TIMEOUT_MS = 10_000;
 
 /** The steps ensureEnrollmentAgreement takes outside this process; npm test hands in stand-ins. */
 export type AgreementDeps = {
@@ -144,6 +149,8 @@ export type AgreementDeps = {
   send: (params: { to: string; terms: AgreementTerms }) => Promise<"sent" | "skipped">;
   claim: (input: { ref: string; email: string }) => Promise<AgreementClaim>;
   settle: (ref: string, outcome: "accepted" | "released") => Promise<void>;
+  /** How long the send may take; AGREEMENT_SEND_TIMEOUT_MS unless a test shortens it. */
+  timeoutMs?: number;
 };
 
 const LIVE: AgreementDeps = {
@@ -158,12 +165,34 @@ export function agreementSettingsMissing(deps: Pick<AgreementDeps, "emailConfigu
   return deps.emailConfigured() && (!mailingAddress() || !businessPhone());
 }
 
+/** The send, or a refusal once `ms` have passed. The send's own late answer is dropped. */
+function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("AgreementSendTimeout")), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Send the agreement for this sign-up unless it was already accepted, and
  * say whether payment may go on. Never throws.
+ *
+ * `countSend` is asked once an email is about to go (the claim is this
+ * request's): the route counts that email against the day's email budget
+ * there, and false means the budget is used up, so nothing is sent and the
+ * claim is released ("limit").
  */
 export async function ensureEnrollmentAgreement(
-  input: { cohort: Cohort; to: string; terms: AgreementTerms },
+  input: { cohort: Cohort; to: string; terms: AgreementTerms; countSend?: () => Promise<boolean> },
   deps: AgreementDeps = LIVE
 ): Promise<AgreementOutcome> {
   const to = input.to.trim();
@@ -181,8 +210,15 @@ export async function ensureEnrollmentAgreement(
   const claim = await deps.claim({ ref, email: to }).catch(() => "off" as const);
   if (claim === "accepted") return { status: "already" };
   if (claim === "busy") return { status: "held", reason: "busy" };
+  if (input.countSend) {
+    const counted = await input.countSend().catch(() => true);
+    if (!counted) {
+      if (claim === "mine") await deps.settle(ref, "released");
+      return { status: "held", reason: "limit" };
+    }
+  }
   try {
-    const sent = await deps.send({ to, terms: input.terms });
+    const sent = await withinTime(deps.send({ to, terms: input.terms }), deps.timeoutMs ?? AGREEMENT_SEND_TIMEOUT_MS);
     if (sent !== "sent") throw new Error("not sent");
   } catch (err) {
     console.error("Agreement email refused; the payment step is held:", err instanceof Error ? err.name : typeof err);
@@ -193,8 +229,16 @@ export async function ensureEnrollmentAgreement(
   return { status: "sent" };
 }
 
-/** The routes' answer while the payment step waits: the page shows the line with "Try again". */
-export function agreementHeldResponse(): NextResponse {
+/**
+ * The routes' answer while the payment step waits: the page shows the line
+ * with "Try again". While another request is sending the same agreement
+ * (`busy`, a second tab) the line says the email is on its way, and
+ * `agreementBusy` tells the page so.
+ */
+export function agreementHeldResponse(reason?: "settings" | "refused" | "busy" | "no_address" | "limit"): NextResponse {
+  if (reason === "busy") {
+    return NextResponse.json({ error: AGREEMENT_BUSY_LINE, agreementHeld: true, agreementBusy: true }, { status: 503 });
+  }
   return NextResponse.json({ error: AGREEMENT_HELD_LINE, agreementHeld: true }, { status: 503 });
 }
 
@@ -220,46 +264,4 @@ export function routeAgreementTerms(input: {
     recipientEmail: etransferRecipient(),
     supplier: { address: mailingAddress(), phone: businessPhone() },
   });
-}
-
-/**
- * The assessment credit an e-transfer sign-up takes off, in all, before any
- * invite row exists: the rule the sign-up page shows its amount by. A
- * signed-in account's own players, by the one rule every price reads
- * (creditsForSeats), less any $20 another open payment has reserved; signed
- * out, only the credit the invitation the family holds reaches, for its one
- * player. The e-transfer step works the amount out again from the invite
- * rows it records, and sends a corrected agreement if the two ever differ.
- */
-export async function etransferAgreementCreditCents(input: {
-  cohort: Pick<Cohort, "id" | "priceCents">;
-  email: string;
-  signedInId: string | null;
-  players: readonly { participantId?: string | null }[];
-  seatKeys: readonly string[];
-  invite: { user_id?: string | null; participant_id?: string | null } | null;
-}): Promise<number> {
-  const price = Math.max(0, input.cohort.priceCents);
-  try {
-    const reserved = await readReservedCredits({
-      exceptSeats: { cohortId: input.cohort.id, email: input.email, seatKeys: input.seatKeys },
-    });
-    let seats: (string | null)[];
-    let accountId: string | null;
-    if (input.signedInId) {
-      accountId = input.signedInId;
-      seats = input.players.map((p) => (p.participantId ?? "").trim() || null);
-      if (seats[0] === null && input.invite?.participant_id) seats[0] = input.invite.participant_id;
-    } else if (input.invite && (input.invite.participant_id || input.invite.user_id)) {
-      accountId = input.invite.user_id ?? null;
-      seats = [input.invite.participant_id ?? null];
-    } else {
-      return 0;
-    }
-    const credits = await creditsForSeats({ accountId, seats, claimed: reserved });
-    return credits.reduce((sum, c) => sum + Math.min(c?.creditCents ?? 0, price), 0);
-  } catch (err) {
-    console.error("Agreement credit read failed; the agreement states no credit:", err instanceof Error ? err.name : typeof err);
-    return 0;
-  }
 }

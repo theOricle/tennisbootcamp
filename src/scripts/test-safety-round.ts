@@ -958,7 +958,7 @@ sections.push(async function point4() {
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
     check("the e-transfer try is weighed by its players", /checkSubmissionLimit\(\s*req,\s*"etransfer",\s*String\(enrollmentMeta\.contactEmail\),\s*sent\.length\s*\)/.test(etransfer));
     const db = read("src/lib/submissionLimitsDb.ts");
-    check("the weight reaches the count", db.includes("weight = 1") && /takeTicket\(store, \{[\s\S]*?weight,\s*\}\)/.test(db));
+    check("the weight reaches the count", db.includes("weight = 1") && /takeTicket\(store, \{[\s\S]*?weight,\s*mailOnly: options\.mailOnly === true,\s*\}\)/.test(db));
     const limits = read("src/lib/submissionLimits.ts");
     const header = limits.slice(0, limits.indexOf("import "));
     check("the comment says an e-transfer counts once for each player", header.includes("an e-transfer\n// try counts once for each player on it"));

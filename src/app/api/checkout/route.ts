@@ -78,6 +78,7 @@ import {
   ensureEnrollmentAgreement,
   routeAgreementTerms,
 } from "@/lib/agreementSend";
+import { agreementNames, nameTypeRefusal } from "@/lib/agreementNames";
 import { enrollHolderName } from "@/lib/guestAccount";
 
 // Neither type carries an under-18 flag, and the body's program title is
@@ -164,6 +165,12 @@ export async function POST(req: NextRequest) {
     // here, before anything reads it.
     if (unreadablePlayers(enrollmentMeta?.participants)) {
       return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
+    }
+    // A name sent as anything but text (backlog #2b) is a plain 400 here,
+    // before anything reads it.
+    const badType = nameTypeRefusal(enrollmentMeta);
+    if (badType) {
+      return NextResponse.json({ error: badType.error }, { status: badType.status });
     }
     // The same format check as every other form (backlog #84), before any
     // row, credit or Stripe session. A body with no contact email saves no
@@ -300,6 +307,20 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The names the agreement states (backlog #2b), cleaned and capped as
+    // every other name on the site is: an empty or too-long one is refused
+    // with the page's own line, before any email, hold or row.
+    const named = agreementNames({
+      players: players.map((p) => p.name ?? enrollmentMeta?.participantName),
+      accountName: enrollmentMeta?.accountName,
+      guardianName: guardian.guardianName,
+      signedName: enrollmentMeta?.consentSignedName,
+    });
+    if (!named.ok) {
+      await ticket.release();
+      return NextResponse.json({ error: named.error }, { status: named.status });
+    }
+    const names = named.names;
     // The rest of the row is the server's own too: where the block trains,
     // the agreement's version and the time it was agreed to. Only whether
     // the family ticked the box is read from the request (consentKept).
@@ -318,7 +339,7 @@ export async function POST(req: NextRequest) {
     // hold or row: the page shows the line with "Try again".
     if (agreementSettingsMissing()) {
       await ticket.release();
-      return agreementHeldResponse();
+      return agreementHeldResponse("settings");
     }
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
@@ -541,11 +562,11 @@ export async function POST(req: NextRequest) {
         to: typedEmail,
         terms: routeAgreementTerms({
           cohort,
-          players: players.map((p) => p.name ?? enrollmentMeta?.participantName),
-          holderName: enrollHolderName({ accountName: enrollmentMeta?.accountName, guardianName: guardian.guardianName }),
+          players: names.players,
+          holderName: enrollHolderName({ accountName: names.accountName, guardianName: names.guardianName }),
           holderEmail: typedEmail,
-          guardianName: guardian.guardianName,
-          signedName: enrollmentMeta?.consentSignedName,
+          guardianName: names.guardianName,
+          signedName: names.signedName,
           creditCents: credits.reduce((sum, c) => sum + Math.min(c.cents, seatCents), 0),
         }),
       });
@@ -554,7 +575,7 @@ export async function POST(req: NextRequest) {
         heldSeatIds = [];
         await giveBackSeatHolds(taken, priorHolds);
         await ticket.release();
-        return agreementHeldResponse();
+        return agreementHeldResponse(agreement.reason);
       }
     }
 

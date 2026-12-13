@@ -37,12 +37,15 @@ import {
 } from "../lib/agreementTerms";
 import {
   AGREEMENT_BEFORE_PAYMENT_LINE,
+  AGREEMENT_BUSY_LINE,
   AGREEMENT_EMAILED_LINE,
+  AGREEMENT_HELD_LEAD,
   AGREEMENT_HELD_LINE,
   AGREEMENT_RETRY_LABEL,
 } from "../lib/agreementLines";
 import {
   AGREEMENT_CLAIM_STALE_MS,
+  AGREEMENT_SEND_TIMEOUT_MS,
   AGREEMENT_SENT_KIND,
   agreementHeldResponse,
   agreementRef,
@@ -53,6 +56,7 @@ import {
   type AgreementDeps,
 } from "../lib/agreementSend";
 import { sendEnrollmentAgreementEmail } from "../lib/email";
+import { commercialFooterText, senderLine, unsubscribeLine } from "../lib/casl";
 import { AGREEMENT_TITLE, buildEnrollmentAgreementEmail } from "../lib/emailBodies";
 import { blockMakeupWeeks, makeupWindowEnd, planMakeup } from "../lib/makeup";
 import { consentKept } from "../lib/enrollServerFacts";
@@ -209,7 +213,7 @@ async function main() {
       ["the players", ["Players: Maya Reyes and Leo Reyes."]],
       ["the supplier's name, and the name the programs run under", ["Supplier: Sina Kassaian,", "Tennis Bootcamp is the name of Sina Kassaian's coaching programs and website."]],
       ["the supplier's phone, address and email", [SUPPLIER.phone, SUPPLIER.address, "info@tennisbootcamp.ca"]],
-      ["who offered and concluded it", ["offered and concluded through the Tennis Bootcamp website for the supplier, Sina Kassaian, Program Coordinator / High Performance Coach."]],
+      ["who offered and concluded it", ["offered and concluded through the Tennis Bootcamp website for the supplier, Sina Kassaian."]],
       ["the date it was entered into", ["Agreement date: December 8, 2026."]],
       ["what is supplied", ["Beginner Junior Bootcamp: 6 group classes, with tennis and fitness in every class."]],
       [
@@ -245,7 +249,12 @@ async function main() {
     check("the sections come in the agreement's order", inOrder(text, NOTICE, "Hi Dana,", AGREEMENT_TITLE.toUpperCase(), "1. Who this is between", "2. What you're buying", "3. Price and payment", "4. Cancelling", `5. ${HEADING}`, "6. How this agreement is made", "See you on the court,"));
     check("the subject states the fact: the group and its dates", email.subject === "Your Tennis Bootcamp agreement: Beginner Junior Bootcamp, Jan 16 – Feb 20", email.subject);
     check("the policies link opens the policies page", /<a href="[^"]+\/legal\/refund-policy"/.test(html) && /<a href="[^"]+\/legal\/waiver"/.test(html));
-    check("no unsubscribe line: it is the agreement, not a notice", !/Don't want emails like this/.test(text + html));
+    check("the supplier is named without a title", !/Program Coordinator|High Performance Coach/.test(text + html) && !("title" in sampleTerms().supplier));
+    check("the sender and unsubscribe lines every player email carries, in the text and the HTML", text.endsWith(commercialFooterText("general")) && seen.includes(senderLine()) && seen.includes(unsubscribeLine("general")), text.slice(-260));
+    check("the price states how many classes, and carries no per-class amount", sampleTerms().price.classes === 6 && !("perClass" in sampleTerms().price) && !/\beach\b/.test(text));
+    const cardBlock = buildEnrollmentAgreementEmail(sampleTerms({ method: "card" })).text;
+    check("pay in two, on an e-transfer block: email before you pay", /To pay in two, email info@tennisbootcamp\.ca before you pay\./.test(text));
+    check("pay in two, on a card block: the policies page's words, tell us when you enroll", /To pay in two, tell us at info@tennisbootcamp\.ca when you enroll\./.test(cardBlock) && !/before you pay/.test(cardBlock) && /Tell us at <EmailLink \/> when you\s+enroll/.test(read("src/app/legal/refund-policy/page.tsx")));
     check("the coach's block label is never shown", !(text + html).includes(BLOCK.label));
   }
 
@@ -365,6 +374,9 @@ async function main() {
     check("the same sign-up again sends nothing", again.status === "already" && third.status === "already" && calls.length === 1);
     check("…whatever the order the players are sent in, or the case of the address", (await ensure(sampleTerms({ players: ["Leo Reyes", "Maya  Reyes"], holderEmail: "Dana@Example.com" }))).status === "already" && calls.length === 1);
     check("…and whichever way the family pays", (await ensure(sampleTerms({ method: "card" }))).status === "already" && calls.length === 1);
+    check("a corrected signature is a new agreement", agreementSignupKey(BLOCK, sampleTerms({ signedName: "Dana A. Reyes" })) !== agreementSignupKey(BLOCK, sampleTerms()));
+    check("so is a corrected account holder's name", agreementSignupKey(BLOCK, sampleTerms({ holderName: "Dan Reyes" })) !== agreementSignupKey(BLOCK, sampleTerms()));
+    check("…but not its case or spacing", agreementSignupKey(BLOCK, sampleTerms({ signedName: "dana  reyes", holderName: " DANA REYES " })) === agreementSignupKey(BLOCK, sampleTerms()));
     check("…on a later day too", agreementSignupKey(BLOCK, sampleTerms({ now: new Date("2026-12-20T15:00:00Z") })) === agreementSignupKey(BLOCK, sampleTerms()));
 
     const sibling = await ensure(sampleTerms({ players: ["Ana Reyes"], creditCents: 0 }));
@@ -408,6 +420,28 @@ async function main() {
     check("after two minutes the next request takes it over", (await claimAgreementSend({ ref, email: "dana@example.com", now: new Date(then.getTime() + AGREEMENT_CLAIM_STALE_MS + 1000) })) === "mine");
     check("…and only one request does", (await claimAgreementSend({ ref, email: "dana@example.com", now: new Date(then.getTime() + AGREEMENT_CLAIM_STALE_MS + 2000) })) === "busy" && records().length === 1);
 
+    // A send that never answers: given up after the time allowed, as refused.
+    setTables({ payment_flags: [] });
+    const started = Date.now();
+    const stuck = await quiet(() =>
+      ensureEnrollmentAgreement(
+        { cohort: BLOCK, to: "dana@example.com", terms: sampleTerms() },
+        { ...deps, send: () => new Promise<"sent">(() => {}), timeoutMs: 40 }
+      )
+    );
+    check("a send that never answers is given up and counts as refused", stuck.status === "held" && stuck.reason === "refused" && Date.now() - started < 5000, stuck);
+    check("…its claim released, so \"Try again\" can send", records().every((r) => r.detail !== "accepted" && r.detail !== "sending") && (await ensure()).status === "sent");
+    check("the time allowed is 10 seconds, in the agreement's own module", AGREEMENT_SEND_TIMEOUT_MS === 10_000 && code("src/lib/agreementSend.ts").includes("deps.timeoutMs ?? AGREEMENT_SEND_TIMEOUT_MS") && !/setTimeout|AbortSignal|timeout/i.test(code("src/lib/email.ts").slice(code("src/lib/email.ts").indexOf("async function deliver("), code("src/lib/email.ts").indexOf("async function deliver(") + 900)));
+    // An email the day's budget has no room for is not sent.
+    setTables({ payment_flags: [] });
+    calls.length = 0;
+    const over = await ensureEnrollmentAgreement({ cohort: BLOCK, to: "dana@example.com", terms: sampleTerms(), countSend: async () => false }, deps);
+    check("over the day's email budget: held, nothing sent, the claim released", over.status === "held" && over.reason === "limit" && calls.length === 0 && records().every((r) => r.detail === "released"), records());
+    let counted = 0;
+    const within = await ensureEnrollmentAgreement({ cohort: BLOCK, to: "dana@example.com", terms: sampleTerms(), countSend: async () => (counted++, true) }, deps);
+    const repeat = await ensureEnrollmentAgreement({ cohort: BLOCK, to: "dana@example.com", terms: sampleTerms(), countSend: async () => (counted++, true) }, deps);
+    check("an email is counted only when one goes", within.status === "sent" && repeat.status === "already" && counted === 1);
+
     // Before migration 0015 nothing can be recorded: sent rather than never.
     setTables({});
     setFlagsMigrated(false);
@@ -447,6 +481,10 @@ async function main() {
     check("the held answer: 503, the plain line, and the flag the page reads", res.status === 503 && body.error === AGREEMENT_HELD_LINE && body.agreementHeld === true);
     check("the line says what happened and the way out, with the human fallback", AGREEMENT_HELD_LINE === "Your agreement email didn't go through, and it has to reach you before you pay. Try again in a minute, or email info@tennisbootcamp.ca.");
     check("the button reads \"Try again\"", AGREEMENT_RETRY_LABEL === "Try again");
+    const busyRes = agreementHeldResponse("busy");
+    const busy = (await busyRes.json()) as { error?: string; agreementHeld?: boolean; agreementBusy?: boolean };
+    check("while another request is sending it, the answer says the email is on its way", busyRes.status === 503 && busy.agreementHeld === true && busy.agreementBusy === true && busy.error === AGREEMENT_BUSY_LINE && AGREEMENT_BUSY_LINE === "Your agreement email is on its way. Try again in a minute, or email info@tennisbootcamp.ca.");
+    check("where nothing is held, the step's lead line says so", AGREEMENT_HELD_LEAD === "Your spot isn't held yet. Payment opens once your agreement email reaches you.");
   }
 
   console.log("With no email key (local) the email is skipped and the flow goes on");
@@ -462,7 +500,10 @@ async function main() {
     console.log = (...args: unknown[]) => void logged.push(args.join(" "));
     const answer = await sendEnrollmentAgreementEmail({ to: "dana@example.com", terms: sampleTerms() });
     console.log = loud.log;
-    check("the send itself logs that the agreement email was skipped", answer === "skipped" && logged.length === 1 && /agreement email skipped/.test(logged[0]));
+    check("the send itself logs that the agreement email was skipped, as a fixed label", answer === "skipped" && logged.length === 1 && logged[0] === "[STUB EMAIL — set RESEND_API_KEY] An agreement email was skipped.");
+    check("…with no address, link, name or subject in it", !/@|https?:|Dana|Reyes|Bootcamp agreement/.test(logged[0]));
+    const logLines = [...code("src/lib/agreementSend.ts").matchAll(/console\.(log|warn|error)\((.*)\);$/gm), ...code("src/lib/agreementNames.ts").matchAll(/console\.(log|warn|error)\((.*)\);$/gm)].map((m) => m[2]);
+    check("every log line of the agreement's own modules carries an error's name or code only", logLines.length >= 5 && logLines.every((l) => /^"[^"]*"$/.test(l.trim()) || /^"[^"]*", (err instanceof Error \? err\.name : typeof err|error\.code \?\? "unknown")$/.test(l.trim())), logLines);
     check("a refused send throws, so it can never read as accepted", /await deliver\(\{ to: params\.to, \.\.\.email, replyTo: CONTACT_EMAIL \}\);\s*return "sent";/.test(code("src/lib/email.ts")));
   }
 
@@ -475,27 +516,31 @@ async function main() {
 
     check(
       "e-transfer: the agreement step runs before the hold, any invite row, any email, the Sheet and the answer with the details",
-      inOrder(ET, "const agreement = await agreementFor(quotedCreditCents);", held, "return agreementHeldResponse();", "holdSeatsForPayment(", "recordEtransferIntent(", "saveEnrollmentToSupabase(", "setEnrollmentStatusByEmail(", "recipientEmail:")
+      inOrder(ET, "const quoted = await quoteAll();", "const agreement = await agreementFor(quoted.creditCents);", held, "return agreementHeldResponse(agreement.reason);", "holdSeatsForPayment(", "prepareEtransferSeat({", "await recordEtransferIntent({", "saveEnrollmentToSupabase(", "setEnrollmentStatusByEmail(", "recipientEmail:")
     );
-    check("e-transfer: held gives the try back and has held or written nothing", inOrder(ET, held, "await ticket.release();", "return agreementHeldResponse();", "if (agreementOnly)", "readOwnLiveHolds("));
+    check("e-transfer: held gives the try back and has held or written nothing", inOrder(ET, held, "await ticket.release();", "return agreementHeldResponse(agreement.reason);", "if (agreementOnly)", "readOwnLiveHolds("));
     const stage = ET.slice(ET.indexOf("if (agreementOnly)"), ET.indexOf("readOwnLiveHolds("));
-    check("e-transfer: the page's first call answers that the agreement went, and nothing about paying", /return NextResponse\.json\(\{ ok: true, agreement: agreement\.status \}\);/.test(stage) && !/recipientEmail|memo|amountCents/.test(stage));
-    check("e-transfer: an amount that differs from the agreement's sends a corrected one before the details are told", inOrder(ET, "const tally = etransferTally(outcomes);", "creditCents !== quotedCreditCents", "await agreementFor(creditCents)", 'if (corrected.status === "held") return agreementHeldResponse();', "const res = NextResponse.json({"));
+    check("e-transfer: the page's first call answers that the agreement went, and nothing about paying", stage.includes("return NextResponse.json({ ok: true, agreement: agreement.status, creditCents: quoted.creditCents });") && !/recipientEmail|memo|amountCents/.test(stage));
+    // The order itself is run, request by request, in test-agreement-route.ts.
+    check("e-transfer: an amount that differs from the agreement's sends a corrected one before any row, hold link or email", inOrder(ET, "holdSeatsForPayment(", "const settledQuote = await quoteAll();", "settledQuote.creditCents !== quoted.creditCents", "await agreementFor(settledQuote.creditCents)", 'if (corrected.status === "held") {', "await undoBeforeRecording();", "return agreementHeldResponse(corrected.reason);", "prepareEtransferSeat({", "await recordEtransferIntent({", "linkSeatHold(holdId", "setEnrollmentStatusByEmail("));
+    check("e-transfer: the agreement's amount is the one function the record uses", !ET.includes("etransferAgreementCreditCents") && !code("src/lib/agreementSend.ts").includes("creditsForSeats") && inOrder(code("src/lib/cohortActions.ts"), "export async function quoteEtransferIntent(", "await etransferSeatCredit(seat, params", "export async function prepareEtransferSeat(", "etransferSeatCredit(found.seat, params)"));
+    check("e-transfer: the agreement step counts one email and no try of the form's", ET.includes('? await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), 1, { mailOnly: true })') && ET.includes(': await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);'));
     check("e-transfer: the email goes to the account holder's address, with the block's terms", /to: String\(enrollmentMeta\.contactEmail\)\.trim\(\)/.test(ET) && /routeAgreementTerms\(\{\s*cohort,/.test(ET));
 
     check(
       "card: the agreement step runs after the $20s are final and before any row or the checkout",
-      inOrder(CO, "holdSeatsForPayment(", "const credits = decided.flatMap(", "await ensureEnrollmentAgreement({", held, "return agreementHeldResponse();", "saveEnrollmentToSupabase(", "createCheckoutSession(", "sessionUrl:")
+      inOrder(CO, "holdSeatsForPayment(", "const credits = decided.flatMap(", "await ensureEnrollmentAgreement({", held, "return agreementHeldResponse(agreement.reason);", "saveEnrollmentToSupabase(", "createCheckoutSession(", "sessionUrl:")
     );
     const coHeld = CO.slice(CO.indexOf(held), CO.indexOf("enrollReturnUrls("));
-    check("card: held gives the seats and the try back, as any failure before payment does", inOrder(coHeld, "heldSeatIds = [];", "await giveBackSeatHolds(taken, priorHolds);", "await ticket.release();", "return agreementHeldResponse();"));
+    check("card: held gives the seats and the try back, as any failure before payment does", inOrder(coHeld, "heldSeatIds = [];", "await giveBackSeatHolds(taken, priorHolds);", "await ticket.release();", "return agreementHeldResponse(agreement.reason);"));
+    check("card: the names the agreement states are cleaned and capped first, and a wrong type is a 400", inOrder(CO, "const badType = nameTypeRefusal(enrollmentMeta);", "checkSubmissionLimit(", "const named = agreementNames({", "if (!named.ok) {", "await ticket.release();", "holdSeatsForPayment(", "players: names.players,", "signedName: names.signedName,"));
     check("card: the total in the agreement is the price less this checkout's own $20s", /creditCents: credits\.reduce\(\(sum, c\) => sum \+ Math\.min\(c\.cents, seatCents\), 0\)/.test(CO));
 
     for (const [name, src, work] of [
       ["e-transfer", ET, ["readEnrollmentSheet(", "holdSeatsForPayment(", "recordEtransferIntent("]],
       ["card", CO, ["rowsWithoutProof(", "readEnrollmentSheet(", "holdSeatsForPayment(", "createCheckoutSession("]],
     ] as const) {
-      check(`${name}: a missing address or phone holds the step before any hold or row`, inOrder(src, "if (agreementSettingsMissing()) {", "await ticket.release();", "return agreementHeldResponse();", ...work));
+      check(`${name}: a missing address or phone holds the step before any hold or row`, inOrder(src, "if (agreementSettingsMissing()) {", "await ticket.release();", 'return agreementHeldResponse("settings");', ...work));
     }
 
     console.log("No agreement without the family's tick");
@@ -504,7 +549,7 @@ async function main() {
     for (const [name, src, work] of [
       ["/api/enroll", EN, ["new google.auth.JWT(", "values.append(", "settleGuestSubmission("]],
       ["/api/checkout", CO, ["readEnrollmentSheet(", "holdSeatsForPayment(", "ensureEnrollmentAgreement(", "saveEnrollmentToSupabase(", "createCheckoutSession("]],
-      ["/api/enroll/etransfer", ET, ["readEnrollmentSheet(", "agreementFor(quotedCreditCents)", "holdSeatsForPayment(", "recordEtransferIntent(", "saveEnrollmentToSupabase("]],
+      ["/api/enroll/etransfer", ET, ["readEnrollmentSheet(", "agreementFor(quoted.creditCents)", "holdSeatsForPayment(", "await recordEtransferIntent({", "saveEnrollmentToSupabase("]],
     ] as const) {
       check(`${name}: no consent is a 400 with the page's line, the try given back, before any row, hold, email or Stripe call`, inOrder(src, "consentKept(", refusal, "await ticket.release();", answer400, ...work));
     }
@@ -520,8 +565,14 @@ async function main() {
     const wizard = code("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("the e-transfer step shows its details only once the agreement was accepted for this sign-up", /\{step === 4 && etransfer && agreementReady && \(\s*<EtransferStep/.test(wizard) && (wizard.match(/<EtransferStep\b/g) ?? []).length === 1);
     check("accepted means the route answered for the sign-up as it stands, and nothing has held it since", wizard.includes("const agreementReady = agreement?.key === signupKey && !agreementHold;"));
-    check("the page asks the route for the agreement before it shows the step's details", inOrder(wizard, "async function continueToEtransfer()", "await saveEnrollment();", "await emailAgreement();") && /stage: "agreement"/.test(wizard));
-    check("a held answer shows the line with \"Try again\", and the next try asks again", inOrder(wizard, "body?.agreementHeld === true", 'throw new Error("agreement-held")') && inOrder(wizard, 'msg === "agreement-held"', "setAgreementHold(true);", "setAgreement(null);") && wizard.includes("{agreementHold && <FormAlert>{AGREEMENT_HELD_LINE}</FormAlert>}") && wizard.includes("ctaLabel = AGREEMENT_RETRY_LABEL;"));
+    check("the page asks the route for the agreement before it shows the step's details", inOrder(wizard, "async function continueToEtransfer()", "await saveEnrollment();", "await emailAgreement()") && /stage: "agreement"/.test(wizard));
+    const asking = wizard.slice(wizard.indexOf("async function emailAgreement()"), wizard.indexOf("async function sendEtransfer()"));
+    const continuing = wizard.slice(wizard.indexOf("async function continueToEtransfer()"), wizard.indexOf("async function emailAgreement()"));
+    check("an agreement call that fails holds the step: it never reads as an e-transfer that could not be recorded", asking.includes('if (!res.ok) throw new Error("agreement-held");') && !asking.includes('new Error("etransfer")') && continuing.includes('throw msg.startsWith("refused:") || msg.startsWith("agreement-") ? err : new Error("agreement-held");'));
+    check("held, the step's lead line is the true one; the subtitle stays everywhere else", wizard.includes("{agreementHold && step === ETRANSFER_STEPS - 1 ? AGREEMENT_HELD_LEAD : STEP_SUBTITLES[step]}"));
+    check("a second tab's answer shows that the email is on its way, with \"Try again\"", inOrder(wizard, "body?.agreementHeld === true", 'body.agreementBusy === true ? "agreement-busy" : "agreement-held"') && wizard.includes('setAgreementBusy(msg === "agreement-busy");') && wizard.includes("{agreementHold && <FormAlert>{agreementBusy ? AGREEMENT_BUSY_LINE : AGREEMENT_HELD_LINE}</FormAlert>}"));
+    check("the amount the step shows is the agreement's own", wizard.includes('agreement?.key === signupKey && typeof agreement.creditCents === "number"') && wizard.includes("if (msg.slice(\"refused:\".length) === ETRANSFER_AMOUNT_CHANGED_ERROR) setAgreement(null);"));
+    check("a held answer shows the line with \"Try again\", and the next try asks again", inOrder(wizard, "body?.agreementHeld === true", '"agreement-held"') && inOrder(wizard, 'msg === "agreement-held" || msg === "agreement-busy"', "setAgreementHold(true);", "setAgreement(null);") && wizard.includes("AGREEMENT_HELD_LINE}</FormAlert>}") && wizard.includes("ctaLabel = AGREEMENT_RETRY_LABEL;"));
     check("held on the e-transfer step, the button sends the agreement again, never \"I've sent it\"", inOrder(wizard, "else if (step === ETRANSFER_STEPS - 1 && !agreementReady) void continueToEtransfer();", "else if (step === ETRANSFER_STEPS - 1) void sendEtransfer();"));
     check("the step says the agreement was emailed only when one was", wizard.includes("agreementLine={agreement?.emailed ? AGREEMENT_EMAILED_LINE : null}") && wizard.includes('answer?.agreement === "sent" || answer?.agreement === "already"'));
     check("a card group's last step says what the button does first", wizard.includes("{!etransfer && <>{AGREEMENT_BEFORE_PAYMENT_LINE} </>}"));

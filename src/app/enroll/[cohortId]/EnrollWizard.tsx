@@ -64,8 +64,11 @@ import {
 import { ETRANSFER_ALL_PAID_LINE, otherPlayerLine } from "@/lib/paymentConfirmation";
 import {
   AGREEMENT_BEFORE_PAYMENT_LINE,
+  AGREEMENT_BUSY_LINE,
   AGREEMENT_EMAILED_LINE,
+  AGREEMENT_HELD_LEAD,
   AGREEMENT_HELD_LINE,
+  ETRANSFER_AMOUNT_CHANGED_ERROR,
   AGREEMENT_RETRY_LABEL,
   AGREEMENT_SENDING_STATUS,
 } from "@/lib/agreementLines";
@@ -1224,8 +1227,13 @@ export function EnrollWizard({
   // email went (false with no email key, local). `agreementHold` is on while
   // a route says the email did not go: the payment step then shows the line
   // with "Try again" and nothing to pay with.
-  const [agreement, setAgreement] = useState<{ key: string; emailed: boolean } | null>(null);
+  // `creditCents` is the $20s the agreement's total takes off, as the route
+  // worked it out: the amount the step shows is the agreement's own.
+  const [agreement, setAgreement] = useState<{ key: string; emailed: boolean; creditCents?: number } | null>(null);
   const [agreementHold, setAgreementHold] = useState(false);
+  // The hold's reason is another request sending the same agreement (a
+  // second tab): the line then says the email is on its way.
+  const [agreementBusy, setAgreementBusy] = useState(false);
 
   useEffect(() => {
     trackEnrollStart(cohort.id, program?.title ?? cohort.programId);
@@ -1520,22 +1528,31 @@ export function EnrollWizard({
    */
   async function throwIfRefused(res: Response) {
     if (res.status !== 400 && res.status !== 403 && res.status !== 409 && res.status !== 429 && res.status !== 503) return;
-    const body = (await res.json().catch(() => null)) as { error?: string; agreementHeld?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+      agreementHeld?: unknown;
+      agreementBusy?: unknown;
+    } | null;
     // The agreement email did not go (backlog #2b): the payment step waits.
-    if (body?.agreementHeld === true) throw new Error("agreement-held");
+    // `agreementBusy`: another request is sending it right now.
+    if (body?.agreementHeld === true) throw new Error(body.agreementBusy === true ? "agreement-busy" : "agreement-held");
     if (body?.error) throw new Error(`refused:${body.error}`);
   }
 
   function reportError(err: unknown) {
     const msg = err instanceof Error ? err.message : "";
-    if (msg === "agreement-held") {
+    if (msg === "agreement-held" || msg === "agreement-busy") {
       // Its own notice with "Try again", in place of anything to pay with;
       // the next try asks the route for the agreement email again.
+      setAgreementBusy(msg === "agreement-busy");
       setAgreementHold(true);
       setAgreement(null);
     } else if (msg.startsWith("refused:")) {
       // The route's own words, then the info@ fallback (voice.md, errors).
       setSubmitError(withHumanFallback(msg.slice("refused:".length)));
+      // The amount changed under the agreement: the next try asks for the
+      // agreement again, and the step shows the new amount only after it.
+      if (msg.slice("refused:".length) === ETRANSFER_AMOUNT_CHANGED_ERROR) setAgreement(null);
     } else if (msg === "checkout") {
       setSubmitError(
         "Couldn't reach payment — please try again or email info@tennisbootcamp.ca"
@@ -1585,7 +1602,12 @@ export function EnrollWizard({
       // the agreement email was accepted, and the line with "Try again"
       // while it was not.
       setStep(ETRANSFER_STEPS - 1);
-      await emailAgreement();
+      // A call that never reached the route (no connection) holds the step
+      // the same way; a refusal in the route's own words is shown as said.
+      await emailAgreement().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : "";
+        throw msg.startsWith("refused:") || msg.startsWith("agreement-") ? err : new Error("agreement-held");
+      });
     } catch (err) {
       reportError(err);
     } finally {
@@ -1612,9 +1634,16 @@ export function EnrollWizard({
       }),
     });
     await throwIfRefused(res);
-    if (!res.ok) throw new Error("etransfer");
-    const answer = (await res.json().catch(() => null)) as { agreement?: unknown } | null;
-    setAgreement({ key: signupKey, emailed: answer?.agreement === "sent" || answer?.agreement === "already" });
+    // Any other failure of this call is the agreement email not going:
+    // nothing was recorded, so the step holds with "Try again". It never
+    // reads as an e-transfer that could not be recorded.
+    if (!res.ok) throw new Error("agreement-held");
+    const answer = (await res.json().catch(() => null)) as { agreement?: unknown; creditCents?: unknown } | null;
+    setAgreement({
+      key: signupKey,
+      emailed: answer?.agreement === "sent" || answer?.agreement === "already",
+      ...(typeof answer?.creditCents === "number" ? { creditCents: answer.creditCents } : {}),
+    });
   }
 
   /** "I've sent it": flag the invite, email the details, land on the held page. */
@@ -1710,7 +1739,10 @@ export function EnrollWizard({
   // an invitation's is the one it reaches.
   const etransferCreditCents = !etransfer
     ? 0
-    : etransfer.ready
+    : agreement?.key === signupKey && typeof agreement.creditCents === "number"
+      ? // The total the emailed agreement states (backlog #2b).
+        Math.min(agreement.creditCents, cohort.priceCents * seatCount)
+      : etransfer.ready
       ? chosenCreditCents({
           ready: etransfer.ready,
           seats: players.map((p) => p.participantId),
@@ -1809,7 +1841,11 @@ export function EnrollWizard({
               </span>
               {STEP_TITLES[step]}
             </h1>
-            <p className="mt-2 text-sm text-white/70">{STEP_SUBTITLES[step]}</p>
+            <p className="mt-2 text-sm text-white/70">
+              {/* While the step waits on the agreement email nothing is
+                  held, so the step's own subtitle would not be true. */}
+              {agreementHold && step === ETRANSFER_STEPS - 1 ? AGREEMENT_HELD_LEAD : STEP_SUBTITLES[step]}
+            </p>
           </div>
 
           {/* Progress */}
@@ -1989,7 +2025,7 @@ export function EnrollWizard({
                 </Link>
               </p>
             )}
-            {agreementHold && <FormAlert>{AGREEMENT_HELD_LINE}</FormAlert>}
+            {agreementHold && <FormAlert>{agreementBusy ? AGREEMENT_BUSY_LINE : AGREEMENT_HELD_LINE}</FormAlert>}
             {submitError && <FormAlert>{submitError}</FormAlert>}
             <LiveStatus
               message={

@@ -37,6 +37,7 @@ import {
   isMissingTable,
   limitKeyHash,
   limitVerdict,
+  PLAYER_MAIL_SCOPE,
   takeTicket,
   type LimitScope,
   type LimitStore,
@@ -359,6 +360,52 @@ async function main() {
     check("takeTicket says so, without reading", await takeTicket(missing, { secret: SECRET, scope: "intake", address: "203.0.113.7", email: "a@example.com", now: t.now }), "missing");
   }
 
+  console.log("The written agreement's email: one email, and no try of the form's (backlog #2b)");
+  {
+    const day = (email: string) => {
+      const t = { now: START };
+      const table = makeTable(() => t.now);
+      const take = async (opts: { mailOnly?: boolean; weight?: number }) => {
+        t.now += 60 * 1000;
+        const ticket = await takeTicket(table.store, { secret: SECRET, scope: "etransfer", address: "203.0.113.90", email, now: t.now, ...opts });
+        if (ticket === "missing") throw new Error("the fake table is always there");
+        return ticket.allowed;
+      };
+      return { table, agreementStep: () => take({ mailOnly: true }), sentIt: (players: number) => take({ weight: players }) };
+    };
+
+    // The largest household the page allows, on one transfer.
+    const big = day("big@example.com");
+    check("a household of 12: the agreement step goes through", await big.agreementStep());
+    check("…and so does \"I've sent it\" for all 12", await big.sentIt(12));
+    check("…counted as one try of the form's", big.table.rows.filter((r) => r.scope === "etransfer").length, 2);
+    check("…the agreement step as one email, whatever the household's size", big.table.inserted.slice(0, 2).every((h) => h.scope === PLAYER_MAIL_SCOPE) && big.table.inserted.findIndex((h) => h.scope === "etransfer"), 2);
+
+    // A parent enrolling three children, one at a time, inside the hour.
+    const parent = day("parent@example.com");
+    const answers: boolean[] = [];
+    for (let child = 0; child < 3; child++) answers.push(await parent.agreementStep(), await parent.sentIt(1));
+    check("three children one at a time inside an hour: every step goes through", answers.every(Boolean) && answers.length === 6, true);
+    check("…three tries of the form's, as before the agreement step", parent.table.rows.filter((r) => r.scope === "etransfer").length, 2 * 3);
+    check("…and a fourth and a fifth child still do", (await parent.agreementStep()) && (await parent.sentIt(1)) && (await parent.agreementStep()) && (await parent.sentIt(1)));
+
+    // A script repeating the agreement step alone.
+    const script = day("loop@example.com");
+    const loop: boolean[] = [];
+    for (let i = 0; i < 16; i++) loop.push(await script.agreementStep());
+    check("a script repeating the agreement step is stopped by the day's email budget", loop.indexOf(false), LIMITS.mail.emailDay);
+    check("…and stays stopped", loop.slice(LIMITS.mail.emailDay).every((ok) => !ok));
+    check("…having counted no try of the form's, and nothing for a refused step", script.table.rows.every((r) => r.scope === PLAYER_MAIL_SCOPE) && script.table.rows.length === 2 * LIMITS.mail.emailDay);
+    check("…and \"I've sent it\" is then refused too: the email budget is one budget", await script.sentIt(1), false);
+
+    // The verdict itself: only the email budget is read.
+    const hits = Array.from({ length: LIMITS.perEmail.hour }, () => ({ keyHash: "e", scope: "etransfer" as LimitScope, createdAt: new Date(START).toISOString() }));
+    check("a form at its own hourly limit refuses the next try", limitVerdict({ scope: "etransfer", addressHash: "a", emailHash: "e", hits, now: START + 1000 }).allowed, false);
+    check("…but not the agreement's email, which is no try", limitVerdict({ scope: "etransfer", addressHash: "a", emailHash: "e", hits, now: START + 1000, mailOnly: true }).allowed, true);
+    const db = read("src/lib/submissionLimitsDb.ts");
+    check("the route's own check hands the choice on", db.includes("options: { mailOnly?: boolean } = {}") && db.includes("mailOnly: options.mailOnly === true,"));
+  }
+
   // ─── 4. The migration ───────────────────────────────────────────────────────
 
   console.log("Migration 0011 — one additive table, server only");
@@ -459,10 +506,12 @@ async function main() {
     // nothing left to pay are the route's own refusals too; that makes seven.
     // Backlog #2b: a request with no consent, a missing address or phone for
     // the written agreement, and an agreement email that did not go are the
-    // route's own too; that makes ten.
-    check("checkout: its ten other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 10);
+    // route's own too; that makes ten. A name the agreement would state that
+    // is empty or over the cap is the eleventh.
+    check("checkout: its eleven other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 11);
     check("checkout: a request with no consent takes the try back", /if \(!consent\.consentAgreedAt\) \{\s*await ticket\.release\(\);/.test(checkout));
-    check("checkout: a held agreement takes the try back", /if \(agreementSettingsMissing\(\)\) \{\s*await ticket\.release\(\);/.test(checkout) && /await ticket\.release\(\);\s*return agreementHeldResponse\(\);/.test(checkout));
+    check("checkout: a held agreement takes the try back", /if \(agreementSettingsMissing\(\)\) \{\s*await ticket\.release\(\);/.test(checkout) && /await ticket\.release\(\);\s*return agreementHeldResponse\(agreement\.reason\);/.test(checkout));
+    check("checkout: a name the agreement cannot state takes the try back", /if \(!named\.ok\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a sign-up the age check refuses takes the try back", /if \(facts\.refusal\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a spot with nothing left to pay takes the try back", /if \(covered\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat claim that failed takes the try back", /hold\.status === "failed"\) \{\s*await ticket\.release\(\);/.test(checkout));

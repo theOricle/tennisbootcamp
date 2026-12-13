@@ -26,6 +26,7 @@ import { cohortWhereLine } from "@/lib/locationCatalog";
 import { emailGroup } from "@/lib/groupForEmail";
 import { creditReadsUnused, creditsForSeats, markCreditApplied, type SeatCredit } from "@/lib/assessmentCredit";
 import { invitesAhead } from "@/lib/creditRules";
+import { ETRANSFER_AMOUNT_CHANGED_ERROR } from "@/lib/agreementLines";
 import {
   inviteRowPlan,
   paidInviteOf,
@@ -1031,7 +1032,16 @@ type CreditInvite = Pick<InviteRow, "email" | "participant_id" | "user_id"> &
  */
 async function inviteCredit(
   invite: CreditInvite,
-  opts: { claimed?: Iterable<string>; participantId?: string | null } = {}
+  opts: {
+    claimed?: Iterable<string>;
+    participantId?: string | null;
+    /**
+     * Earlier players on the same request whose invite row does not exist
+     * yet (quoteEtransferIntent): once recorded their rows come before this
+     * one on the account, so their seats are read first here too.
+     */
+    aheadSeats?: readonly (string | null)[];
+  } = {}
 ): Promise<SeatCredit | null> {
   const accountId = invite.user_id ?? null;
   const own = opts.participantId ?? invite.participant_id ?? null;
@@ -1057,7 +1067,7 @@ async function inviteCredit(
   });
   const credits = await creditsForSeats({
     accountId,
-    seats: [...ahead.map((i) => i.participant_id ?? null), own],
+    seats: [...ahead.map((i) => i.participant_id ?? null), ...(accountId ? opts.aheadSeats ?? [] : []), own],
     claimed: [...(opts.claimed ?? []), ...reserved],
   });
   return credits[credits.length - 1] ?? null;
@@ -1870,6 +1880,9 @@ export async function adminReleaseHold(
   return { ok: true };
 }
 
+/** What the e-transfer step answers for a block that is paid by card. */
+export const PAID_BY_CARD_ERROR = "This cohort is paid by card.";
+
 export type EtransferIntentResult =
   | {
       ok: true;
@@ -1897,7 +1910,8 @@ export type EtransferIntentResult =
  * A player admitted without a token (public cohort, or a tier-gated private
  * one) gets an invite row created here so the coach has something to mark.
  */
-export async function recordEtransferIntent(params: {
+/** What one player's "I've sent it" is asked with. */
+export type EtransferIntentParams = {
   cohortId: string;
   /** The account holder's email — one payer. */
   contactEmail: string;
@@ -1938,7 +1952,39 @@ export async function recordEtransferIntent(params: {
    * the hold's real end. Left out (no holds yet), the email reads as before.
    */
   holdExpiresAt?: string | null;
-}): Promise<EtransferIntentResult> {
+};
+
+/**
+ * recordEtransferIntent's own parameters: the request's, and the seat the
+ * e-transfer step prepared for this player (prepareEtransferSeat), when it
+ * prepared every player's seat before recording any (backlog #2b).
+ */
+export async function recordEtransferIntent(
+  params: EtransferIntentParams & { prepared?: PreparedEtransferSeat }
+): Promise<EtransferIntentResult> {
+  let seat = params.prepared ?? null;
+  if (!seat) {
+    const prepared = await prepareEtransferSeat(params);
+    if (!prepared.ok) return { ok: false, error: prepared.error, status: prepared.status };
+    seat = prepared.seat;
+  }
+  return commitEtransferSeat(seat, params);
+}
+
+/** The seat an e-transfer lands on, as the records stand: nothing is written. */
+type FoundEtransferSeat = {
+  cohort: Cohort;
+  email: string;
+  accountId: string | null;
+  /** The invite row this player's transfer lands on; null when one would be made. */
+  invite: InviteRef | null;
+  /** The invitation the request's token matched in this block, if any. */
+  tokenInvite: InviteRef | null;
+};
+
+async function findEtransferSeat(
+  params: EtransferIntentParams
+): Promise<{ ok: true; seat: FoundEtransferSeat } | { ok: false; error: string; status: number }> {
   const { cohortId, inviteToken } = params;
   const claimedInvites = params.claimedInviteIds ?? [];
   const accountId = params.accountId ?? null;
@@ -1960,7 +2006,7 @@ export async function recordEtransferIntent(params: {
     return { ok: false, error: "Cohort not found.", status: 404 };
   }
   if ((cohort.paymentMode ?? "card") !== "etransfer") {
-    return { ok: false, error: "This cohort is paid by card.", status: 400 };
+    return { ok: false, error: PAID_BY_CARD_ERROR, status: 400 };
   }
 
   const supabase = createServiceClient();
@@ -2063,6 +2109,133 @@ export async function recordEtransferIntent(params: {
     );
     invite = free ?? null;
   }
+  return { ok: true, seat: { cohort, email, accountId, invite, tokenInvite } };
+}
+
+/** The id a row that does not exist yet is weighed under; no row carries it. */
+const PROSPECTIVE_INVITE_ID = "~new";
+
+/**
+ * The $20 one player's amount takes off, by the one rule (inviteCredit): for
+ * the invite row the transfer lands on, or, when a row would be made, for
+ * that row as it will stand (this account's, invited now).
+ */
+async function etransferSeatCredit(
+  seat: FoundEtransferSeat,
+  params: EtransferIntentParams,
+  aheadSeats: readonly (string | null)[] = []
+): Promise<SeatCredit | null> {
+  const invite: CreditInvite = seat.invite ?? {
+    email: seat.email,
+    participant_id: params.participantId ?? null,
+    user_id: seat.accountId,
+    id: PROSPECTIVE_INVITE_ID,
+    invited_at: new Date().toISOString(),
+  };
+  return inviteCredit(invite, {
+    participantId: params.participantId ?? null,
+    claimed: params.claimedCreditBookingIds ?? [],
+    aheadSeats,
+  });
+}
+
+/** What one player's transfer will come to, before anything is recorded. */
+export type EtransferQuote =
+  | {
+      ok: true;
+      amountCents: number;
+      creditCents: number;
+      /** The assessment booking whose $20 the amount takes off, if any. */
+      creditBookingId: string | null;
+      /** The invite row it lands on; null when a row would be made. */
+      inviteId: string | null;
+      alreadyPaid: boolean;
+    }
+  | { ok: false; error: string; status: number };
+
+/**
+ * One player's amount, read and never written (backlog #2b): the seat the
+ * transfer would land on and the $20 it would take off, by the very steps
+ * recordEtransferIntent records with. The written agreement states this
+ * amount, the e-transfer step records only this amount, and the
+ * instructions email repeats it. `aheadSeats` are the earlier players on
+ * the same request for whom a row would be made (their participant, or
+ * null): once recorded, their rows come first on the account.
+ */
+export async function quoteEtransferIntent(
+  params: EtransferIntentParams & { aheadSeats?: readonly (string | null)[] }
+): Promise<EtransferQuote> {
+  const found = await findEtransferSeat(params);
+  if (!found.ok) return found;
+  const { seat } = found;
+  const credit = await etransferSeatCredit(seat, params, seat.invite ? [] : params.aheadSeats ?? []);
+  const creditCents = Math.min(credit?.creditCents ?? 0, seat.cohort.priceCents);
+  return {
+    ok: true,
+    amountCents: amountDueCents(seat.cohort.priceCents, creditCents),
+    creditCents,
+    creditBookingId: credit?.bookingId ?? null,
+    inviteId: seat.invite?.id ?? null,
+    alreadyPaid: seat.invite?.status === "paid",
+  };
+}
+
+/** A player's seat with its amount settled and its $20 reserved: ready to record. */
+export type PreparedEtransferSeat = {
+  cohort: Cohort;
+  email: string;
+  invite: InviteRef;
+  tokenInvite: InviteRef | null;
+  credit: SeatCredit | null;
+  creditCents: number;
+  amountCents: number;
+  /** The row was made by this request: taken back if the request stops before recording. */
+  created: boolean;
+};
+
+/** A row this request made and will not use: closed, so it holds nothing and matches nothing. */
+export async function discardPreparedEtransferSeat(seat: PreparedEtransferSeat): Promise<void> {
+  if (!seat.created || seat.invite.status === "paid") return;
+  try {
+    const { error } = await createServiceClient()
+      .from("cohort_invites")
+      .update({ status: "expired" })
+      .eq("id", seat.invite.id)
+      .eq("status", "invited");
+    if (error) console.error("Unused e-transfer row not closed:", error.code ?? "unknown");
+  } catch (err) {
+    console.error("Unused e-transfer row not closed:", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * The first half of "I've sent it" for one player: the invite row (made when
+ * there is none) and the $20, reserved before the amount is told. Nothing is
+ * emailed and the row is not yet marked as an e-transfer. With
+ * `quotedCreditCents` (the amount the accepted agreement states), a seat
+ * whose $20 no longer matches is refused with `changed: true` and leaves
+ * nothing behind, so the agreement and the recorded amount never differ.
+ */
+export async function prepareEtransferSeat(
+  params: EtransferIntentParams & { quotedCreditCents?: number }
+): Promise<
+  | { ok: true; seat: PreparedEtransferSeat }
+  | { ok: false; error: string; status: number; changed?: true }
+> {
+  const found = await findEtransferSeat(params);
+  if (!found.ok) return found;
+  const { cohort, email, accountId, tokenInvite } = found.seat;
+  const cohortId = cohort.id;
+  const supabase = createServiceClient();
+  const quoted = params.quotedCreditCents;
+  const changed = { ok: false as const, error: ETRANSFER_AMOUNT_CHANGED_ERROR, status: 409, changed: true as const };
+  const capped = (c: SeatCredit | null) => Math.min(c?.creditCents ?? 0, cohort.priceCents);
+  // The amount is checked against the agreement's before a row is made.
+  if (!found.seat.invite && quoted !== undefined && capped(await etransferSeatCredit(found.seat, params)) !== quoted) {
+    return changed;
+  }
+  let invite = found.seat.invite;
+  let created = false;
   if (!invite) {
     const holdHours = cohort.inviteHoldHours ?? 48;
     const row: Record<string, unknown> = {
@@ -2109,6 +2282,7 @@ export async function recordEtransferIntent(params: {
       return { ok: false, error: "Couldn't hold your spot — please try again.", status: 500 };
     }
     invite = data as InviteRef;
+    created = true;
   }
 
   // The $20 credit is this player's own: the participant a signed-in account
@@ -2127,6 +2301,21 @@ export async function recordEtransferIntent(params: {
     participantId: params.participantId ?? null,
     claimed: params.claimedCreditBookingIds ?? [],
   });
+  const stop = async (seat: PreparedEtransferSeat) => {
+    await discardPreparedEtransferSeat(seat);
+    return changed;
+  };
+  const asSeat = (c: SeatCredit | null): PreparedEtransferSeat => ({
+    cohort,
+    email,
+    invite: invite as InviteRef,
+    tokenInvite,
+    credit: c,
+    creditCents: capped(c),
+    amountCents: amountDueCents(cohort.priceCents, capped(c)),
+    created,
+  });
+  if (quoted !== undefined && capped(credit) !== quoted) return stop(asSeat(credit));
   // The $20 is reserved before it is quoted (backlog #108). A seat already
   // paid is quoted nothing new, so it reserves nothing.
   if (credit && params.reserveCredit && invite.status !== "paid") {
@@ -2135,8 +2324,24 @@ export async function recordEtransferIntent(params: {
       .catch(() => false);
     if (!reserved) credit = null;
   }
-  const creditCents = Math.min(credit?.creditCents ?? 0, cohort.priceCents);
-  const amountCents = amountDueCents(cohort.priceCents, creditCents);
+  // Another payment reserved that $20 in the same moment: the amount would
+  // no longer be the agreement's, so nothing is recorded.
+  if (quoted !== undefined && capped(credit) !== quoted) return stop(asSeat(credit));
+  return { ok: true, seat: asSeat(credit) };
+}
+
+/**
+ * The second half: the row is marked as an e-transfer, the instructions go
+ * to the player and the notice to the coach. A seat already paid records and
+ * sends nothing.
+ */
+async function commitEtransferSeat(
+  seat: PreparedEtransferSeat,
+  params: EtransferIntentParams
+): Promise<EtransferIntentResult> {
+  const { cohort, email, invite, tokenInvite, credit, creditCents, amountCents } = seat;
+  const cohortId = cohort.id;
+  const supabase = createServiceClient();
   const recipientEmail = etransferRecipient();
   const memo = etransferMemo(params.participantName, cohort.label);
   const settled = {

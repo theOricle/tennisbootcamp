@@ -1085,7 +1085,7 @@ function agreementSections(t: AgreementTerms): { before: AgreementSection[]; aft
       t.supplier.phone,
       t.supplier.email,
     ].filter(Boolean).join(", ")}. Tennis Bootcamp is the name of ${t.supplier.name}'s coaching programs and website.`,
-    `This agreement was offered and concluded through the Tennis Bootcamp website for the supplier, ${[t.supplier.name, t.supplier.title].filter(Boolean).join(", ")}.`,
+    `This agreement was offered and concluded through the Tennis Bootcamp website for the supplier, ${t.supplier.name}.`,
     `${many ? "Players" : "Player"}: ${nameList(t.players)}.`,
     `Account holder, who pays: ${[t.holder.name, t.holder.email].filter(Boolean).join(", ")}.`,
   ];
@@ -1107,9 +1107,7 @@ function agreementSections(t: AgreementTerms): { before: AgreementSection[]; aft
   buying.push(`Where: ${t.where.replace(/\.$/, "")}.`);
   buying.push(`Group size: up to ${t.groupMax} players.`);
 
-  const perClass = price.perClass
-    ? ` for ${price.perClass.classes} class${price.perClass.classes === 1 ? "" : "es"}`
-    : "";
+  const perClass = price.classes ? ` for ${price.classes} class${price.classes === 1 ? "" : "es"}` : "";
   const paying: string[] = [
     many
       ? `Program price: ${moneyCAD(price.seatCents)} a player${perClass}. ${price.seats} players: ${moneyCAD(price.subtotalCents)}.`
@@ -1127,8 +1125,14 @@ function agreementSections(t: AgreementTerms): { before: AgreementSection[]; aft
       : "How you pay: by card, in the checkout that opens from the sign-up page."
   );
   if (price.halfCents !== null) {
+    // A card block's checkout opens at once, so "before you pay" could not
+    // be done there: it takes the policies page's own words.
+    const ask =
+      t.payment.method === "etransfer"
+        ? `To pay in two, email ${t.supplier.email} before you pay.`
+        : `To pay in two, tell us at ${t.supplier.email} when you enroll.`;
     paying.push(
-      `Paying in two: you can pay in full, or in two equal monthly payments of ${moneyCAD(price.halfCents)} at no extra cost. To pay in two, email ${t.supplier.email} before you pay. The total is the same either way.`
+      `Paying in two: you can pay in full, or in two equal monthly payments of ${moneyCAD(price.halfCents)} at no extra cost. ${ask} The total is the same either way.`
     );
   }
   if (t.membershipLine) {
@@ -1209,6 +1213,9 @@ export function buildEnrollmentAgreementEmail(terms: AgreementTerms): EmailBody 
     [`5. ${CPA_RIGHTS_HEADING}`, ...CPA_RIGHTS_STATEMENT].join("\n\n"),
     ...agreementSections(t).after.map(textSection),
     SIGN_OFF_TEXT,
+    // A transactional message: CASL exempts it from consent, not from the
+    // sender and unsubscribe lines every player email carries.
+    commercialFooterText("general"),
   ].join("\n\n");
 
   // 16px is 12 point; 14px is above the 10 point section 5 asks for.
@@ -1237,6 +1244,7 @@ export function buildEnrollmentAgreementEmail(terms: AgreementTerms): EmailBody 
     ${rightsHtml}
     ${htmlSections.after.map(sectionHtml).join("")}
     ${signOff()}
+    ${commercialFooter("general")}
   `;
 
   return { subject, html: emailLayout(bodyHtml, noticeHtml), text };

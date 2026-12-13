@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { recordEtransferIntent } from "@/lib/cohortActions";
+import { ETRANSFER_AMOUNT_CHANGED_ERROR } from "@/lib/agreementLines";
+import {
+  PAID_BY_CARD_ERROR,
+  discardPreparedEtransferSeat,
+  prepareEtransferSeat,
+  quoteEtransferIntent,
+  recordEtransferIntent,
+  type PreparedEtransferSeat,
+} from "@/lib/cohortActions";
 import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import {
   COHORT_FULL_ERROR,
@@ -63,9 +71,9 @@ import {
   agreementHeldResponse,
   agreementSettingsMissing,
   ensureEnrollmentAgreement,
-  etransferAgreementCreditCents,
   routeAgreementTerms,
 } from "@/lib/agreementSend";
+import { agreementNames, nameTypeRefusal } from "@/lib/agreementNames";
 import { enrollHolderName } from "@/lib/guestAccount";
 
 // "I've sent it" on an e-transfer cohort (backlog #12). Mirrors what the card
@@ -85,6 +93,22 @@ import { enrollHolderName } from "@/lib/guestAccount";
 // write. "I've sent it" (no stage) runs the same step before its hold, so a
 // request sent past the page is never told the details, or emailed them,
 // without an accepted agreement either.
+//
+// One amount. The agreement's total is quoteEtransferIntent's: the seat each
+// player's transfer lands on and the $20 it takes off, read by the very
+// steps that record it. "I've sent it" reads it again once the seats are
+// held; if it differs from the agreement already sent, a corrected agreement
+// is sent and must be accepted before any invite row, hold link, Sheet
+// write, instructions email or coach notice. Then every player's seat is
+// prepared (the row, the $20 reserved) against that amount, and only when
+// all agree is anything recorded or emailed. A refusal anywhere before that
+// puts the holds back as they stood and gives the try back.
+//
+// The limits (src/lib/submissionLimits.ts). The agreement step is one email
+// against the day's email budget, whatever the household's size, and no try
+// against this form's own limits. "I've sent it" counts as before: one try,
+// and once for each player against the email budget; an agreement it has to
+// send itself is counted as one more email before it goes.
 
 // Neither type carries an under-18 flag, and the body's program title is
 // not read (backlog #83): both come from the server's own records.
@@ -153,6 +177,12 @@ export async function POST(req: NextRequest) {
     if (!cohortId || !enrollmentMeta?.contactEmail) {
       return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
     }
+    // A name sent as anything but text (backlog #2b) is a plain 400 here,
+    // before anything reads it.
+    const badType = nameTypeRefusal(enrollmentMeta);
+    if (badType) {
+      return NextResponse.json({ error: badType.error }, { status: badType.status });
+    }
     // No more players than one household holds, the most the wizard can send:
     // every player here is an invite row and two emails.
     if (tooManyPlayers(enrollmentMeta.participants)) {
@@ -195,6 +225,12 @@ export async function POST(req: NextRequest) {
     if (noPrice) {
       return NextResponse.json({ error: noPrice.error }, { status: noPrice.status });
     }
+    // A block paid by card has no e-transfer step (backlog #2b): refused
+    // here, for the agreement step and "I've sent it" alike, before any
+    // email, hold or row.
+    if (cohort && (cohort.paymentMode ?? "card") !== "etransfer") {
+      return NextResponse.json({ error: PAID_BY_CARD_ERROR }, { status: 400 });
+    }
 
     // One player per invite: a parent sending one transfer for two children
     // still ends up with two invites the coach marks paid, and the amounts
@@ -225,8 +261,14 @@ export async function POST(req: NextRequest) {
     // row, Sheet write or email. A refusal of the route's own below gives
     // the try back. Against this form's own limits it is one try, whatever
     // the household's size (backlog #108); against the day's email budget it
-    // counts once for each player, since each one is two emails.
-    const ticket = await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);
+    // counts once for each player, since each one is two emails. The
+    // agreement step (backlog #2b) is one email and no try of this form's:
+    // it counts once against the email budget alone, whatever the
+    // household's size, so the sign-up that follows it counts as it always
+    // did.
+    const ticket = agreementOnly
+      ? await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), 1, { mailOnly: true })
+      : await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);
     if (!ticket.allowed) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
     }
@@ -270,6 +312,20 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The names the agreement states (backlog #2b), cleaned and capped as
+    // every other name on the site is: an empty or too-long one is refused
+    // with the page's own line, before any email.
+    const named = agreementNames({
+      players: players.map((p) => p.name ?? enrollmentMeta.participantName),
+      accountName: enrollmentMeta.accountName,
+      guardianName: guardian.guardianName,
+      signedName: enrollmentMeta.consentSignedName,
+    });
+    if (!named.ok) {
+      await ticket.release();
+      return NextResponse.json({ error: named.error }, { status: named.status });
+    }
+    const names = named.names;
     // The rest of the row is the server's own too (consentKept): only
     // whether the family ticked the box is read from the request.
     const consent = consentKept(enrollmentMeta);
@@ -286,7 +342,7 @@ export async function POST(req: NextRequest) {
     // any hold or row: the page shows the line with "Try again".
     if (agreementSettingsMissing()) {
       await ticket.release();
-      return agreementHeldResponse();
+      return agreementHeldResponse("settings");
     }
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
@@ -319,12 +375,62 @@ export async function POST(req: NextRequest) {
     const playerSeatKeys = seatKeys(players);
     const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
 
+    // What "I've sent it" is asked with for one player, for the quote, the
+    // prepared seat and the record alike.
+    const intentFor = (i: number) => ({
+      cohortId,
+      contactEmail: enrollmentMeta.contactEmail,
+      participantName: players[i].name ?? enrollmentMeta.participantName ?? "",
+      participantId: players[i].participantId ?? null,
+      // The single-use token belongs to the first invite only.
+      inviteToken: i === 0 ? inviteToken || null : null,
+      // A later player with no token and no participant reuses a free
+      // e-transfer row for this email, else gets one of their own — never
+      // player one's (backlog #38).
+      playerIndex: i,
+      // The invite's owner, and whose invites the email fallback may land
+      // on: the session's, or (signed out) only ones nobody owns (#84).
+      accountId: ownerId,
+    });
+    // The amount, read and not written (backlog #2b): each player's $20 by
+    // the steps that record it, in seat order.
+    const quoteAll = async () => {
+      const claimedInvites: string[] = [];
+      const claimedCredits = await readReservedCredits({
+        exceptSeats: { cohortId, email: String(enrollmentMeta.contactEmail), seatKeys: playerSeatKeys },
+      });
+      const aheadSeats: (string | null)[] = [];
+      const credits: number[] = [];
+      for (const [i, player] of players.entries()) {
+        const quote = await quoteEtransferIntent({
+          ...intentFor(i),
+          claimedInviteIds: claimedInvites,
+          claimedCreditBookingIds: claimedCredits,
+          aheadSeats,
+        });
+        if (!quote.ok) return quote;
+        if (quote.inviteId) claimedInvites.push(quote.inviteId);
+        else aheadSeats.push(player.participantId ?? null);
+        if (quote.creditBookingId) claimedCredits.push(quote.creditBookingId);
+        credits.push(quote.creditCents);
+      }
+      return { ok: true as const, credits, creditCents: credits.reduce((sum, c) => sum + c, 0) };
+    };
+
     // The written agreement, before anything about paying is shown, emailed
     // or recorded (backlog #2b): one per sign-up, to the account holder,
-    // with the block's own terms and the total the page shows. Only when the
-    // mail service accepted it (now, or for this sign-up before) does the
-    // route go on. Refused, nothing has been held or written: the try is
-    // given back and the page holds the payment step with "Try again".
+    // with the block's own terms and the total the route will record. Only
+    // when the mail service accepted it (now, or for this sign-up before)
+    // does the route go on. Refused, nothing has been held or written: the
+    // try is given back and the page holds the payment step with "Try again".
+    // An agreement "I've sent it" has to send itself is counted as one email
+    // against the day's budget before it goes (the agreement step's own
+    // ticket already is that count).
+    let agreementMail: Awaited<ReturnType<typeof checkSubmissionLimit>> | null = null;
+    const countAgreementMail = async () => {
+      agreementMail = await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), 1, { mailOnly: true });
+      return agreementMail.allowed;
+    };
     const agreementFor = (creditCents: number) =>
       cohort
         ? ensureEnrollmentAgreement({
@@ -332,36 +438,36 @@ export async function POST(req: NextRequest) {
             to: String(enrollmentMeta.contactEmail).trim(),
             terms: routeAgreementTerms({
               cohort,
-              players: players.map((p) => p.name ?? enrollmentMeta.participantName),
-              holderName: enrollHolderName({ accountName: enrollmentMeta.accountName, guardianName: guardian.guardianName }),
+              players: names.players,
+              holderName: enrollHolderName({ accountName: names.accountName, guardianName: names.guardianName }),
               holderEmail: String(enrollmentMeta.contactEmail).trim(),
-              guardianName: guardian.guardianName,
-              signedName: enrollmentMeta.consentSignedName,
+              guardianName: names.guardianName,
+              signedName: names.signedName,
               creditCents,
             }),
+            ...(agreementOnly ? {} : { countSend: countAgreementMail }),
           })
         : Promise.resolve({ status: "skipped" as const });
-    const quotedCreditCents = cohort
-      ? await etransferAgreementCreditCents({
-          cohort,
-          email: String(enrollmentMeta.contactEmail),
-          signedInId: signedIn?.id ?? null,
-          players,
-          seatKeys: playerSeatKeys,
-          invite: claimedInvite(gate.lookup),
-        })
-      : 0;
-    const agreement = await agreementFor(quotedCreditCents);
+    const quoted = await quoteAll();
+    if (!quoted.ok) {
+      await ticket.release();
+      return NextResponse.json({ error: quoted.error }, { status: quoted.status });
+    }
+    const agreement = await agreementFor(quoted.creditCents);
     if (agreement.status === "held") {
       await ticket.release();
-      return agreementHeldResponse();
+      if (agreement.reason === "limit") {
+        return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
+      }
+      return agreementHeldResponse(agreement.reason);
     }
     if (agreementOnly) {
       // The page may now show the e-transfer details. `agreement` says
       // whether an email went ("sent", "already") or was skipped (no email
       // key, local): the page says "We emailed your written agreement" only
-      // when one did.
-      return NextResponse.json({ ok: true, agreement: agreement.status });
+      // when one did. `creditCents` is the $20s the agreement's total takes
+      // off, so the amount the page shows is the agreement's own.
+      return NextResponse.json({ ok: true, agreement: agreement.status, creditCents: quoted.creditCents });
     }
     const holdSeconds = (cohort?.inviteHoldHours ?? 48) * 3600;
     const holdExpiresAt = new Date(Date.now() + holdSeconds * 1000);
@@ -417,6 +523,68 @@ export async function POST(req: NextRequest) {
         }
       }
     }
+    // Nothing is recorded yet. From here to the first recorded seat, a
+    // refusal puts the holds back as they stood before this request (one it
+    // took new is released, one it only renewed is as it was) and gives the
+    // try back.
+    const undoBeforeRecording = async () => {
+      const taken = unrecordedHoldIds;
+      unrecordedHoldIds = [];
+      await giveBackSeatHolds(taken, priorHolds);
+      await ticket.release();
+    };
+    // The amount again, now the seats are held (backlog #2b). If it is not
+    // the one the agreement states (another payment used a $20 in between),
+    // a corrected agreement is sent and must be accepted before any invite
+    // row, hold link, Sheet write, instructions email or coach notice.
+    const settledQuote = await quoteAll();
+    if (!settledQuote.ok) {
+      await undoBeforeRecording();
+      return NextResponse.json({ error: settledQuote.error }, { status: settledQuote.status });
+    }
+    if (settledQuote.creditCents !== quoted.creditCents) {
+      const corrected = await agreementFor(settledQuote.creditCents);
+      if (corrected.status === "held") {
+        await undoBeforeRecording();
+        if (corrected.reason === "limit") {
+          return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
+        }
+        return agreementHeldResponse(corrected.reason);
+      }
+    }
+    // Every player's seat is prepared against that amount before any is
+    // recorded: the invite row (made when there is none) and the $20,
+    // reserved by the player's hold before the amount is told or emailed
+    // (backlog #108). A seat whose amount is no longer the agreement's stops
+    // the request here: the rows it made are closed, the holds go back, the
+    // try is given back, and no instructions email or coach notice has gone.
+    const preparedSeats: PreparedEtransferSeat[] = [];
+    {
+      const preparedInviteIds: string[] = [];
+      const preparedCredits = await readReservedCredits({
+        exceptSeats: { cohortId, email: String(enrollmentMeta.contactEmail), seatKeys: playerSeatKeys },
+      });
+      for (const i of players.keys()) {
+        const prepared = await prepareEtransferSeat({
+          ...intentFor(i),
+          claimedInviteIds: preparedInviteIds,
+          claimedCreditBookingIds: preparedCredits,
+          quotedCreditCents: settledQuote.credits[i],
+          ...(holdIdByPlayer[i] ? { reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string) } : {}),
+        });
+        if (!prepared.ok) {
+          for (const seat of preparedSeats) await discardPreparedEtransferSeat(seat);
+          await undoBeforeRecording();
+          return NextResponse.json(
+            { error: prepared.changed ? ETRANSFER_AMOUNT_CHANGED_ERROR : prepared.error },
+            { status: prepared.status }
+          );
+        }
+        preparedSeats.push(prepared.seat);
+        preparedInviteIds.push(prepared.seat.invite.id);
+        if (prepared.seat.credit) preparedCredits.push(prepared.seat.credit.bookingId);
+      }
+    }
     const keptHoldIds: string[] = [];
 
     let first: Awaited<ReturnType<typeof recordEtransferIntent>> | null = null;
@@ -445,32 +613,16 @@ export async function POST(req: NextRequest) {
 
     for (const [i, player] of players.entries()) {
       const result = await recordEtransferIntent({
-        cohortId,
-        contactEmail: enrollmentMeta.contactEmail,
-        participantName: player.name ?? enrollmentMeta.participantName ?? "",
-        participantId: player.participantId ?? null,
-        // The single-use token belongs to the first invite only.
-        inviteToken: i === 0 ? inviteToken || null : null,
-        // A later player with no token and no participant reuses a free
-        // e-transfer row for this email, else gets one of their own — never
-        // player one's (backlog #38).
-        playerIndex: i,
+        ...intentFor(i),
         claimedInviteIds,
         claimedCreditBookingIds,
-        // The invite's owner, and whose invites the email fallback may land
-        // on: the session's, or (signed out) only ones nobody owns (#84).
-        accountId: ownerId,
-        // The $20 the amount takes off is reserved by this player's hold
-        // before the amount is told or emailed (backlog #108): a card
-        // checkout opened at the same instant cannot take the same $20 too.
-        ...(holdIdByPlayer[i]
-          ? {
-              reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string),
-              // The hold's own end, so the email names when the spot stops
-              // being held (backlog #108).
-              holdExpiresAt: holdExpiresAt.toISOString(),
-            }
-          : {}),
+        // The seat prepared above: its row, its amount (the agreement's) and
+        // its $20, already reserved by this player's hold (backlog #108), so
+        // a card checkout opened at the same instant cannot take it too.
+        prepared: preparedSeats[i],
+        // The hold's own end, so the email names when the spot stops being
+        // held (backlog #108).
+        ...(holdIdByPlayer[i] ? { holdExpiresAt: holdExpiresAt.toISOString() } : {}),
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the
@@ -577,15 +729,6 @@ export async function POST(req: NextRequest) {
     // still owe. `alreadyPaid` stays "every player is paid".
     const tally = etransferTally(outcomes);
     const alreadyPaid = tally.alreadyPaid;
-    // The amount is worked out again from the invite rows just recorded. If
-    // its $20s differ from the agreement's (another payment reserved one in
-    // between), a corrected agreement goes now, and the details are told
-    // only once it is accepted. With a player already paid the sign-up's
-    // agreement stands: nothing new is owed for them.
-    if (!tally.paidPlayers.some(Boolean) && creditCents !== quotedCreditCents) {
-      const corrected = await agreementFor(creditCents);
-      if (corrected.status === "held") return agreementHeldResponse();
-    }
     if (!alreadyPaid) {
       // Flips every pending row for this cohort + email, so all the players
       // on one transfer move together.

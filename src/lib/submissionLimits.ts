@@ -34,6 +34,27 @@
 // the 100. The same two caps keep one enroll try to 12 Sheet rows.
 // An IPv6 address counts by its /64, which one home or office holds whole.
 //
+// The written agreement (backlog #2b) is one more email of ours, sent before
+// the e-transfer details show. The budget, restated:
+//   - The sign-up page's agreement step (the e-transfer route, `stage:
+//     "agreement"`) counts as one email against the day's email budget,
+//     whatever the household's size, and against no form's own limit: it
+//     records one PLAYER_MAIL_SCOPE row (`mailOnly`), the kind of row the
+//     table already takes.
+//   - "I've sent it" counts as it did before: one try against the e-transfer
+//     form's own limits, and once for each player against the email budget.
+//     When it has to send an agreement itself (a request sent past the page,
+//     or a corrected agreement), that email is counted as one more, the same
+//     way, before it goes.
+// So an honest sign-up (the agreement step, then "I've sent it") is one try
+// against the form's limits, as before, and every counted hit still stands
+// for at most three emails. A parent enrolling three children one at a time
+// inside an hour counts 3 tries (of 5) and 6 emails' worth (of 12); the
+// largest household, 12 players on one transfer, counts 1 try and gets
+// through because a try is weighed against what was counted before it. A
+// script repeating the agreement step is refused at the email budget: 12 a
+// day for one email, 20 a day for one address.
+//
 // Pure: the counting and the hashing. The table reads and writes live in
 // src/lib/submissionLimitsDb.ts; src/scripts/test-submission-limits.ts pins
 // the rules.
@@ -149,6 +170,8 @@ export function limitVerdict(input: {
   emailHash: string | null;
   hits: readonly LimitHit[];
   now: number;
+  /** One email of ours and no try of the form's: only the day's email budget is read. */
+  mailOnly?: boolean;
 }): { allowed: boolean } {
   const hourAgo = input.now - HOUR_MS;
   const dayAgo = input.now - DAY_MS;
@@ -158,13 +181,15 @@ export function limitVerdict(input: {
     ).length;
 
   const own = [input.scope];
-  if (count(input.addressHash, own, hourAgo) >= LIMITS.perAddress.hour) return { allowed: false };
-  if (count(input.addressHash, own, dayAgo) >= LIMITS.perAddress.day) return { allowed: false };
-  if (input.emailHash) {
-    if (count(input.emailHash, own, hourAgo) >= LIMITS.perEmail.hour) return { allowed: false };
-    if (count(input.emailHash, own, dayAgo) >= LIMITS.perEmail.day) return { allowed: false };
+  if (!input.mailOnly) {
+    if (count(input.addressHash, own, hourAgo) >= LIMITS.perAddress.hour) return { allowed: false };
+    if (count(input.addressHash, own, dayAgo) >= LIMITS.perAddress.day) return { allowed: false };
+    if (input.emailHash) {
+      if (count(input.emailHash, own, hourAgo) >= LIMITS.perEmail.hour) return { allowed: false };
+      if (count(input.emailHash, own, dayAgo) >= LIMITS.perEmail.day) return { allowed: false };
+    }
   }
-  if (MAIL_SCOPES.includes(input.scope)) {
+  if (input.mailOnly || MAIL_SCOPES.includes(input.scope)) {
     // Every player on an e-transfer counts here: each is two emails.
     const mail = [...MAIL_SCOPES, PLAYER_MAIL_SCOPE];
     if (count(input.addressHash, mail, dayAgo) >= LIMITS.mail.addressDay) return { allowed: false };
@@ -247,6 +272,12 @@ export type SubmissionTicket = {
  * Until migration 0015 runs the table refuses PLAYER_MAIL_SCOPE; the try is
  * then recorded as it was before, once for each player under the form's own
  * scope.
+ *
+ * `mailOnly` (backlog #2b) is one email of ours that is no try of the form's:
+ * the written agreement the e-transfer step sends. It records one
+ * PLAYER_MAIL_SCOPE row under each key and is weighed against the day's
+ * email budget alone. Before migration 0015 nothing can record it, and it is
+ * let through uncounted.
  */
 export async function takeTicket(
   store: LimitStore,
@@ -257,6 +288,7 @@ export async function takeTicket(
     email: string | null | undefined;
     now: number;
     weight?: number;
+    mailOnly?: boolean;
   }
 ): Promise<SubmissionTicket | "missing"> {
   const addressHash = limitKeyHash(input.secret, "address", input.address);
@@ -270,9 +302,11 @@ export async function takeTicket(
       { scope: input.scope, key_hash },
       ...Array.from({ length: weight - 1 }, () => ({ scope: playerScope, key_hash })),
     ]);
-  let ids = await store.insert(hits(PLAYER_MAIL_SCOPE));
+  let ids = input.mailOnly
+    ? await store.insert(keys.map((key_hash) => ({ scope: PLAYER_MAIL_SCOPE, key_hash })))
+    : await store.insert(hits(PLAYER_MAIL_SCOPE));
   // The table from before migration 0015 does not take the player rows.
-  if (ids === "missing" && weight > 1) ids = await store.insert(hits(input.scope));
+  if (ids === "missing" && weight > 1 && !input.mailOnly) ids = await store.insert(hits(input.scope));
   if (ids === "missing") return "missing";
   const own = new Set(ids);
   const release = () => store.remove(ids);
@@ -281,7 +315,7 @@ export async function takeTicket(
   const others = window
     .filter((h) => !own.has(h.id))
     .map((h) => ({ keyHash: h.key_hash, scope: h.scope, createdAt: h.created_at }));
-  const verdict = limitVerdict({ scope: input.scope, addressHash, emailHash, hits: others, now: input.now });
+  const verdict = limitVerdict({ scope: input.scope, addressHash, emailHash, hits: others, now: input.now, mailOnly: input.mailOnly });
   if (!verdict.allowed) {
     await release();
     return { allowed: false, release: async () => {} };

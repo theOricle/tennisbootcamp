@@ -17,6 +17,27 @@ import { CONTACT_EMAIL } from "@/content/business";
  */
 export const AGREEMENT_HELD_LINE = `Your agreement email didn't go through, and it has to reach you before you pay. Try again in a minute, or email ${CONTACT_EMAIL}.`;
 
+/**
+ * Above that line, in place of the step's "Your spot is held…" subtitle:
+ * while the step waits nothing is held and nothing can have been sent.
+ */
+export const AGREEMENT_HELD_LEAD = "Your spot isn't held yet. Payment opens once your agreement email reaches you.";
+
+/**
+ * Another request (a second tab) is sending the same agreement right now:
+ * the email is on its way, so the page never says it didn't go through.
+ * "Try again" stays.
+ */
+export const AGREEMENT_BUSY_LINE = `Your agreement email is on its way. Try again in a minute, or email ${CONTACT_EMAIL}.`;
+
+/**
+ * What "I've sent it" answers when the amount is no longer the one the
+ * emailed agreement states (another payment used the $20 in the same
+ * moment). Nothing was recorded: the next try sends a corrected agreement
+ * first, then shows the new amount.
+ */
+export const ETRANSFER_AMOUNT_CHANGED_ERROR = `The amount for this sign-up changed, so nothing was recorded. Try again, or email ${CONTACT_EMAIL}.`;
+
 /** The button under that line. */
 export const AGREEMENT_RETRY_LABEL = "Try again";
 

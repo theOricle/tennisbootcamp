@@ -102,13 +102,16 @@ export async function checkSignInLinkLimit(accountId: string): Promise<boolean |
  * with SUBMISSION_LIMIT_ERROR and a 429 before any work, and calls
  * `release()` when it then refuses the try for a reason of its own. `weight`
  * is how many hits it counts as: one, except an e-transfer, which counts once
- * for each player it covers.
+ * for each player it covers. `mailOnly` counts one email of ours against the
+ * day's email budget and no try of the form's (the written agreement,
+ * backlog #2b).
  */
 export async function checkSubmissionLimit(
   req: { headers: { get(name: string): string | null } },
   scope: LimitScope,
   email: string | null | undefined,
-  weight = 1
+  weight = 1,
+  options: { mailOnly?: boolean } = {}
 ): Promise<SubmissionTicket> {
   const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret) return OPEN_TICKET;
@@ -124,6 +127,7 @@ export async function checkSubmissionLimit(
       email,
       now,
       weight,
+      mailOnly: options.mailOnly === true,
     });
     if (ticket === "missing") {
       if (!warnedMissing) {

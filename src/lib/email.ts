@@ -400,7 +400,8 @@ export async function sendEnrollmentAgreementEmail(params: {
 }): Promise<"sent" | "skipped"> {
   const email = buildEnrollmentAgreementEmail(params.terms);
   if (!process.env.RESEND_API_KEY) {
-    console.log(`[STUB EMAIL — set RESEND_API_KEY] ${email.subject} for ${params.to} (agreement email skipped)`);
+    // A fixed label: no address, and no subject, in a log line.
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An agreement email was skipped.");
     return "skipped";
   }
   await deliver({ to: params.to, ...email, replyTo: CONTACT_EMAIL });
