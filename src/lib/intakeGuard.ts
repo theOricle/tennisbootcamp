@@ -4,7 +4,8 @@
 //   drop    → a bot. The route answers { ok: true } and does nothing else.
 //   reject  → a malformed submission. The route answers 400 with `error`.
 //   accept  → a real submission; `body` is the request body with its text
-//             fields trimmed and capped and the two bot fields removed.
+//             fields trimmed and capped and the two bot fields removed. A
+//             name is never cut: one past its longest length is a reject.
 //
 // The Sheet contract is untouched: no field is renamed, reordered or added
 // to the row — src/lib/intakeRow.ts reads the accepted body exactly as it
@@ -58,12 +59,17 @@ function cleanShortList(v: unknown): unknown {
     : v;
 }
 
+/** A name is trimmed, never cut: decideIntake refuses one that is too long. */
+function trimName(v: unknown): unknown {
+  return typeof v === "string" ? v.trim() : v;
+}
+
 /** One guest participant block from the wizard. */
 function cleanParticipant(p: unknown): unknown {
   if (!isRecord(p)) return p;
   return {
     ...p,
-    name: cleanText(p.name, TEXT_LIMITS.name),
+    name: trimName(p.name),
     relationship: cleanText(p.relationship, TEXT_LIMITS.short),
     ageBand: cleanText(p.ageBand, TEXT_LIMITS.short),
     selfLevel: cleanText(p.selfLevel, TEXT_LIMITS.short),
@@ -71,13 +77,13 @@ function cleanParticipant(p: unknown): unknown {
 }
 
 /**
- * Trim and cap every text field the route reads. Keys are never added or
- * renamed; non-string values pass through so the route's existing fallbacks
- * behave exactly as before.
+ * Trim and cap every text field the route reads; names are trimmed only.
+ * Keys are never added or renamed; non-string values pass through so the
+ * route's existing fallbacks behave exactly as before.
  */
 export function sanitizeIntakeBody(raw: Rec): Rec {
   const body: Rec = { ...raw };
-  body.name = cleanText(body.name, TEXT_LIMITS.name);
+  body.name = trimName(body.name);
   body.email = cleanText(body.email, TEXT_LIMITS.email);
   body.phone = cleanText(body.phone, TEXT_LIMITS.phone);
   body.who = cleanText(body.who, TEXT_LIMITS.short);
@@ -130,11 +136,11 @@ export function decideIntake(parsed: unknown): IntakeDecision {
     return { action: "reject", status: 400, error: INTAKE_INVALID_EMAIL };
   }
 
-  // A web address typed as a name (backlog #83): the quiz shows this line
-  // under the field first; a request sent past it writes nothing. The row
-  // of a good submission is unchanged. The names read here are already cut
-  // to a name's longest length by sanitizeIntakeBody above, as the quiz
-  // always did, so the check never reads more than that.
+  // A name that is too long or carries a web address (backlog #83): the
+  // quiz shows this line under the field first; a request sent past it
+  // writes nothing. The row of a good submission is unchanged. The names
+  // are whole here, and the length is weighed first, so a long one is
+  // refused rather than cut and the pattern never reads it.
   const typedNames = [
     body.name,
     ...(Array.isArray(body.participants) ? body.participants : []).map((p) => (isRecord(p) ? p.name : undefined)),

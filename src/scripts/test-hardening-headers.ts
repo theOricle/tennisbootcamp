@@ -501,12 +501,19 @@ async function main() {
     check("a name is 120 characters at most, the length the site already kept", PARTICIPANT_NAME_MAX === 120 && TOO_LONG === "Keep the name to 120 characters or fewer." && nameRefusal("a".repeat(120)) === null && nameRefusal("a".repeat(121)) === TOO_LONG && nameRefusal(` ${"a".repeat(120)} `) === null && nameRefusal("Sam example.com") === LINE && nameRefusal("J.R. O'Neil") === null && [undefined, null, 5, {}].every((v) => nameRefusal(v) === null));
     check("the first refusal among several names is the answer", namesRefusal(["Leo", "a".repeat(121), "x.io"]) === TOO_LONG && namesRefusal(["Leo", "x.io"]) === LINE && namesRefusal(["Leo", undefined, "St. John"]) === null && namesRefusal(signupTypedNames({ participants: [{ name: "a".repeat(500) }] })) === TOO_LONG && namesRefusal(signupTypedNames({ consentSignedName: "a".repeat(121) })) === TOO_LONG);
     check("the forms' name check answers it too", requiredError("a".repeat(121)) === TOO_LONG);
-    // The quiz keeps what it always did with a long name: it is cut to a
-    // name's longest length, then checked. The check never sees the rest.
+    // The quiz refuses a long name too, wherever it is typed, and never cuts it.
     const startedQuiz = performance.now();
-    const longQuiz = decideIntake({ ...wizard, name: "a".repeat(200_000), participants: [{ ...wizard.participants[0], name: "b-".repeat(100_000) }], participantProfiles: { p1: { name: "c.".repeat(100_000) } } });
-    check("the quiz route cuts a long name to 120 before the check reads it, as it always did", performance.now() - startedQuiz < 1000 && longQuiz.action === "accept" && (longQuiz.body as { name: string }).name.length === PARTICIPANT_NAME_MAX && ((longQuiz.body as unknown as { participants: { name: string }[] }).participants[0].name).length === PARTICIPANT_NAME_MAX && code("src/lib/intakeGuard.ts").indexOf("const body = sanitizeIntakeBody(raw);") < code("src/lib/intakeGuard.ts").indexOf("namesRefusal(typedNames)"));
-    check("…and a web address inside the kept part is still refused", JSON.stringify(decideIntake({ ...wizard, name: `Sam example.com ${"a".repeat(500)}` })) === JSON.stringify(reject));
+    const longQuiz = [
+      { name: "a".repeat(200_000) },
+      { participants: [{ ...wizard.participants[0], name: "b-".repeat(100_000) }] },
+      { participantProfiles: { p1: { name: "c.".repeat(100_000) } } },
+      { name: `Sam example.com ${"a".repeat(500)}` },
+    ].map((typed) => decideIntake({ ...wizard, ...typed }));
+    const tookQuiz = performance.now() - startedQuiz;
+    const rejectLong = { action: "reject", status: 400, error: TOO_LONG };
+    check("the quiz route refuses a name over 120 characters for its length, without the pattern reading it", tookQuiz < 1000 && longQuiz.every((d) => JSON.stringify(d) === JSON.stringify(rejectLong)), { tookQuiz, longQuiz });
+    const longest = decideIntake({ ...wizard, name: ` ${"a".repeat(PARTICIPANT_NAME_MAX)} ` });
+    check("…and keeps one of exactly 120 whole", longest.action === "accept" && longest.body.name === "a".repeat(PARTICIPANT_NAME_MAX));
     const users = ["src/lib/intakeGuard.ts", "src/app/api/assessment/book/route.ts", "src/app/api/enroll/route.ts", "src/app/api/checkout/route.ts", "src/app/api/enroll/etransfer/route.ts", "src/app/api/participants/route.ts", "src/app/api/profile/route.ts"];
     check("every route that checks a name asks the one helper that weighs the length first, and none runs the pattern itself", users.every((f) => /\bnames?Refusal\(/.test(code(f)) && !/nameHasWebAddress|anyNameHasWebAddress/.test(code(f))), users.filter((f) => /nameHasWebAddress|anyNameHasWebAddress/.test(code(f))));
     const helper = code("src/lib/formValidation.ts");
