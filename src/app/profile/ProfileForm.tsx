@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { FIELD_MESSAGES, nameHasWebAddress, phoneError, withHumanFallback } from "@/lib/formValidation";
+import { nameRefusal, phoneError, withHumanFallback } from "@/lib/formValidation";
 import {
   FieldError,
   FormAlert,
@@ -29,13 +29,14 @@ export function ProfileForm({ email, initialFullName, initialPhone }: Props) {
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
   const [phoneProblem, setPhoneProblem] = useState<string | null>(null);
-  // A web address typed as the name is refused under the field (backlog #83).
+  // A name that is too long or carries a web address is refused under the
+  // field (backlog #83).
   const [nameProblem, setNameProblem] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (status === "saving") return;
-    const nameIssue = nameHasWebAddress(fullName) ? FIELD_MESSAGES.nameWebAddress : null;
+    const nameIssue = nameRefusal(fullName);
     setNameProblem(nameIssue);
     const problem = phoneError(phone, { required: false });
     setPhoneProblem(problem);
@@ -92,7 +93,7 @@ export function ProfileForm({ email, initialFullName, initialPhone }: Props) {
           value={fullName}
           onChange={(e) => {
             setFullName(e.target.value);
-            if (nameProblem && !nameHasWebAddress(e.target.value)) setNameProblem(null);
+            if (nameProblem && !nameRefusal(e.target.value)) setNameProblem(null);
           }}
           placeholder="Your full name"
           className={INPUT_CLASS}

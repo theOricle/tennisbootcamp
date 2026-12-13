@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { AGE_BANDS, AGE_BAND_LABELS, type AgeBand } from "@/lib/ageBand";
-import { FIELD_MESSAGES, nameHasWebAddress, withHumanFallback } from "@/lib/formValidation";
+import { nameRefusal, withHumanFallback } from "@/lib/formValidation";
 import {
   FieldError,
   FormAlert,
@@ -73,12 +73,12 @@ export function PlayerEditor({
 
   async function save() {
     if (busy) return;
-    if (!fullName.trim() || nameHasWebAddress(fullName)) {
-      setNameProblem(fullName.trim() ? FIELD_MESSAGES.nameWebAddress : "Enter their full name.");
+    const nameIssue = fullName.trim() ? nameRefusal(fullName) : "Enter their full name.";
+    setNameProblem(nameIssue);
+    if (nameIssue) {
       document.getElementById(nameId)?.focus();
       return;
     }
-    setNameProblem(null);
     const ok = await send("PATCH", { fullName: fullName.trim(), ...(band ? { ageBand: band } : {}) });
     if (ok) {
       setMode("idle");
@@ -107,7 +107,7 @@ export function PlayerEditor({
             value={fullName}
             onChange={(e) => {
               setFullName(e.target.value);
-              if (nameProblem && e.target.value.trim() && !nameHasWebAddress(e.target.value)) setNameProblem(null);
+              if (nameProblem && e.target.value.trim() && !nameRefusal(e.target.value)) setNameProblem(null);
             }}
             className={INPUT_CLASS}
             {...fieldA11y(nameId, { error: nameProblem })}
