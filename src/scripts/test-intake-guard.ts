@@ -289,6 +289,33 @@ check(
   { action: "drop", reason: "honeypot" }
 );
 
+// ─── Names that are not text ─────────────────────────────────────────────────
+
+console.log("names that are not text");
+
+// A list, a number or an object is refused, never read as "no name" (#83).
+const refusedForType = { action: "reject", status: 400, error: FIELD_MESSAGES.nameMissing };
+check(
+  "the holder's name sent as a list, a number or an object → 400",
+  [["www.example.com"], ["Maya Chen"], [], 5, true, { name: "Maya Chen" }].map((name) => decideIntake({ ...human, name })),
+  Array(6).fill(refusedForType)
+);
+check(
+  "a player's name sent as a list → 400",
+  decideIntake({ ...human, participants: [{ ...wizard.participants[0], name: ["www.example.com"] }] }),
+  refusedForType
+);
+check(
+  "a name sent as a list in a player's profile → 400",
+  decideIntake({ ...human, participantProfiles: { p1: { name: ["www.example.com"] } } }),
+  refusedForType
+);
+check(
+  "a name left out is accepted as before",
+  [undefined, null, ""].map((name) => decideIntake({ ...human, name }).action),
+  ["accept", "accept", "accept"]
+);
+
 // ─── Done ─────────────────────────────────────────────────────────────────────
 
 if (failures > 0) {

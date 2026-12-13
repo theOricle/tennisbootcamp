@@ -147,6 +147,7 @@ export function PlayerEditor({
             onClick={() => {
               setMode("idle");
               setError(null);
+              setNameProblem(null);
               setFullName(name);
               setBand(ageBand ?? "");
             }}

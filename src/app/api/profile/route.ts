@@ -38,10 +38,12 @@ export async function POST(req: NextRequest) {
     if (nameOnly && !fullName.trim()) return NextResponse.json({ ok: true });
     const result = await updateHolderContact(user.id, nameOnly ? { fullName } : { fullName, phone });
     if (!result.ok) {
+      // The save failed, not the name: a 400 here is about what was typed,
+      // and the set-password page stops on one before it sets the password.
       console.error("Profile save failed:", result.error);
       return NextResponse.json(
         { error: "Your changes weren't saved. Try again or email info@tennisbootcamp.ca." },
-        { status: 400 }
+        { status: 500 }
       );
     }
     return NextResponse.json({ ok: true });

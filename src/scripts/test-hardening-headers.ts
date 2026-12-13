@@ -20,7 +20,6 @@ import nextConfig, {
 } from "../../next.config";
 import {
   FIELD_MESSAGES,
-  anyNameHasWebAddress,
   nameHasWebAddress,
   nameRefusal,
   nameTooLong,
@@ -420,7 +419,8 @@ async function main() {
     const fine = ["St. John", "Mary-Ann", "J.R. O'Neil", "J. R. R. Tolkien", "A.J. Smith", "Maya Chen", "Jean-Luc Picard Jr.", "Dr. Ana María de la Cruz", "O’Brien", "Sam Reyes Sr.", "Zoë Müller", "X Æ A-12", "李小龙", "Ph.D. candidate Lee", "Mr. T"];
     check("www., :// and a bare domain are refused", refused.every(nameHasWebAddress), refused.filter((n) => !nameHasWebAddress(n)));
     check("real names with periods, hyphens and apostrophes pass", fine.every((n) => !nameHasWebAddress(n)), fine.filter(nameHasWebAddress));
-    check("what is not text names nothing", [undefined, null, 5, {}, ["www.x.com"]].every((v) => !nameHasWebAddress(v)));
+    check("the pattern reads text only", [undefined, null, 5, {}, ["www.x.com"]].every((v) => !nameHasWebAddress(v)));
+    check("…and the name check refuses what is not text, so no route can make a name of it; a name left out passes", [["www.x.com"], ["Maya Chen"], [], 5, 0, true, false, {}, { name: "Maya Chen" }].every((v) => nameRefusal(v) === FIELD_MESSAGES.nameMissing) && nameRefusal(undefined) === null && nameRefusal(null) === null && nameRefusal("") === null);
     const LINE = FIELD_MESSAGES.nameWebAddress;
     check("the line says what is wrong and the way out, in plain words", LINE === "A name can't include a web address. Type the name only, with a space after any period." && !/[—–!]| - /.test(LINE));
     check("the forms' name check answers it, after the missing-name line", requiredError("") === FIELD_MESSAGES.nameMissing && requiredError("Sam example.com") === LINE && requiredError("www.x.io", "Add the guardian's full name.") === LINE && requiredError("St. John") === null);
@@ -468,14 +468,14 @@ async function main() {
     check("…the route answers a refusal before the Sheet, the account or any email", intake.indexOf('if (decision.action === "reject") {') !== -1 && ["google.sheets(", "checkSubmissionLimit(", "resolveSubmissionParticipants(", "sendRecommendationEmail("].every((w) => intake.indexOf(w) > intake.indexOf('if (decision.action === "reject") {')));
 
     check("the sign-up routes read every typed name", JSON.stringify(signupTypedNames({ participantName: "a", accountName: "b", guardianName: "c", consentSignedName: "d", participants: [{ name: "e" }, null, "x", { name: 5 }] }).map((v) => v ?? null)) === JSON.stringify(["a", "b", "c", "d", "e", null, null, 5]));
-    check("…and any one with a web address refuses the request", anyNameHasWebAddress(signupTypedNames({ participantName: "Leo", guardianName: "www.example.com" })) && anyNameHasWebAddress(signupTypedNames({ participants: [{ name: "Leo" }, { name: "leo.example.com" }] })) && anyNameHasWebAddress(signupTypedNames({ consentSignedName: "https://x.io" })) && anyNameHasWebAddress(signupTypedNames({ accountName: "x.io" })) && !anyNameHasWebAddress(signupTypedNames({ participantName: "J.R. O'Neil", guardianName: "Mary-Ann St. John", participants: [{ name: "St. John" }] })) && !anyNameHasWebAddress(signupTypedNames(null)));
+    check("…and any one with a web address refuses the request", namesRefusal(signupTypedNames({ participantName: "Leo", guardianName: "www.example.com" })) === LINE && namesRefusal(signupTypedNames({ participants: [{ name: "Leo" }, { name: "leo.example.com" }] })) === LINE && namesRefusal(signupTypedNames({ consentSignedName: "https://x.io" })) === LINE && namesRefusal(signupTypedNames({ accountName: "x.io" })) === LINE && namesRefusal(signupTypedNames({ participantName: "J.R. O'Neil", guardianName: "Mary-Ann St. John", participants: [{ name: "St. John" }] })) === null && namesRefusal(signupTypedNames(null)) === null);
     for (const [file, arg] of [["src/app/api/enroll/route.ts", "body"], ["src/app/api/checkout/route.ts", "enrollmentMeta"], ["src/app/api/enroll/etransfer/route.ts", "enrollmentMeta"]] as const) {
       const src = code(file);
       const at = src.indexOf(`const nameRefused = namesRefusal(signupTypedNames(${arg}));\n    if (nameRefused) {\n      return NextResponse.json({ error: nameRefused }, { status: 400 });`);
       check(`${file}: refuses it with a 400 before the gate, a hold or a row`, at !== -1 && ["resolveEnrollGate(", "checkSubmissionLimit("].every((w) => src.indexOf(w) > at));
     }
     const book = code("src/app/api/assessment/book/route.ts");
-    const bookAt = book.indexOf("const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);\n    if (nameRefused) {\n      return NextResponse.json({ error: nameRefused }, { status: 400 });");
+    const bookAt = book.indexOf("const nameRefused = namesRefusal([body.name, (body.participant as { name?: unknown } | null | undefined)?.name]);\n    if (nameRefused) {\n      return NextResponse.json({ error: nameRefused }, { status: 400 });");
     check("the booking route refuses it before a player is looked up or a booking made", bookAt !== -1 && ["resolveSubmissionParticipant(", "checkSubmissionLimit(", "createCheckoutSession"].every((w) => book.indexOf(w) === -1 || book.indexOf(w) > bookAt) && book.indexOf("checkBot(body)") < bookAt);
     const people = code("src/app/api/participants/route.ts");
     const ASK = "const nameRefused = nameRefusal(body.fullName);\n    if (nameRefused) return NextResponse.json({ error: nameRefused }, { status: 400 });";
@@ -499,7 +499,7 @@ async function main() {
     const longRefusals = long.map(nameRefusal);
     check("…and each is refused for its length, without the pattern reading it", longRefusals.every((r) => r === FIELD_MESSAGES.nameTooLong) && performance.now() - startedRefusal < 1000);
     const TOO_LONG = FIELD_MESSAGES.nameTooLong;
-    check("a name is 120 characters at most, the length the site already kept", PARTICIPANT_NAME_MAX === 120 && TOO_LONG === "Keep the name to 120 characters or fewer." && nameRefusal("a".repeat(120)) === null && nameRefusal("a".repeat(121)) === TOO_LONG && nameRefusal(` ${"a".repeat(120)} `) === null && nameRefusal("Sam example.com") === LINE && nameRefusal("J.R. O'Neil") === null && [undefined, null, 5, {}].every((v) => nameRefusal(v) === null));
+    check("a name is 120 characters at most, the length the site already kept", PARTICIPANT_NAME_MAX === 120 && TOO_LONG === "Keep the name to 120 characters or fewer." && nameRefusal("a".repeat(120)) === null && nameRefusal("a".repeat(121)) === TOO_LONG && nameRefusal(` ${"a".repeat(120)} `) === null && nameRefusal("Sam example.com") === LINE && nameRefusal("J.R. O'Neil") === null);
     check("the first refusal among several names is the answer", namesRefusal(["Leo", "a".repeat(121), "x.io"]) === TOO_LONG && namesRefusal(["Leo", "x.io"]) === LINE && namesRefusal(["Leo", undefined, "St. John"]) === null && namesRefusal(signupTypedNames({ participants: [{ name: "a".repeat(500) }] })) === TOO_LONG && namesRefusal(signupTypedNames({ consentSignedName: "a".repeat(121) })) === TOO_LONG);
     check("the forms' name check answers it too", requiredError("a".repeat(121)) === TOO_LONG);
     // The quiz refuses a long name too, wherever it is typed, and never cuts it.
@@ -516,11 +516,13 @@ async function main() {
     const longest = decideIntake({ ...wizard, name: ` ${"a".repeat(PARTICIPANT_NAME_MAX)} ` });
     check("…and keeps one of exactly 120 whole", longest.action === "accept" && longest.body.name === "a".repeat(PARTICIPANT_NAME_MAX));
     const users = ["src/lib/intakeGuard.ts", "src/app/api/assessment/book/route.ts", "src/app/api/enroll/route.ts", "src/app/api/checkout/route.ts", "src/app/api/enroll/etransfer/route.ts", "src/app/api/participants/route.ts", "src/app/api/profile/route.ts"];
-    check("every route that checks a name asks the one helper that weighs the length first, and none runs the pattern itself", users.every((f) => /\bnames?Refusal\(/.test(code(f)) && !/nameHasWebAddress|anyNameHasWebAddress/.test(code(f))), users.filter((f) => /nameHasWebAddress|anyNameHasWebAddress/.test(code(f))));
+    check("every route that checks a name asks the one helper that weighs the length first, and none runs the pattern itself", users.every((f) => /\bnames?Refusal\(/.test(code(f)) && !/nameHasWebAddress/.test(code(f))), users.filter((f) => /nameHasWebAddress/.test(code(f))));
     const booking = code("src/app/api/assessment/book/route.ts");
     check("…and the booking route hands it the whole name, never one cut to fit", !/TEXT_LIMITS\.name/.test(booking) && booking.includes('const name = String(body.name ?? "").trim();') && booking.includes('name: typeof p.name === "string" ? p.name.trim() : p.name,'));
     const forms = ["src/components/participants/WhoIsThisFor.tsx", "src/app/profile/PlayerEditor.tsx", "src/app/profile/ProfileForm.tsx", "src/app/intake/page.tsx", "src/app/assessment/book/page.tsx", "src/app/enroll/[cohortId]/EnrollWizard.tsx", "src/app/set-password/page.tsx"];
     check("every form weighs a name the same way in the browser, length and web address together", forms.every((f) => /\b(nameRefusal|requiredError)\(/.test(code(f)) && !/nameHasWebAddress/.test(code(f))), forms.filter((f) => /nameHasWebAddress/.test(code(f))));
+    const editor = code("src/app/profile/PlayerEditor.tsx");
+    check("…and Cancel takes a refused name's line away with the name", editor.includes("setError(null);\n              setNameProblem(null);\n              setFullName(name);"));
     const helper = code("src/lib/formValidation.ts");
     const helperBody = helper.slice(helper.indexOf("export function nameRefusal("), helper.indexOf("export function namesRefusal("));
     check("…the helper weighs the length before the pattern", helperBody.indexOf("if (nameTooLong(value)) return FIELD_MESSAGES.nameTooLong;") !== -1 && helperBody.indexOf("nameTooLong(value)") < helperBody.indexOf("nameHasWebAddress(") && nameTooLong("a".repeat(121)) && !nameTooLong("a".repeat(120)) && !nameTooLong(5));
@@ -627,6 +629,21 @@ async function main() {
     check("the send module raises the error without the recipient", emailSrc.includes('throw new EmailSendError("RESEND_API_KEY is not set");') && emailSrc.includes("throw new EmailSendError(formatResendError(error));") && !/EmailSendError\(params\.to/.test(emailSrc));
     const actions = code("src/lib/cohortActions.ts");
     check("the cohort actions log a failed email by the error's name and reason, never the address", ['console.error("Invite email failed:", emailFailureForLog(err));', 'console.error("Payment receipt email failed (non-blocking):", emailFailureForLog(err));', 'console.error("E-transfer instructions email failed (non-blocking):", emailFailureForLog(err))', 'console.error("Confirmed email failed (non-blocking):", emailFailureForLog(err))', 'console.error("Cancellation email failed (non-blocking):", emailFailureForLog(err))'].every((l) => actions.includes(l)));
+
+    // Another service's answer can repeat the address or the name it was
+    // sent, so a call it refused is logged by its status alone.
+    const live = { fetch: globalThis.fetch, key: process.env.MAILERLITE_API_KEY, error: console.error };
+    const logged: string[] = [];
+    process.env.MAILERLITE_API_KEY = "sample";
+    globalThis.fetch = async () => new Response(JSON.stringify({ message: "sam.reyes@example.com (Sam Reyes) is not valid." }), { status: 422 });
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    await (await import("../lib/mailerlite")).subscribeToMailerLite("sam.reyes@example.com", "Sam Reyes");
+    Object.assign(console, { error: live.error });
+    globalThis.fetch = live.fetch;
+    if (live.key === undefined) delete process.env.MAILERLITE_API_KEY;
+    else process.env.MAILERLITE_API_KEY = live.key;
+    check("a newsletter sign-up the service refuses is logged by its status alone", logged.length === 1 && logged[0] === "MailerLite subscribe failed (422)", logged);
+    check("…and so is a sign-in link that could not be made", code("src/lib/supabase/enrollmentActions.ts").includes('console.error("Failed to generate activation link (status", magicError?.status ?? "n/a", ")");') && !/console\.\w+\([^;]*magicError\?\.message/.test(code("src/lib/supabase/enrollmentActions.ts")));
   }
 
   // ── 8. The admin fields left over ──────────────────────────────────────────
@@ -655,6 +672,7 @@ async function main() {
     const sql = read("supabase/migrations/0017_cohorts_read_open_or_own.sql");
     check("0017's header says what a signed-out read gets: a permission error, before and after", /signed-out visitors \(the anon role has no read rule\s+-- of its own on either table, and a read by it ends in a permission error\s+-- from is_admin\(\)/.test(sql) && !/reads nothing, as before/.test(sql));
     const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
+    check("the test that runs every route with such a name is in npm test", scripts.test.split(" && npx tsx src/scripts/test-name-refusals.ts").length === 2);
     check("this file runs in npm test, last, and nowhere else", scripts.test.endsWith(" && npx tsx src/scripts/test-hardening-headers.ts") && scripts.test.split("test-hardening-headers").length === 2 && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
   }
 

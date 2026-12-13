@@ -73,10 +73,11 @@ export async function POST(req: NextRequest) {
         selfLevel: cleanText(p.selfLevel, TEXT_LIMITS.short),
       };
     }
-    // A name that is too long or carries a web address is refused before
-    // anything is read or written (backlog #83), with the line the form
-    // shows under the field.
-    const nameRefused = namesRefusal([name, (body.participant as { name?: unknown } | null | undefined)?.name]);
+    // A name that is too long, carries a web address or is not text is
+    // refused before anything is read or written (backlog #83), with the
+    // line the form shows under the field. The name is weighed as it was
+    // sent, not the text made of it above.
+    const nameRefused = namesRefusal([body.name, (body.participant as { name?: unknown } | null | undefined)?.name]);
     if (nameRefused) {
       return NextResponse.json({ error: nameRefused }, { status: 400 });
     }

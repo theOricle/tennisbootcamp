@@ -178,7 +178,9 @@ export async function PATCH(req: NextRequest) {
     const nameRefused = nameRefusal(body.fullName);
     if (nameRefused) return NextResponse.json({ error: nameRefused }, { status: 400 });
     const result = await updateParticipantDetails(account.id, id, {
-      fullName: typeof body.fullName === "string" ? body.fullName.slice(0, NAME_MAX) : undefined,
+      // Whole: updateParticipantDetails trims it, and a cut before the trim
+      // would count the spaces around a name as part of its length.
+      fullName: typeof body.fullName === "string" ? body.fullName : undefined,
       ageBand: body.ageBand,
     });
     if (!result.ok) {

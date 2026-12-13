@@ -58,7 +58,7 @@ export const FIELD_MESSAGES = {
  * each into a link, so a name could put one into an email we sign. Names
  * with a period, a hyphen or an apostrophe pass ("St. John", "Mary-Ann",
  * "J.R. O'Neil"): a period followed by a space, or by one letter, is no
- * domain. Anything that is not text names nothing and passes.
+ * domain. It reads text only; nameRefusal refuses anything else first.
  */
 export function nameHasWebAddress(value: unknown): boolean {
   if (typeof value !== "string") return false;
@@ -69,12 +69,17 @@ export function nameHasWebAddress(value: unknown): boolean {
 
 /**
  * Null when a typed name can be kept, else the line to show (backlog #83):
- * longer than a name may be, or carrying a web address. The length is
- * weighed first, so the pattern never reads more than a name's worth of
- * text. Anything that is not text names nothing and passes.
+ * sent as something other than text, longer than a name may be, or carrying
+ * a web address. A list, a number or an object is refused, never passed on
+ * as "no name": a route that then made text of it (`String(["www.…"])`)
+ * would keep a name none of these checks had read. A field left out
+ * (undefined or null) passes; whether a name is needed is the caller's
+ * question. The length is weighed before the pattern, so the pattern never
+ * reads more than a name's worth of text.
  */
 export function nameRefusal(value: unknown): string | null {
-  if (typeof value !== "string") return null;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return FIELD_MESSAGES.nameMissing;
   if (nameTooLong(value)) return FIELD_MESSAGES.nameTooLong;
   return nameHasWebAddress(value) ? FIELD_MESSAGES.nameWebAddress : null;
 }
@@ -93,16 +98,12 @@ export function namesRefusal(names: readonly unknown[]): string | null {
   return null;
 }
 
-/** True when any of these typed names carries a web address. */
-export function anyNameHasWebAddress(names: readonly unknown[]): boolean {
-  return names.some(nameHasWebAddress);
-}
-
 /**
  * Every name a sign-up request types (the enroll, checkout and e-transfer
  * routes): the player's, each listed player's, the account holder's, the
- * guardian's and the signature. Read loosely: a field that is missing or is
- * not text adds nothing.
+ * guardian's and the signature. Each comes back exactly as it was sent, so
+ * namesRefusal sees one that is not text and refuses it; a field left out
+ * adds nothing.
  */
 export function signupTypedNames(body: unknown): unknown[] {
   if (typeof body !== "object" || body === null) return [];
