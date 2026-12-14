@@ -114,7 +114,7 @@ export function ProgramViewerPanel({
           ? "Your players are on our list — keep their availability current."
           : "You're on our list — keep your availability current."}
       </p>
-      <p className="mt-1 text-base text-white/70 md:text-sm">
+      <p className="mt-1 text-pretty text-base text-white/70 md:text-sm">
         Our coaches place every player by level and schedule. There is nothing else you need to do.
       </p>
       {span && ranked.length > 0 && (

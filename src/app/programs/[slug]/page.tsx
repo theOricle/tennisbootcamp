@@ -264,8 +264,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               <PlaceLine key={placeKey(place)} place={place} mapLink className="mt-4" />
             ))}
 
-            {/* At most about 65 characters a line (backlog #76). */}
-            <p className={`mt-5 max-w-md text-base leading-relaxed text-white/75 ${fromMd}`.trim()}>
+            {/* At most about 65 characters a line; text-pretty, here and on
+                the page's other body text, keeps a last line from holding
+                one word (backlog #76). */}
+            <p className={`mt-5 max-w-md text-pretty text-base leading-relaxed text-white/75 ${fromMd}`.trim()}>
               {program.longDescription}
             </p>
           </div>
@@ -278,7 +280,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               </p>
             )}
             {priceLine && (
-              <p className="mt-3 text-base text-white md:text-sm">{priceLine}</p>
+              <p className="mt-3 text-pretty text-base text-white md:text-sm">{priceLine}</p>
             )}
             {nextStart && (
               <p className="mt-3 text-sm font-semibold text-[#B4E655]">
@@ -409,7 +411,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               <h2 className="text-xl font-semibold text-white">What&apos;s included</h2>
               <ul className="mt-4 grid gap-2 sm:grid-cols-2">
                 {program.includes.map((item) => (
-                  <li key={item} className="flex items-start gap-2.5 text-base text-white/80 md:text-sm">
+                  <li key={item} className="flex items-start gap-2.5 text-pretty text-base text-white/80 md:text-sm">
                     <svg
                       className="mt-1 h-4 w-4 shrink-0 text-[#B4E655] md:mt-0.5"
                       fill="none"
@@ -444,10 +446,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   </span>
                 </p>
                 {program.levelNote && (
-                  <p className="mt-2 text-base leading-relaxed text-white/70 md:text-sm">{program.levelNote}.</p>
+                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm">{program.levelNote}.</p>
                 )}
                 {!program.comingSoon && (
-                  <p className="mt-2 text-base leading-relaxed text-white/70 md:text-sm">
+                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm">
                     {arranged
                       ? "Our coaches place every player on the ladder, from the quiz or on court."
                       : "Every group trains at one level, and your coach confirms yours on court in week one."}
@@ -485,7 +487,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               <ViewerSwap
                 guest={null}
                 member={
-                  <p className="mb-6 max-w-lg text-base leading-relaxed text-white/60 md:text-sm">
+                  <p className="mb-6 max-w-lg text-pretty text-base leading-relaxed text-white/60 md:text-sm">
                     You&apos;re on our list: our coaches place you in a group by level
                     and schedule, and your group, dates and price land on your dashboard.
                   </p>
@@ -510,10 +512,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
 
         {/* The page closes on the main action, not a newsletter box (audit
             M13) — for a visitor: the button goes to this page's group list
-            where it has one, and the side line to this program's quiz; its
+            where it has one, and the side line to this program's quiz, 16px
+            on a phone as every sentence on this page is (backlog #76); its
             line says groups are open only while one of them is (backlog
-            #115). Its side line is 16px on a phone, as every sentence on
-            this page is (backlog #76). A signed-in holder is on our list already (audit M32);
+            #115). A signed-in holder is on our list already (audit M32);
             their next step sits in the panel. A program booked by
             arrangement closes on its own ask instead, for everyone, never
             on group bootcamps (backlog #115): its address links to the same

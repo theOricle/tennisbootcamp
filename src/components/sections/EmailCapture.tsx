@@ -182,7 +182,7 @@ export function EmailCapture({ source, variant = "band" }: EmailCaptureProps) {
           <h2 id={titleId} className="text-balance text-lg font-semibold tracking-tight text-white">
             Be first to know when a new cohort opens
           </h2>
-          <p className="mt-1 text-base text-white/70 md:text-sm">
+          <p className="mt-1 text-pretty text-base text-white/70 md:text-sm">
             Leave your email and we&apos;ll tell you when one opens.
           </p>
         </div>
