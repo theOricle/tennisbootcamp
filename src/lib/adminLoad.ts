@@ -9,6 +9,8 @@
 // share it. `fetchImpl` is the browser's fetch on the pages and a stand-in in
 // the tests.
 
+import { placesFrom } from "@/lib/placeChoices";
+
 /** Why a read gave nothing to show. */
 export type LoadProblem =
   /** The admin sign-in has ended (401 or 403): Retry cannot work, signing in again can. */
@@ -52,18 +54,23 @@ export async function adminRead<T>(
   }
 }
 
+/** The cohorts page's read: its rows, with the places the new-group form lists (backlog #72), or the problem. */
+export type CohortListResult<T> = { ok: true; data: T[]; places: string[] } | { ok: false; problem: LoadProblem };
+
 /**
  * The cohorts list, read once: its rows, or why there are none to show. The
  * list route answers `dbReady: false` for any read it could not make (and
  * with no database configured): that is a failed read, never an empty list.
  */
-export async function loadCohortList<T>(fetchImpl?: FetchLike): Promise<LoadResult<T[]>> {
-  const result = await adminRead<{ cohorts?: T[]; dbReady?: boolean }>(
+export async function loadCohortList<T>(fetchImpl?: FetchLike): Promise<CohortListResult<T>> {
+  const result = await adminRead<{ cohorts?: T[]; dbReady?: boolean; places?: unknown }>(
     "/api/admin/cohorts",
     fetchImpl,
     (d) => d.dbReady === true
   );
-  return result.ok ? { ok: true, data: result.data.cohorts ?? [] } : result;
+  return result.ok
+    ? { ok: true, data: result.data.cohorts ?? [], places: placesFrom(result.data.places) }
+    : result;
 }
 
 /** What a list shows after a read: the new rows, or the ones already on screen when it failed. */

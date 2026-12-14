@@ -32,6 +32,7 @@ import {
   OPEN_LINE,
   PRIVATE_LINE,
   openingControl,
+  seatHeldOrPaid,
   type OpeningControl,
   type OpeningMove,
 } from "@/lib/cohortOpening";
@@ -42,6 +43,7 @@ import {
   matchSignupLine,
 } from "@/lib/paidSeats";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { CohortLocation } from "@/components/admin/CohortLocation";
 import { PaymentFlags } from "@/components/admin/PaymentFlags";
 import {
   CREDIT_HELD_BY_PAYMENT_LINE,
@@ -55,6 +57,7 @@ import {
   type PaymentFlag,
 } from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
+import { placesFrom } from "@/lib/placeChoices";
 
 type PaymentMode = "card" | "etransfer";
 
@@ -111,6 +114,8 @@ type Detail = {
   payments?: PaymentRow[];
   /** Payments that need a look (backlog #108); empty until migration 0015 runs. */
   flags?: PaymentFlag[];
+  /** The places "Change location" lists (backlog #72). */
+  places?: string[];
 };
 
 const inputClass =
@@ -1210,6 +1215,16 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
     enrollmentStatuses: (detail.payments ?? []).map((p) => p.status),
     sheetPaidRows: null,
   });
+  // Does anyone hold a spot, or has anyone paid for one, on the same
+  // records? Then a new place comes with the line that says who to tell
+  // (backlog #72).
+  const spotTaken =
+    paidCount > 0 ||
+    seatHeldOrPaid({
+      inviteStatuses: invites.map((i) => i.status),
+      enrollmentStatuses: (detail.payments ?? []).map((p) => p.status),
+      sheetPaidRows: null,
+    });
   const paidPlayers = detail.paidPlayers ?? [];
   const selected = pool
     .filter((p) => ticked.has(p.id))
@@ -1230,6 +1245,12 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
         </p>
         {/* Read-only, beside the price: this page edits no price, weeks or class days. */}
         {perClass && <p className="mt-0.5 text-xs tabular-nums text-white/60">{perClassLine(perClass)}</p>}
+        <CohortLocation
+          cohort={cohort}
+          places={placesFrom(detail.places)}
+          spotTaken={spotTaken}
+          onSaved={refresh}
+        />
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <TierRangeBadges levelMin={cohort.levelMin} levelMax={cohort.levelMax} />
           <span className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-semibold text-white/80">

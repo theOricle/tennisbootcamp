@@ -79,10 +79,10 @@ export const PLACE_GROUPS_LABEL = "What runs here";
 export const UNSET_PLACE_GROUPS_LABEL = "Groups with no location yet";
 
 /**
- * The club a block's location note names (cohorts.location_label, "Location
- * note" in admin), by id or by name, or null. Never a default club (owner,
- * 2026-11-30): a note that names no club on the list names none, and so
- * does no note.
+ * The club a block's location note names (cohorts.location_label, "Location"
+ * in admin: a place picked from a list or typed, src/lib/placeChoices.ts), by
+ * id or by name, or null. Never a default club (owner, 2026-11-30): a note
+ * that names no club on the list names none, and so does no note.
  */
 export function locationForCohort(cohort: Pick<Cohort, "locationId">): TrainingLocation | null {
   const note = (cohort.locationId ?? "").trim().toLowerCase();
