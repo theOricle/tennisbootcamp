@@ -972,11 +972,19 @@ async function budgetChecks() {
   await settleErrorReports();
   check("25 server errors in a minute: 20 leave, and a browser report still does", sent.length === 21 && sources().endsWith("server,browser"), `${sent.length}`);
   let reads = 0;
-  const unread = new Error("one more");
-  for (const field of ["message", "stack"]) Object.defineProperty(unread, field, { get: () => `read ${(reads += 1)}` });
-  reportRequestError(unread, "/programs/page");
+  const unread: object[] = [new Error("one more"), { message: "one more" }];
+  for (const error of unread) {
+    for (const field of ["message", "stack"]) Object.defineProperty(error, field, { get: () => `read ${(reads += 1)}` });
+  }
+  // Counted from here on: to replace an Error's stack, Node 20 writes it first, and reads the message for that.
+  reads = 0;
+  for (const error of unread) reportRequestError(error, "/programs/page");
   await settleErrorReports();
   check("with the minute used up, the next error is not even read", reads === 0 && sent.length === 21, `${reads} reads`);
+  now += 61_000;
+  for (const error of unread) reportRequestError(error, "/programs/page");
+  await settleErrorReports();
+  check("…and a minute later it is", reads > 0 && sent.length === 23, `${reads} reads, ${sent.length}`);
 
   await fresh();
   keyOn();
