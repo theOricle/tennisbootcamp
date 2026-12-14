@@ -6,6 +6,7 @@ import { placeForCohort, placeName } from "@/content/locations";
 import { PinIcon } from "@/components/locations/LocationLine";
 import { LocationField, newLocationId } from "@/components/admin/LocationField";
 import { LiveStatus } from "@/components/ui/Input";
+import { FOCUS_RING } from "@/components/ui/focus";
 import {
   CHANGE_LOCATION,
   GROUP_NOT_DECIDED,
@@ -28,8 +29,8 @@ const FIELD_ID = "cohort-location";
 const CHANGE_ID = "cohort-location-change";
 const SAVE_ID = "cohort-location-save";
 
-const QUIET_BUTTON =
-  "min-h-[44px] rounded-full border border-white/20 px-4 text-sm font-semibold text-white/70 transition hover:border-[#B4E655]/50 hover:text-white";
+const QUIET_BUTTON = `min-h-[44px] rounded-full border border-white/20 px-4 text-sm font-semibold text-white/70 transition hover:border-[#B4E655]/50 hover:text-white disabled:opacity-40 ${FOCUS_RING}`;
+const LIME_BUTTON = `min-h-[44px] flex-1 rounded-full bg-[#B4E655] px-4 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40 ${FOCUS_RING}`;
 
 export function CohortLocation({
   cohort,
@@ -114,7 +115,7 @@ export function CohortLocation({
 
   return (
     <div className="mt-2 space-y-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <p className={`flex min-w-0 items-start gap-2 text-sm ${place.kind === "unset" ? "text-white/60" : "text-white"}`}>
           <PinIcon className="mt-0.5 h-4 w-4 shrink-0 text-[#B4E655]" />
           <span className="min-w-0 break-words">
@@ -147,20 +148,10 @@ export function CohortLocation({
             </p>
           )}
           <div className="flex gap-2">
-            <button
-              id={SAVE_ID}
-              type="submit"
-              disabled={busy}
-              className="min-h-[44px] flex-1 rounded-full bg-[#B4E655] px-4 py-2 text-sm font-semibold text-[#061427] transition hover:brightness-110 disabled:opacity-40"
-            >
+            <button id={SAVE_ID} type="submit" disabled={busy} className={LIME_BUTTON}>
               {busy ? "Saving…" : "Save"}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={close}
-              className="min-h-[44px] rounded-full border border-white/20 px-4 py-2 text-sm font-semibold text-white/70 hover:text-white disabled:opacity-40"
-            >
+            <button type="button" disabled={busy} onClick={close} className={QUIET_BUTTON}>
               Cancel
             </button>
           </div>

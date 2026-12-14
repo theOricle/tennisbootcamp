@@ -22,7 +22,7 @@
 
 import "./stub-server-only";
 import { rowsOf, setReadFailure, setTables } from "./stub-seat-db";
-import { failPlaces, mail, refreshed, setSignedIn, tablesRead } from "./stub-admin-routes";
+import { createServiceClient, failPlaces, mail, refreshed, setSignedIn, tablesRead } from "./stub-admin-routes";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement, type ReactElement } from "react";
@@ -304,7 +304,20 @@ async function main() {
   setReadFailure((table) => (table === "assessment_blocks" ? { code: "57014", message: "stand-in: statement timeout" } : null));
   const halfRead = await quiet(() => listPlaces());
   setReadFailure(null);
-  check("one table alone can't be read: the clubs and the other table's places", same(halfRead, [CLUB, PARK]), halfRead);
+  const db = createServiceClient();
+  const cutOff = await quiet(() =>
+    listPlaces({
+      from: (table) => {
+        if (table === "assessment_blocks") throw new Error("stand-in: the connection dropped");
+        return db.from(table);
+      },
+    })
+  );
+  check(
+    "one table alone can't be read, refused or cut off: the clubs and the other table's places",
+    [halfRead, cutOff].every((list) => same(list, [CLUB, PARK])),
+    [halfRead, cutOff]
+  );
   const before = JSON.stringify([rowsOf("cohorts"), rowsOf("assessment_blocks")]);
   await listPlaces();
   check("reading the list writes nothing", JSON.stringify([rowsOf("cohorts"), rowsOf("assessment_blocks")]) === before);

@@ -1245,12 +1245,6 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
         </p>
         {/* Read-only, beside the price: this page edits no price, weeks or class days. */}
         {perClass && <p className="mt-0.5 text-xs tabular-nums text-white/60">{perClassLine(perClass)}</p>}
-        <CohortLocation
-          cohort={cohort}
-          places={placesFrom(detail.places)}
-          spotTaken={spotTaken}
-          onSaved={refresh}
-        />
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <TierRangeBadges levelMin={cohort.levelMin} levelMax={cohort.levelMax} />
           <span className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-semibold text-white/80">
@@ -1260,6 +1254,13 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
             {paidCount}/{cohort.capacityMin} paid to run
           </span>
         </div>
+        {/* Last in the header, so the open field and the line after a save push no other fact down. */}
+        <CohortLocation
+          cohort={cohort}
+          places={placesFrom(detail.places)}
+          spotTaken={spotTaken}
+          onSaved={refresh}
+        />
       </header>
 
       {cohort.creditFollowup && (
