@@ -1106,9 +1106,15 @@ function IntakePageInner() {
   // ── Wizard ────────────────────────────────────────────────────────────────
   return (
     <main className="min-h-screen bg-[#061427] text-white">
-      <div className="mx-auto max-w-2xl px-6 pt-6 md:py-14">
+      {/* Step 1 has to fit its first screen: on a phone the bar at the bottom
+          never cuts "+ Add another person" in half (it clears the button at
+          390×844 by 6px), and at 1440×900 Next is on the first screen. The
+          room comes from above the card, where a 44px "← Home" already stands
+          clear of the header. Any line, gap or field added to step 1 moves
+          both: look again at those sizes, and at 375×667. */}
+      <div className="mx-auto max-w-2xl px-6 pt-2 md:pb-14 md:pt-6">
         {/* Top bar */}
-        <div className="mb-4 flex items-center justify-between md:mb-8">
+        <div className="mb-4 flex items-center justify-between">
           <TextLink href="/">← Home</TextLink>
           <p className="text-sm text-white/70" aria-hidden="true">
             Step {stepIndex + 1} of {steps.length}
@@ -1197,7 +1203,7 @@ function IntakePageInner() {
                     id={CONTACT_IDS.name}
                     type="text"
                     autoComplete="name"
-                    required
+                    aria-required="true"
                     value={form.name ?? ""}
                     onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))}
                     onBlur={(e) => revealOnBlur(CONTACT_IDS.name, e.target.value)}
@@ -1216,7 +1222,7 @@ function IntakePageInner() {
                     type="tel"
                     inputMode="tel"
                     autoComplete="tel"
-                    required
+                    aria-required="true"
                     value={form.phone ?? ""}
                     onChange={(e) => setForm((s) => ({ ...s, phone: e.target.value }))}
                     onBlur={(e) => revealOnBlur(CONTACT_IDS.phone, e.target.value)}
@@ -1235,7 +1241,7 @@ function IntakePageInner() {
                     type="email"
                     inputMode="email"
                     autoComplete="email"
-                    required
+                    aria-required="true"
                     value={form.email ?? ""}
                     onChange={(e) => setForm((s) => ({ ...s, email: e.target.value }))}
                     onBlur={(e) => revealOnBlur(CONTACT_IDS.email, e.target.value)}

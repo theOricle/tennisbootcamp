@@ -33,6 +33,7 @@ import { TrackedLink } from "@/components/ui/TrackedButton";
 import { INLINE_LIME_LINK, PADDED_INLINE_LINK, QuizSideLine } from "@/components/ui/MainAction";
 import { QuizSwap } from "@/components/quiz/QuizSwap";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { Select } from "@/components/ui/Select";
 import { ArrangedGroupRow, ProgramGroupCard } from "./ProgramGroupCard";
 
 // The /programs catalog (owner, 2026-10-12; the simpler page, owner-approved
@@ -76,28 +77,9 @@ export type ProgramCatalogProps = {
   levels?: ReactNode;
 };
 
-// A dropdown shows its chosen value whole. On phones Age and Level share a
-// row, so the padding and the chevron's room are tighter there, and the
-// value is 14px below 375 wide and 16px from 375 (the width iPhones start
-// at, where anything smaller makes Safari zoom the page on a tap). A value
-// that still cannot fit (the location on the narrowest phones) ends in an
-// ellipsis, never a sliced letter.
-const SELECT_CLASS =
-  "min-h-[44px] w-full appearance-none truncate rounded-full border border-white/35 bg-[#061427] py-2 pl-3 pr-7 text-sm text-white " +
-  `hover:border-white/50 min-[375px]:text-base md:pl-4 md:pr-10 md:text-[15px] ${FOCUS_RING}`;
-const CHEVRON =
-  "pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/60 md:right-4";
 const FIELD_LABEL = "mb-1.5 block text-[13px] text-white/70";
 const SECTION_TITLE = "text-[22px] font-semibold leading-tight tracking-tight text-white";
 const GROUP_GRID = "mt-3.5 grid gap-3 md:grid-cols-3 md:gap-4";
-
-function Chevron() {
-  return (
-    <svg aria-hidden="true" className={CHEVRON} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.75}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M4 6l4 4 4-4" />
-    </svg>
-  );
-}
 
 // The row with the Location dropdown: the location on a row of its own on
 // phones, all three in one row from md. Without it (no open block names a
@@ -108,9 +90,10 @@ const FILTERS_WITHOUT_LOCATION =
   "mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:max-w-[480px] md:grid-cols-2 md:gap-4";
 
 /**
- * The labelled dropdowns. On phones the Level column is the wider of the two
- * under the location (11 to 14), so the longest level and the longest age
- * band both show whole. The Location dropdown offers every location, then
+ * The labelled dropdowns, the forms' own (Select), in its tight fit: on
+ * phones Age and Level share a row. The Level column is the wider of the two
+ * there (11 to 14), so the longest level and the longest age band both show
+ * whole. The Location dropdown offers every location, then
  * each club an open block names (`offered`, catalogLocations), and is not
  * drawn while there is none.
  */
@@ -134,74 +117,65 @@ function Filters({
           <label htmlFor={locationId} className={FIELD_LABEL}>
             Location
           </label>
-          <div className="relative">
-            <select
-              id={locationId}
-              value={query.location?.id ?? ""}
-              onChange={(e) => onChange({ ...query, location: locationQueryFor(e.target.value) })}
-              className={SELECT_CLASS}
-            >
-              <option value="">All locations</option>
-              {offered.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} · {l.locality}
-                </option>
-              ))}
-            </select>
-            <Chevron />
-          </div>
+          <Select
+            id={locationId}
+            tight
+            value={query.location?.id ?? ""}
+            onChange={(e) => onChange({ ...query, location: locationQueryFor(e.target.value) })}
+          >
+            <option value="">All locations</option>
+            {offered.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name} · {l.locality}
+              </option>
+            ))}
+          </Select>
         </div>
       )}
       <div className="min-w-0">
         <label htmlFor={ageId} className={FIELD_LABEL}>
           Player&apos;s age
         </label>
-        <div className="relative">
-          <select
-            id={ageId}
-            value={query.age?.value ?? ""}
-            onChange={(e) => onChange({ ...query, age: ageQueryFor(e.target.value) })}
-            className={SELECT_CLASS}
-          >
-            <option value="">Any age</option>
-            <optgroup label="Age group">
-              {Object.values(AGE_BAND_QUERIES).map((a) => (
-                <option key={a.value} value={a.value}>
-                  {a.label}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Exact age">
-              {EXACT_AGES.map((age) => (
-                <option key={age} value={String(age)}>
-                  {exactAgeQuery(age)?.label ?? age}
-                </option>
-              ))}
-            </optgroup>
-          </select>
-          <Chevron />
-        </div>
+        <Select
+          id={ageId}
+          tight
+          value={query.age?.value ?? ""}
+          onChange={(e) => onChange({ ...query, age: ageQueryFor(e.target.value) })}
+        >
+          <option value="">Any age</option>
+          <optgroup label="Age group">
+            {Object.values(AGE_BAND_QUERIES).map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Exact age">
+            {EXACT_AGES.map((age) => (
+              <option key={age} value={String(age)}>
+                {exactAgeQuery(age)?.label ?? age}
+              </option>
+            ))}
+          </optgroup>
+        </Select>
       </div>
       <div className="min-w-0">
         <label htmlFor={levelId} className={FIELD_LABEL}>
           Level
         </label>
-        <div className="relative">
-          <select
-            id={levelId}
-            value={query.tier?.slug ?? ""}
-            onChange={(e) => onChange({ ...query, tier: tierQueryFor(e.target.value) })}
-            className={SELECT_CLASS}
-          >
-            <option value="">Any level</option>
-            {TIERS.map((t) => (
-              <option key={t.id} value={t.slug}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-          <Chevron />
-        </div>
+        <Select
+          id={levelId}
+          tight
+          value={query.tier?.slug ?? ""}
+          onChange={(e) => onChange({ ...query, tier: tierQueryFor(e.target.value) })}
+        >
+          <option value="">Any level</option>
+          {TIERS.map((t) => (
+            <option key={t.id} value={t.slug}>
+              {t.name}
+            </option>
+          ))}
+        </Select>
       </div>
     </fieldset>
   );
