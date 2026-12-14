@@ -30,8 +30,17 @@ function MenuIcon({ open }: { open: boolean }) {
   );
 }
 
-const TEXT_ACTION = `min-h-[44px] items-center rounded-full px-3 text-sm font-semibold text-white/70 transition-colors hover:text-white ${FOCUS}`;
+/** A header link on its own page, the lime line under it; anywhere else it is quiet until hover. */
+const HEADER_CURRENT = "text-white underline decoration-[#B4E655] decoration-2 underline-offset-[10px]";
+const HEADER_OTHER = "text-white/70 hover:text-white";
+
+const TEXT_ACTION = `min-h-[44px] items-center rounded-full px-3 text-sm font-semibold transition-colors ${FOCUS}`;
 const DRAWER_ROW = `-mx-4 flex min-h-[48px] items-center rounded-xl px-4 text-base transition-colors hover:bg-white/5 hover:text-white ${FOCUS}`;
+
+/** The lime bar in front of the phone menu's current page. */
+function CurrentBar() {
+  return <span className="mr-3 h-4 w-0.5 rounded-full bg-[#B4E655]" aria-hidden="true" />;
+}
 
 export function Navbar() {
   const pathname = usePathname() ?? "/";
@@ -60,6 +69,9 @@ export function Navbar() {
   // The main button, for everyone on a public page: to the groups. On
   // /programs it scrolls to the group list instead of reloading the page.
   const joinHref = pathname === JOIN_CTA_HREF ? `#${GROUPS_ANCHOR}` : JOIN_CTA_HREF;
+  // "Sign in" shows the current page as Programs and About do on theirs, in
+  // the header and in the phone menu.
+  const signInCurrent = currentState(pathname, "/login");
   // Two links, "Sign in" and the button fit from md. A signed-in visitor has
   // more in the header (Sign out, Dashboard, Admin for an admin), so their
   // text links wait for lg, as they always did, and the menu button stays
@@ -159,9 +171,7 @@ export function Navbar() {
                 href={href}
                 aria-current={current}
                 className={`inline-flex min-h-[44px] items-center rounded-full px-3.5 text-sm font-medium transition-colors ${FOCUS} ${
-                  current
-                    ? "text-white underline decoration-[#B4E655] decoration-2 underline-offset-[10px]"
-                    : "text-white/70 hover:text-white"
+                  current ? HEADER_CURRENT : HEADER_OTHER
                 }`}
               >
                 {label}
@@ -172,14 +182,14 @@ export function Navbar() {
 
         <div className="flex items-center gap-2">
           {signedIn ? (
-            <button type="button" onClick={handleSignOut} className={`hidden lg:inline-flex ${TEXT_ACTION}`}>
+            <button type="button" onClick={handleSignOut} className={`hidden lg:inline-flex ${TEXT_ACTION} ${HEADER_OTHER}`}>
               Sign out
             </button>
           ) : (
             <Link
               href="/login"
-              aria-current={currentState(pathname, "/login")}
-              className={`hidden md:inline-flex ${TEXT_ACTION}`}
+              aria-current={signInCurrent}
+              className={`hidden md:inline-flex ${TEXT_ACTION} ${signInCurrent ? HEADER_CURRENT : HEADER_OTHER}`}
             >
               Sign in
             </Link>
@@ -251,9 +261,7 @@ export function Navbar() {
                     onClick={() => setMenuOpen(false)}
                     className={`${DRAWER_ROW} font-semibold ${current ? "text-white" : "text-white/80"}`}
                   >
-                    {current ? (
-                      <span className="mr-3 h-4 w-0.5 rounded-full bg-[#B4E655]" aria-hidden="true" />
-                    ) : null}
+                    {current ? <CurrentBar /> : null}
                     {label}
                   </Link>
                 );
@@ -283,9 +291,11 @@ export function Navbar() {
               ) : (
                 <Link
                   href="/login"
+                  aria-current={signInCurrent}
                   onClick={() => setMenuOpen(false)}
-                  className={`${DRAWER_ROW} font-semibold text-white/80`}
+                  className={`${DRAWER_ROW} font-semibold ${signInCurrent ? "text-white" : "text-white/80"}`}
                 >
+                  {signInCurrent ? <CurrentBar /> : null}
                   Sign in
                 </Link>
               )}
