@@ -33,6 +33,7 @@ import { COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/prog
 import { ADMIN_LIMITS, assessmentBlockRefusal, cohortUpdateRefusal } from "../lib/adminInput";
 import { loadCohortList } from "../lib/adminLoad";
 import { isCohortPublic, isCohortRenderable, todayIso } from "../lib/cohortVisibility";
+import { getAllCohorts, getCohortById, getPublicCohorts } from "../lib/cohortsDb";
 import { groupCards } from "../lib/groupBlocks";
 import {
   ADD_LOCATION,
@@ -521,6 +522,16 @@ async function main() {
   await savePlace("g1", HALL, viaRoute);
   const shown = (await ROUTES[1].get()).body;
   check("read again, the page has the new place, the paid spot and the list", (shown.cohort as Cohort).locationId === HALL && shown.paidCount === 1 && same(shown.places, [CLUB, HALL, "downsview  PARK,  north york"]), shown.places);
+  // The line after a save says the card, the sign-up page and the dashboards
+  // show it: here is what each of those pages reads, by its own read.
+  const listedNow = groupCards(programGroups, await getPublicCohorts()).find((c) => c.block?.cohortId === "g1")?.block;
+  const onSignUpPage = await getCohortById("g1");
+  const onDashboards = (await getAllCohorts()).find((c) => c.id === "g1");
+  check(
+    "…and so do the three pages the line after a save names: the group's card, its sign-up page, the dashboards",
+    !!listedNow && placeName(listedNow.place) === HALL && [onSignUpPage, onDashboards].every((c) => !!c && placeName(placeForCohort(c)) === HALL),
+    [listedNow?.place, onSignUpPage?.locationId, onDashboards?.locationId]
+  );
   const cleared = await savePlace("g1", null, viaRoute);
   check("it can go back to none decided", cleared.ok && rowsOf("cohorts")[0].location_label === null && same(sent.at(-1), { action: "update", locationLabel: null }));
   const tooLong = await savePlace("g1", "x".repeat(PLACE_MAX + 1), viaRoute);
