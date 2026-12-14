@@ -446,8 +446,8 @@ export default function BookAssessmentPage() {
     : slotGuest?.name.trim() ?? "";
   // "When can you play?" is asked of the person filling this in, "they" of
   // anyone else, a player just added (chosen before the list reloads)
-  // included. Signed in with nobody chosen yet is the holder, whom the
-  // chooser starts on.
+  // included; the line under it says "you" or "them" to match. Signed in with
+  // nobody chosen yet is the holder, whom the chooser starts on.
   const forSelf = household.signedIn
     ? who.selectedIds.length === 0 || chosen?.relationship === "self"
     : selfBooking;
@@ -666,7 +666,7 @@ export default function BookAssessmentPage() {
               ? undefined
               : household.signedIn
                 ? "One assessment, one player. Booking for two players? Book the first, then come back for the next."
-                : "One assessment, one player. Your contact details come next, and the booking goes under your account."
+                : "One assessment, one player. Your contact details come last, and the booking goes under your email address."
           }
         />
       </div>
@@ -830,7 +830,7 @@ export default function BookAssessmentPage() {
                     2 · {forSelf ? "When can you play?" : "When can they play?"}
                   </h2>
                   <p className="mt-2 text-sm text-white/70">
-                    Tap every time of week that usually works for you.
+                    Tap every time of week that usually works for {forSelf ? "you" : "them"}.
                   </p>
                   <AvailabilityHoursLegend className="mt-2" />
                   <div className="mt-4">

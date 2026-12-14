@@ -8,7 +8,8 @@
 //  3. The header and the phone menu: "Sign in" shows the current page on
 //     /login the way Programs and About do on theirs.
 //  4. /assessment/book, asking for a time: "When can you play?" to the person
-//     filling it in, "they" for anyone else; two lines in plain words.
+//     filling it in, "they" for anyone else, and the line under it to match;
+//     two lines in plain words, and true.
 //  5. The quiz and the booking form: no field is called invalid before it is
 //     touched. The forms check themselves, so a field is aria-required.
 //  6. The quiz's step 1 fits its first screen: nothing empty above the fields.
@@ -16,7 +17,8 @@
 //     show under the quiz or the booking form.
 //  8. A control reached by tabbing backwards stops below the sticky header,
 //     and every in-page link still lands 96px from the top.
-//  9. One dropdown on the public pages, in the text field's own box.
+//  9. One dropdown on the public pages, in the text field's own box, its list
+//     navy, its choice passed on.
 // 10. Selected text is lime with navy letters.
 // 11. A heading's lines are balanced, and "2-minute" never breaks in a button.
 //
@@ -27,7 +29,7 @@
 import "./stub-server-only";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { createElement, type ReactElement } from "react";
+import { Children, createElement, isValidElement, type ChangeEvent, type ComponentProps, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -48,7 +50,7 @@ import { AlreadyTakenPanel } from "../components/quiz/AlreadyTakenPanel";
 import { ProgramCatalogView } from "../components/sections/ProgramCatalog";
 import { INPUT_CLASS } from "../components/ui/Input";
 import { SIDE_LINE_LINK } from "../components/ui/MainAction";
-import { SELECT_CLASS } from "../components/ui/Select";
+import { SELECT_CLASS, Select } from "../components/ui/Select";
 import { TrackedButton } from "../components/ui/TrackedButton";
 import { listedPrograms, programGroups } from "../content/programs";
 import { NEWSLETTER_ANCHOR } from "../content/site";
@@ -211,11 +213,22 @@ console.log("4. /assessment/book: the heading asks the player, and the lines are
   const booking = read("src/app/assessment/book/page.tsx");
   check('"When can you play?" for the person filling it in, "they" for anyone else', () =>
     booking.includes('2 · {forSelf ? "When can you play?" : "When can they play?"}') && count(booking, "When can they play?") === 1);
+  check('the line under it matches: "usually works for you", "for them" when it is anyone else', () =>
+    booking.includes('Tap every time of week that usually works for {forSelf ? "you" : "them"}.') && count(booking, "usually works for") === 1);
   check("who that is: the chosen player, by relationship; nobody chosen yet is the holder", () =>
     /const forSelf = household\.signedIn\s*\? who\.selectedIds\.length === 0 \|\| chosen\?\.relationship === "self"\s*: selfBooking;/.test(booking) &&
     booking.includes('const selfBooking = !household.signedIn && slotGuest?.relationship === "self";'));
-  check("signed out, the line says what comes next and whose account it goes under", () =>
-    booking.includes('"One assessment, one player. Your contact details come next, and the booking goes under your account."') && !booking.includes("they stay the account"));
+  // Signed out, a booking keeps the typed email and never joins an account
+  // that email already has (attachGuestBooking), so the line names no account.
+  check("signed out, the line says what comes last, and that the booking goes under the email address", () =>
+    booking.includes('"One assessment, one player. Your contact details come last, and the booking goes under your email address."') && !/under your account|they stay the account/.test(booking));
+  check("and they do come last: who it is for, the time, then the contact details, in both forms", () => {
+    const forms = booking.split("<form noValidate").slice(1);
+    return forms.length === 2 && booking.includes("3 · Your details") && forms.every((form) => {
+      const [who, time, contact] = ["{whoSection}", "2 · ", "{contactSection}"].map((part) => form.indexOf(part));
+      return who !== -1 && who < time && time < contact;
+    });
+  });
   check("signed in, booking for two reads plainly", () =>
     booking.includes('"One assessment, one player. Booking for two players? Book the first, then come back for the next."') && !booking.includes("your people"));
 }
@@ -366,6 +379,25 @@ console.log("9. One dropdown on the public pages: the text field's box, with a d
   check("each has its drawn arrow, which a tap goes through and a screen reader skips", () => {
     const html = chooser(false, signedOut, true) + chooser(false, signedOut, false) + catalog;
     return (html.match(/<\/select><svg aria-hidden="true" [^>]*class="pointer-events-none absolute [^"]*"><path [^>]*d="M/g) ?? []).length === 8;
+  });
+  // The open list is the browser's to paint, from the rows' own colour: left
+  // without one, some paint white rows under the white words.
+  check("the list's rows are navy in every one of them, an option group's name included", () =>
+    drawn.every((s) => s.classes.includes("[&_option]:bg-[#061427]") && s.classes.includes("[&_optgroup]:bg-[#061427]")), () => drawn.map((s) => s.open).join("\n"));
+  // A choice is made here on the <select> the component returns, with the
+  // event a browser hands it.
+  check("it shows the choice it is given, and passes a new one on to the form that drew it", () => {
+    const picked: string[] = [];
+    const props: ComponentProps<typeof Select> = {
+      id: "level",
+      value: "novice",
+      onChange: (e) => picked.push(e.target.value),
+      children: ["beginner", "novice", "advanced"].map((v) => createElement("option", { key: v, value: v }, v)),
+    };
+    const shown = renderToStaticMarkup(createElement(Select, props));
+    const box = Children.toArray(Select(props).props.children).find((el) => isValidElement<ComponentProps<"select">>(el) && el.type === "select") as ReactElement<ComponentProps<"select">>;
+    box.props.onChange?.({ target: { value: "advanced" } } as ChangeEvent<HTMLSelectElement, HTMLSelectElement>);
+    return /<select id="level"/.test(shown) && count(shown, "<option ") === 3 && count(shown, 'selected=""') === 1 && shown.includes('<option value="novice" selected="">') && picked.join() === "advanced";
   });
   const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/"));
   check("no public page draws one of its own (the account's player editor and the coach's pages keep theirs)", () =>
