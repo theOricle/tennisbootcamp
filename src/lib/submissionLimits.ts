@@ -49,8 +49,13 @@
 //   - The sign-up page's agreement step (the e-transfer route, `stage:
 //     "agreement"`) counts one. An agreement "I've sent it" has to send
 //     itself (a request sent past the page, or a corrected agreement) counts
-//     one the same way, before it goes. One that then does not go (the mail
-//     service refused it, or took too long) is given back.
+//     one the same way, before it goes, and so does the card checkout's
+//     (src/app/api/checkout/route.ts), in this same budget. One that then
+//     does not go (the mail service refused it, or took too long) is given
+//     back, and so is the count of a request that sent no email: the
+//     agreement for that sign-up was accepted before (a reload of the page),
+//     or every player is already paid. Only an agreement that went is
+//     counted.
 //   - "I've sent it" counts as it did before: one try against the e-transfer
 //     form's own limits, and once for each player against the email budget.
 // So the two budgets add up: 79 emails through the forms and 19 agreements
@@ -60,9 +65,9 @@
 // in a day, all inside one hour. A parent enrolling three children one at a
 // time counts 3 tries (of 5 an hour), 3 emails' worth of the forms' budget
 // (of 12) and 3 agreements (of 8); the largest household, 12 players on one
-// transfer, counts 1 try and 1 agreement. A script repeating the agreement
-// step is refused at the agreement's budget: 8 a day for one email, 19 a
-// day for one address.
+// transfer, counts 1 try and 1 agreement. A script sending agreements, by
+// either way to pay, is refused at the agreement's budget: 8 a day for one
+// email, 19 a day for one address.
 //
 // Pure: the counting and the hashing. The table reads and writes live in
 // src/lib/submissionLimitsDb.ts; src/scripts/test-submission-limits.ts pins

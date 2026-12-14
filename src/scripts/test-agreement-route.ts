@@ -395,7 +395,7 @@ async function main() {
     const g3 = await agreementStep(child("Ada Okafor", "Remi Okafor", "Dana Okafor"), "203.0.113.43");
     check("the same sign-up asked twice is one agreement", g1.json.agreement === "sent" && g2.json.agreement === "already");
     check("a corrected guardian's name is a new agreement, naming them", g3.json.agreement === "sent" && count(isAgreement) === 2 && Boolean(mail.sent.filter(isAgreement)[1]?.text.includes("Parent or guardian: Remi Okafor.")) && Boolean(mail.sent.filter(isAgreement)[0]?.text.includes("Parent or guardian: Sam Okafor.")), [g1.json, g2.json, g3.json]);
-    check("an \"already sent\" answer stays counted", counted("agreement-email", "parent@example.com").length === 3);
+    check("an \"already sent\" answer is given back: only the two agreements that went are counted", counted("agreement-email", "parent@example.com").length === 2);
 
     // A script repeating the agreement step at one inbox.
     tables();
@@ -762,6 +762,95 @@ async function main() {
     const SEND_SRC = readFileSync("src/lib/agreementSend.ts", "utf8");
     const MAIL_SRC = readFileSync("src/lib/email.ts", "utf8");
     check("what is kept is the message handed to the mail service, never a second build of it", MAIL_SRC.includes("await deliver(message, { idempotencyKey: agreementIdempotencyKey(message) });") && MAIL_SRC.includes('return { status: "sent", subject: message.subject, text: message.text };') && !SEND_SRC.includes("buildEnrollmentAgreementEmail"));
+  }
+
+  console.log("\n14. Reloading the page uses up nothing, and the card checkout's agreement counts in the same budget");
+  {
+    // Ten walks through the page in one day, the same sign-up each time.
+    setSignedIn(null);
+    tables();
+    const meta = adult("reload@example.com");
+    const walks: number[] = [];
+    for (let i = 0; i < 10; i++) walks.push((await agreementStep(meta, "203.0.113.100")).status);
+    check("ten repeats of the agreement step in a day all answer with the payment details (the day's limit for one email is 8)", walks.every((status) => status === 200) && LIMITS.agreement.emailDay === 8, walks);
+    check("…one agreement went, and one is counted: a repeat that sent no email is given back", count(isAgreement) === 1 && counted("agreement-email", "reload@example.com").length === 1 && counted("agreement-address", "203.0.113.100").length === 1, { mails: count(isAgreement), rows: rowsOf("submission_limits").length });
+    const paying = await sentIt(meta, "203.0.113.100");
+    check("…and \"I've sent it\" then records the sign-up", paying.status === 200 && count(isAgreement) === 1 && counted("agreement-email", "reload@example.com").length === 1, paying);
+
+    // Every player already paid: no agreement goes, and nothing stays counted.
+    setSignedIn(HOLDER);
+    tables({ participants: [{ id: "p1", account_id: HOLDER.id, full_name: "Dana Reyes", relationship: "self", is_minor: false, age_band: "adult", created_at: "2026-10-01T00:00:00.000Z" }], cohort_invites: [{ id: "paid-1", cohort_id: "et", email: HOLDER.email, status: "paid", token: "tp", expires_at: soon(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: "etransfer", payment_note: null, paid_at: "2026-11-25T10:00:00.000Z", participant_id: "p1", player_name: "Dana Reyes", user_id: HOLDER.id }] });
+    const paidMeta = { ...adult(HOLDER.email), participants: [{ name: "Dana Reyes", dob: "1990-05-01", participantId: "p1" }] };
+    const nothingDue = await agreementStep(paidMeta, "203.0.113.101");
+    check("with every player already paid the step answers, sends no agreement and counts nothing", nothingDue.status === 200 && nothingDue.json.alreadyPaid === true && nothingDue.json.agreement === "none" && count(isAgreement) === 0 && rowsOf("submission_limits").length === 0, { nothingDue, rows: rowsOf("submission_limits").length });
+
+    // The card checkout, run itself.
+    const checkout = (await import("../app/api/checkout/route")).POST;
+    const payByCard = async (email: string, address: string) => {
+      setSignedIn({ id: `card-${email}`, email });
+      const res = await quiet(() =>
+        checkout(
+          new NextRequest("http://localhost/api/checkout", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-forwarded-for": address },
+            body: JSON.stringify({ cohortId: "card", enrollmentRowNumber: 2, enrollmentMeta: adult(email), [FILL_TIME_FIELD]: 60000 }),
+          })
+        )
+      );
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      await quiet(() => runAfter());
+      setSignedIn(null);
+      return { status: res.status, json };
+    };
+    const fill = (address: string, n: number) => {
+      const key = limitKeyHash(SECRET, "agreement-address", address);
+      for (let i = 0; i < n; i++) rowsOf("submission_limits").push({ id: `fill-${address}-${i}`, key_hash: key, scope: "etransfer", created_at: new Date().toISOString() });
+    };
+
+    tables();
+    const first = await payByCard("card1@example.com", "203.0.113.110");
+    check("a card checkout's agreement is counted in the agreement's own budget, by address and by email", first.status === 200 && count(isAgreement) === 1 && counted("agreement-address", "203.0.113.110").length === 1 && counted("agreement-email", "card1@example.com").length === 1, { first, rows: rowsOf("submission_limits").map((r) => r.scope) });
+    const again = await payByCard("card1@example.com", "203.0.113.110");
+    check("…the same sign-up again sends no agreement and counts none", again.status === 200 && count(isAgreement) === 1 && counted("agreement-address", "203.0.113.110").length === 1, again);
+
+    tables();
+    mail.refuse = (m) => isAgreement(m);
+    const refusedCard = await payByCard("card2@example.com", "203.0.113.111");
+    check("an agreement the mail service refused is given back, and the checkout is held", refusedCard.status === 503 && refusedCard.json.agreementHeld === true && counted("agreement-address", "203.0.113.111").length === 0 && counted("agreement-email", "card2@example.com").length === 0 && liveHolds("card2@example.com").length === 0, { refusedCard, rows: rowsOf("submission_limits").map((r) => r.scope) });
+    mail.refuse = null;
+
+    // One budget for both ways to pay: the nineteenth of a day goes, by
+    // either route, and the twentieth is refused, by either route.
+    tables();
+    fill("203.0.113.112", LIMITS.agreement.addressDay - 1);
+    const lastByTransfer = await agreementStep(adult("mix1@example.com"), "203.0.113.112");
+    const overByCard = await payByCard("mix2@example.com", "203.0.113.112");
+    check("eighteen agreements, then an e-transfer's: the nineteenth goes, and a card checkout's twentieth is refused with the limits' line", lastByTransfer.status === 200 && overByCard.status === 429 && overByCard.json.error === SUBMISSION_LIMIT_ERROR && count(isAgreement) === 1, { lastByTransfer, overByCard });
+    check("…with no checkout opened, no seat held and nothing more counted", !("sessionUrl" in overByCard.json) && liveHolds("mix2@example.com").length === 0 && counted("agreement-address", "203.0.113.112").length === LIMITS.agreement.addressDay && counted("agreement-email", "mix2@example.com").length === 0, rowsOf("seat_holds"));
+    tables();
+    fill("203.0.113.113", LIMITS.agreement.addressDay - 1);
+    const lastByCard = await payByCard("mix3@example.com", "203.0.113.113");
+    const overByTransfer = await agreementStep(adult("mix4@example.com"), "203.0.113.113");
+    check("eighteen agreements, then a card checkout's: the nineteenth goes, and an e-transfer's twentieth is refused", lastByCard.status === 200 && overByTransfer.status === 429 && count(isAgreement) === 1 && counted("agreement-address", "203.0.113.113").length === LIMITS.agreement.addressDay, { lastByCard, overByTransfer });
+    const CARD_SRC = readFileSync("src/app/api/checkout/route.ts", "utf8");
+    check("so the day's most for one address is 98 with both ways to pay open: every agreement send in either route is counted there", maxDailyEmailsPerAddress() === 98 && LIMITS.agreement.addressDay === 19 && [CARD_SRC, readFileSync("src/app/api/enroll/etransfer/route.ts", "utf8")].every((src) => (src.match(/ensureEnrollmentAgreement\(\{/g) ?? []).length === 1 && src.includes("checkAgreementLimit(req,")) && CARD_SRC.includes("counted.ticket = await checkAgreementLimit(req, typedEmail);"));
+  }
+
+  console.log("\n15. Nothing left to pay: the step ends with the dashboard, not \"I've sent the e-transfer\"");
+  {
+    const { nothingLeftToPay, etransferDetailsStillDue } = await import("../app/enroll/[cohortId]/EnrollWizard");
+    const cohort = { priceCents: PRICE, label: "Winter A" };
+    const still = (paid: boolean[]) => etransferDetailsStillDue({ cohort, playerNames: ["Ana Reyes", "Ben Reyes"], settled: { paid, named: paid, dueCents: paid.every(Boolean) ? 0 : PRICE, dueCreditCents: 0 }, recipientEmail: "pay@example.com", signedIn: true });
+    const state = (details: unknown, over: Partial<Parameters<typeof nothingLeftToPay>[0]> = {}) => nothingLeftToPay({ etransfer: true, isLastStep: true, agreementReady: true, details, ...over });
+    check("the route's answer that every player is paid leaves the step no details, and that is \"nothing left to pay\"", still([true, true]) === null && state(still([true, true])) === true);
+    check("one player still owing is not: the amount and the button stay", still([true, false]) !== null && state(still([true, false])) === false);
+    check("…nor is any other step, a card group, or a step still waiting on the agreement", !state(null, { isLastStep: false }) && !state(null, { etransfer: false }) && !state(null, { agreementReady: false }));
+    const W = readFileSync("src/app/enroll/[cohortId]/EnrollWizard.tsx", "utf8");
+    const at = W.indexOf("{nothingDue ? (");
+    const link = W.slice(at, W.indexOf("{ctaLabel}", at));
+    check("the page then shows the dashboard link in the button's place, with the label the site already uses", at > 0 && link.includes('href="/dashboard"') && link.includes("{OPEN_DASHBOARD_LABEL}") && link.indexOf("<Link") < link.indexOf("<button") && W.includes('import { OPEN_DASHBOARD_LABEL } from "@/lib/quizStatus";'));
+    check("…Enter or a press sends no \"I've sent it\"", W.includes("else if (step === ETRANSFER_STEPS - 1 && nothingDue) return;") && W.indexOf("else if (step === ETRANSFER_STEPS - 1 && nothingDue) return;") < W.indexOf("else if (step === ETRANSFER_STEPS - 1) void sendEtransfer();"));
+    check("…the line under the title no longer says a spot is held, and the step's own line says there is nothing to send", W.includes("{nothingDue ? null : etransferStepSubtitle({ step, agreementReady, subtitles: STEP_SUBTITLES })}") && W.includes("{ETRANSFER_ALL_PAID_LINE}"));
   }
 
   if (failed > 0) {

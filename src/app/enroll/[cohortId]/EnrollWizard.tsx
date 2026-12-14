@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { OPEN_DASHBOARD_LABEL } from "@/lib/quizStatus";
 import type { Cohort } from "@/types/cohort";
 import type { Program, ProgramGroup } from "@/types/program";
 import type { AgeBand } from "@/lib/ageBand";
@@ -940,6 +941,20 @@ export function agreementPageKey(input: {
  * while it shows the payment details (`agreementReady`); until then, and
  * again after the amount changed, it says the true thing: nothing is held yet.
  */
+/**
+ * True on the payment step when nobody on the sign-up owes anything: the
+ * route answered that every player is already paid, so the step has no
+ * details to show. The step then offers no "I've sent the e-transfer".
+ */
+export function nothingLeftToPay(input: {
+  etransfer: boolean;
+  isLastStep: boolean;
+  agreementReady: boolean;
+  details: unknown | null;
+}): boolean {
+  return input.etransfer && input.isLastStep && input.agreementReady && input.details === null;
+}
+
 export function etransferStepSubtitle(input: {
   step: number;
   agreementReady: boolean;
@@ -1770,6 +1785,7 @@ export function EnrollWizard({
       // The agreement email has not been accepted yet: "Try again" asks for
       // it again, and the details stay off the page until it is.
       else if (step === ETRANSFER_STEPS - 1 && !agreementReady) void continueToEtransfer();
+      else if (step === ETRANSFER_STEPS - 1 && nothingDue) return;
       else if (step === ETRANSFER_STEPS - 1) void sendEtransfer();
       else setStep((s) => s + 1);
       return;
@@ -1838,6 +1854,10 @@ export function EnrollWizard({
   const routeAnswer =
     settled?.key === signupKey ? settled.answer : agreement?.key === signupKey ? agreement.due : null;
   const stepDetails = routeAnswer ? detailsAfter(routeAnswer) : etransferDetails;
+  // Every player on the sign-up is already paid: the step says so, shows no
+  // amount, and ends with the link to the dashboard. There is nothing to
+  // send, so no "I've sent the e-transfer".
+  const nothingDue = nothingLeftToPay({ etransfer: Boolean(etransfer), isLastStep, agreementReady, details: stepDetails });
 
   // No arrow after a button's words (backlog #88), as on the dashboard since
   // #105: "I've sent the e-transfer" fits one line on a phone.
@@ -1897,7 +1917,7 @@ export function EnrollWizard({
                   details. While it waits on the agreement email (held, or
                   asked again after the amount changed) nothing is held, so
                   the step's own subtitle would not be true. */}
-              {etransferStepSubtitle({ step, agreementReady, subtitles: STEP_SUBTITLES })}
+              {nothingDue ? null : etransferStepSubtitle({ step, agreementReady, subtitles: STEP_SUBTITLES })}
             </p>
           </div>
 
@@ -2036,6 +2056,17 @@ export function EnrollWizard({
                   Back
                 </button>
               )}
+              {nothingDue ? (
+                <Link
+                  href="/dashboard"
+                  className={cn(
+                    "ml-auto inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#B4E655] px-6 py-3 text-sm font-semibold text-[#061427] transition hover:brightness-110",
+                    FOCUS_RING
+                  )}
+                >
+                  {OPEN_DASHBOARD_LABEL}
+                </Link>
+              ) : (
               <button
                 type="button"
                 onClick={() => void next()}
@@ -2057,6 +2088,7 @@ export function EnrollWizard({
                 )}
                 {ctaLabel}
               </button>
+              )}
             </div>
             {/* A card group: how long the spot is held once payment starts
                 (backlog #87). An e-transfer group says it on its last step. */}

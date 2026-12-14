@@ -67,8 +67,8 @@ import {
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
 import { FIELD_MESSAGES, namesRefusal, signupTypedNames } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
-import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
-import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
+import { SUBMISSION_LIMIT_ERROR, type SubmissionTicket } from "@/lib/submissionLimits";
+import { checkAgreementLimit, checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { flipPaymentRows } from "@/lib/enrollmentSheet";
 import { settleFrom } from "@/lib/stripeOutcome";
 import { ROW_PROOF_ERROR, rowsWithoutProof } from "@/lib/enrollRowToken";
@@ -555,7 +555,13 @@ export async function POST(req: NextRequest) {
     // the checkout. Refused, the seats go back as on any failure here (one
     // this request only renewed, as it stood), the try is given back, and
     // the page holds the payment step with "Try again".
+    // An agreement that is about to go is counted against the agreement's
+    // own day's budget, the one the e-transfer route counts in, so the two
+    // ways to pay share one bound on the emails an address can cause. One
+    // that then did not go is given back; a sign-up whose agreement was
+    // accepted before sends nothing and counts nothing.
     if (cohort) {
+      const counted: { ticket: SubmissionTicket | null } = { ticket: null };
       const agreement = await ensureEnrollmentAgreement({
         cohort,
         to: typedEmail,
@@ -568,11 +574,17 @@ export async function POST(req: NextRequest) {
           signedName: names.signedName,
           creditCents: credits.reduce((sum, c) => sum + Math.min(c.cents, seatCents), 0),
         }),
+        countSend: async () => {
+          counted.ticket = await checkAgreementLimit(req, typedEmail);
+          return counted.ticket.allowed;
+        },
       });
       if (agreement.status === "held") {
+        await counted.ticket?.release();
         const taken = heldSeatIds;
         heldSeatIds = [];
         await giveBackSeatHolds(taken, priorHolds);
+        // Over the agreement's day's budget this is the limits' own line (429).
         await ticket.release();
         return agreementHeldResponse(agreement.reason);
       }

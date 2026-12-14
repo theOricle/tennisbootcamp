@@ -8,6 +8,7 @@ import { agreementSignupKey, agreementTerms, type AgreementPayment, type Agreeme
 import { emailConfigured, sendEnrollmentAgreementEmail, type AgreementSent } from "@/lib/email";
 import { etransferRecipient } from "@/lib/paymentTransitions";
 import { cardPaymentIsLive } from "@/lib/payments";
+import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { createServiceClient } from "@/lib/supabase/service";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 
@@ -281,6 +282,10 @@ export async function ensureEnrollmentAgreement(
 export function agreementHeldResponse(reason?: "settings" | "refused" | "busy" | "no_address" | "limit"): NextResponse {
   if (reason === "busy") {
     return NextResponse.json({ error: AGREEMENT_BUSY_LINE, agreementHeld: true, agreementBusy: true }, { status: 503 });
+  }
+  // The day's agreements are used up: the limits' own line, as every form answers.
+  if (reason === "limit") {
+    return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
   }
   return NextResponse.json({ error: AGREEMENT_HELD_LINE, agreementHeld: true }, { status: 503 });
 }

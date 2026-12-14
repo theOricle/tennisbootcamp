@@ -460,9 +460,14 @@ export async function POST(req: NextRequest) {
     // ticket already is that count). A counted agreement that then did not
     // go, because the mail service refused it or took too long, is given
     // back, so a family is never out a try for an email they never got.
+    // So is the count of a request that needed no email at all.
     const agreementFor = async (quote: Quoted): Promise<AgreementOutcome | { status: "none" }> => {
       if (!cohort) return { status: "skipped" };
-      if (quote.tally.alreadyPaid) return { status: "none" };
+      if (quote.tally.alreadyPaid) {
+        // No agreement goes: the agreement step's count is given back.
+        if (agreementOnly) await ticket.release();
+        return { status: "none" };
+      }
       const counted: { ticket: SubmissionTicket | null } = { ticket: null };
       const outcome = await ensureEnrollmentAgreement({
         cohort,
@@ -486,6 +491,11 @@ export async function POST(req: NextRequest) {
             }),
       });
       if (outcome.status === "held") await (agreementOnly ? ticket : counted.ticket)?.release();
+      // A repeat of the agreement step that sent no email (the agreement for
+      // this sign-up was accepted before, or email is off) is given back
+      // too: reloading the page never uses up a family's day. Only an
+      // agreement that went stays counted.
+      else if (agreementOnly && outcome.status !== "sent") await ticket.release();
       return outcome;
     };
     const quoted = await quoteAll();
