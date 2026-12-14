@@ -405,12 +405,16 @@ export async function sendAccountSetupEmail(params: {
  * details shown or the card checkout opened (src/lib/agreementSend.ts). A
  * refused send throws. With no email key (local) it logs that the email was
  * skipped and answers "skipped", as the other emails do, and the flow goes on.
+ *
+ * An accepted send answers with the subject and the plain text of the very
+ * message the mail service was handed, so the record of the send can keep
+ * what went (src/lib/agreementSend.ts) without building it a second time.
  */
 export async function sendEnrollmentAgreementEmail(params: {
   /** The account holder: every email goes to them. */
   to: string;
   terms: AgreementTerms;
-}): Promise<"sent" | "skipped"> {
+}): Promise<AgreementSent | "skipped"> {
   const email = buildEnrollmentAgreementEmail(params.terms);
   if (!process.env.RESEND_API_KEY) {
     // A fixed label: no address, and no subject, in a log line.
@@ -419,12 +423,13 @@ export async function sendEnrollmentAgreementEmail(params: {
   }
   // The mail service is told this exact message once (backlog #2b): a send
   // that timed out here and is tried again does not reach the family twice.
-  await deliver(
-    { to: params.to, ...email, replyTo: CONTACT_EMAIL },
-    { idempotencyKey: agreementIdempotencyKey({ to: params.to, ...email }) }
-  );
-  return "sent";
+  const message = { to: params.to, ...email, replyTo: CONTACT_EMAIL };
+  await deliver(message, { idempotencyKey: agreementIdempotencyKey(message) });
+  return { status: "sent", subject: message.subject, text: message.text };
 }
+
+/** An agreement the mail service accepted: the subject and the plain text it was handed. */
+export type AgreementSent = { status: "sent"; subject: string; text: string };
 
 /**
  * The key the mail service is given with an agreement: a hash of the exact

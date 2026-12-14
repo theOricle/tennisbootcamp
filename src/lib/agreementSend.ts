@@ -5,7 +5,7 @@ import type { Cohort } from "@/types/cohort";
 import { businessPhone, mailingAddress } from "@/content/business";
 import { AGREEMENT_BUSY_LINE, AGREEMENT_HELD_LINE } from "@/lib/agreementLines";
 import { agreementSignupKey, agreementTerms, type AgreementPayment, type AgreementTerms } from "@/lib/agreementTerms";
-import { emailConfigured, sendEnrollmentAgreementEmail } from "@/lib/email";
+import { emailConfigured, sendEnrollmentAgreementEmail, type AgreementSent } from "@/lib/email";
 import { etransferRecipient } from "@/lib/paymentTransitions";
 import { cardPaymentIsLive } from "@/lib/payments";
 import { createServiceClient } from "@/lib/supabase/service";
@@ -34,6 +34,14 @@ import { normalizeEmail } from "@/lib/supabase/adminUsers";
 // taken over after two minutes. While the flags table is not there (no
 // database, or migration 0015 not run) nothing can be recorded, and the
 // agreement is sent each time rather than never.
+//
+// The record keeps what was sent. Its `detail` reads "accepted" on the first
+// line, then the email's subject and, after a blank line, its plain text:
+// the very message the mail service was handed, never a second build of it,
+// so the terms a family was sent can be shown after the group has changed.
+// The claim reads the first line only. Nothing reads the text below it: no
+// page, no answer to a visitor and no log line. A copy that can't be saved
+// leaves the record at "accepted" alone and never holds the payment step.
 
 /** The record's kind in public.payment_flags. */
 export const AGREEMENT_SENT_KIND = "agreement_sent";
@@ -57,6 +65,20 @@ export type AgreementClaim = "mine" | "accepted" | "busy" | "off";
 
 function configured(): boolean {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+/** What is kept of an accepted agreement: the subject and plain text the mail service was handed. */
+export type AgreementCopy = { subject: string; text: string };
+
+/** The record's `detail` for an accepted send: "accepted", then the subject, a blank line and the text. */
+export function agreementRecordDetail(copy?: AgreementCopy | null): string {
+  if (!copy) return "accepted";
+  return `accepted\n${copy.subject.replace(/[\r\n]+/g, " ")}\n\n${copy.text}`;
+}
+
+/** True when a record's `detail` says the agreement was accepted: its first line, whatever is kept below. */
+export function agreementRecordAccepted(detail: string | null | undefined): boolean {
+  return (detail ?? "").split("\n", 1)[0] === "accepted";
 }
 
 export async function claimAgreementSend(input: { ref: string; email: string; now?: Date }): Promise<AgreementClaim> {
@@ -86,7 +108,7 @@ export async function claimAgreementSend(input: { ref: string; email: string; no
       .eq("kind", AGREEMENT_SENT_KIND)
       .eq("ref", input.ref)
       .maybeSingle();
-    if ((data as { detail?: string | null } | null)?.detail === "accepted") return "accepted";
+    if (agreementRecordAccepted((data as { detail?: string | null } | null)?.detail)) return "accepted";
     // A send that was refused released its claim; one whose request died
     // left it "sending". Either is taken over by a guarded write, so of two
     // requests only one gets it.
@@ -115,20 +137,37 @@ export async function claimAgreementSend(input: { ref: string; email: string; no
   }
 }
 
-/** Close a claim this request holds: the send was accepted, or it was refused and may be tried again. */
-export async function settleAgreementSend(ref: string, outcome: "accepted" | "released"): Promise<void> {
+/**
+ * Close a claim this request holds: the send was accepted, or it was refused
+ * and may be tried again. An accepted send is closed with what was sent
+ * (`copy`) below the first line, in the one guarded write; if that write is
+ * refused the record is closed as "accepted" alone, so a copy that can't be
+ * saved neither sends the agreement twice nor holds the payment step. A
+ * released claim keeps no text. Never throws.
+ */
+export async function settleAgreementSend(ref: string, outcome: "accepted" | "released", copy?: AgreementCopy): Promise<void> {
   if (!configured()) return;
-  try {
-    const { error } = await createServiceClient()
-      .from("payment_flags")
-      .update({ detail: outcome })
-      .eq("kind", AGREEMENT_SENT_KIND)
-      .eq("ref", ref)
-      .eq("detail", "sending");
-    if (error) console.error("Agreement record not closed:", error.code ?? "unknown");
-  } catch (err) {
-    console.error("Agreement record not closed:", err instanceof Error ? err.name : typeof err);
+  const close = async (detail: string): Promise<string | null> => {
+    try {
+      const { error } = await createServiceClient()
+        .from("payment_flags")
+        .update({ detail })
+        .eq("kind", AGREEMENT_SENT_KIND)
+        .eq("ref", ref)
+        .eq("detail", "sending");
+      return error ? (error.code ?? "unknown") : null;
+    } catch (err) {
+      return err instanceof Error ? err.name : typeof err;
+    }
+  };
+  const detail = outcome === "accepted" ? agreementRecordDetail(copy) : outcome;
+  let failure = await close(detail);
+  if (failure && detail !== outcome) {
+    // The code only: what was sent is never put in a log line.
+    console.error("Agreement text not kept; the record is closed without it:", failure);
+    failure = await close(outcome);
   }
+  if (failure) console.error("Agreement record not closed:", failure);
 }
 
 /** What the routes read: go on (sent, already sent, or skipped locally), or hold the payment step. */
@@ -146,9 +185,10 @@ export const AGREEMENT_SEND_TIMEOUT_MS = 10_000;
 /** The steps ensureEnrollmentAgreement takes outside this process; npm test hands in stand-ins. */
 export type AgreementDeps = {
   emailConfigured: () => boolean;
-  send: (params: { to: string; terms: AgreementTerms }) => Promise<"sent" | "skipped">;
+  /** "sent" (or the accepted message itself, which is then kept in the record) or "skipped". */
+  send: (params: { to: string; terms: AgreementTerms }) => Promise<"sent" | "skipped" | AgreementSent>;
   claim: (input: { ref: string; email: string }) => Promise<AgreementClaim>;
-  settle: (ref: string, outcome: "accepted" | "released") => Promise<void>;
+  settle: (ref: string, outcome: "accepted" | "released", copy?: AgreementCopy) => Promise<void>;
   /** How long the send may take; AGREEMENT_SEND_TIMEOUT_MS unless a test shortens it. */
   timeoutMs?: number;
 };
@@ -217,15 +257,18 @@ export async function ensureEnrollmentAgreement(
       return { status: "held", reason: "limit" };
     }
   }
+  // What the mail service was handed, when the send says so: kept in the record.
+  let copy: AgreementCopy | undefined;
   try {
     const sent = await withinTime(deps.send({ to, terms: input.terms }), deps.timeoutMs ?? AGREEMENT_SEND_TIMEOUT_MS);
-    if (sent !== "sent") throw new Error("not sent");
+    if (typeof sent === "object" && sent !== null && sent.status === "sent") copy = { subject: sent.subject, text: sent.text };
+    else if (sent !== "sent") throw new Error("not sent");
   } catch (err) {
     console.error("Agreement email refused; the payment step is held:", err instanceof Error ? err.name : typeof err);
     if (claim === "mine") await deps.settle(ref, "released");
     return { status: "held", reason: "refused" };
   }
-  if (claim === "mine") await deps.settle(ref, "accepted");
+  if (claim === "mine") await deps.settle(ref, "accepted", copy);
   return { status: "sent" };
 }
 

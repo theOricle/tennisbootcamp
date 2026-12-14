@@ -39,6 +39,8 @@ import { MAX_PARTICIPANTS_PER_ACCOUNT, PARTICIPANT_NAME_MAX } from "../lib/parti
 import { AGREEMENT_BUSY_LINE, AGREEMENT_HELD_LINE, ETRANSFER_AMOUNT_CHANGED_ERROR } from "../lib/agreementLines";
 import { moneyCAD } from "../lib/emailBodies";
 import { agreementNames } from "../lib/agreementNames";
+import { AGREEMENT_SENT_KIND, agreementRecordAccepted, agreementRecordDetail } from "../lib/agreementSend";
+import { listOpenPaymentFlags } from "../lib/paymentFlagsDb";
 import { LIMITS, SUBMISSION_LIMIT_ERROR, limitKeyHash, maxDailyEmailsPerAddress } from "../lib/submissionLimits";
 import { seatKeys } from "../lib/seatHolds";
 import { amountFromAnswer } from "../lib/etransferHandoff";
@@ -55,8 +57,10 @@ function check(name: string, ok: boolean, detail: unknown = "") {
 }
 
 const loud = { log: console.log, warn: console.warn, error: console.error };
+/** While set, every line a quiet run would have logged is kept here. */
+let heard: string[] | null = null;
 async function quiet<T>(run: () => Promise<T>): Promise<T> {
-  console.log = console.warn = console.error = () => {};
+  console.log = console.warn = console.error = (...args: unknown[]) => void heard?.push(args.map(String).join(" "));
   try {
     return await run();
   } finally {
@@ -703,6 +707,61 @@ async function main() {
     const wizard = (await import("node:fs")).readFileSync("src/app/enroll/[cohortId]/EnrollWizard.tsx", "utf8");
     check("the page carries the answer's amount, and shows the agreement step's from the start", wizard.includes("const answered = amountFromAnswer(sent, players.length);") && wizard.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : stepDetails;") && wizard.includes("const stepDetails = routeAnswer ? detailsAfter(routeAnswer) : etransferDetails;") && wizard.includes("due: amountFromAnswer(answer, players.length),"));
     check("…an answer for another household is not shown: the step goes back to its own working", wizard.includes("settled?.key === signupKey ? settled.answer : agreement?.key === signupKey ? agreement.due : null;") && wizard.includes("const signupKey = agreementPageKey({") && wizard.includes("guardianName: isMinor ? form.guardianName : \"\",") && wizard.includes("signedName: form.consentSignedName,") && wizard.includes("holderName,"));
+  }
+
+  console.log("\n13. The record of an accepted agreement keeps what was sent");
+  {
+    setSignedIn(null);
+    tables();
+    const records = () => rowsOf("payment_flags").filter((r) => r.kind === AGREEMENT_SENT_KIND);
+    const meta = adult("kept@example.com");
+    heard = [];
+    const step = await agreementStep(meta, "203.0.113.90");
+    const lines = heard;
+    heard = null;
+    const went = mail.sent.filter(isAgreement);
+    const detail = String(records()[0]?.detail ?? "");
+    check("the agreement went once and its record reads accepted on the first line", step.status === 200 && went.length === 1 && records().length === 1 && detail.split("\n")[0] === "accepted" && agreementRecordAccepted(detail), { step, n: records().length });
+    check("below it the record keeps the subject and the plain text, exactly as the mail service was handed them", went.length === 1 && detail === `accepted\n${went[0].subject}\n\n${went[0].text}` && went[0].text.length > 200 && went[0].text.includes("Dana Reyes"), detail.slice(0, 120));
+    check("…in the row it always was: closed, no cohort, no name of its own, nothing new written beside it", records()[0]?.resolved_at != null && records()[0]?.cohort_id == null && records()[0]?.player_name == null && rowsOf("payment_flags").length === 1);
+    check("none of it is in the answer to the visitor", !JSON.stringify(step.json).includes(went[0]?.subject ?? "x") && !JSON.stringify(step.json).includes("cancel") && !("detail" in step.json), step.json);
+    check("…or in a log line", lines.every((l) => !l.includes(went[0]?.subject ?? "x") && !l.includes("Dana Reyes") && !l.includes("kept@example.com")), lines);
+    check("…and no page reads it: the coach's open flags for the group are none, and only the agreement's own module names the record", (await quiet(() => listOpenPaymentFlags("et"))).length === 0 && ["src/lib/paymentFlagsDb.ts", "src/lib/paymentFlags.ts", "src/app/api/admin/cohorts/[id]/route.ts", "src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx"].every((f) => !/agreement_sent|AGREEMENT_SENT_KIND/.test(readFileSync(f, "utf8"))));
+
+    const again = await agreementStep(meta, "203.0.113.90");
+    const paying = await sentIt(meta, "203.0.113.90");
+    check("a second request for the same sign-up still reads accepted and sends no agreement", again.status === 200 && paying.status === 200 && count(isAgreement) === 1 && String(records()[0]?.detail) === detail && records().length === 1, { again, paying, n: count(isAgreement) });
+
+    // A refused send keeps no text.
+    tables();
+    mail.refuse = (m) => isAgreement(m);
+    const refused = await agreementStep(adult("refused@example.com"), "203.0.113.91");
+    check("a refused send keeps no text: the claim is released and nothing reads accepted", refused.status === 503 && refused.json.agreementHeld === true && records().length === 1 && records()[0].detail === "released", { refused, records: records().map((r) => r.detail) });
+    mail.refuse = null;
+    const retried = await agreementStep(adult("refused@example.com"), "203.0.113.91");
+    check("…and \"Try again\" sends it and keeps what went that time", retried.status === 200 && count(isAgreement) === 1 && records()[0].detail === `accepted\n${mail.sent.filter(isAgreement)[0]?.subject}\n\n${mail.sent.filter(isAgreement)[0]?.text}`);
+
+    // A copy that can't be saved never holds the payment step.
+    tables();
+    setWriteFailure((table, op, payload) =>
+      table === "payment_flags" && op === "update" && String((payload as { detail?: unknown } | null)?.detail ?? "").includes("\n") ? { code: "54000", message: "stand-in: too large" } : null
+    );
+    heard = [];
+    const unsaved = await agreementStep(adult("unsaved@example.com"), "203.0.113.92");
+    const unsavedLines = heard;
+    heard = null;
+    check("a copy that can't be saved does not hold the step: the agreement went and the record reads accepted alone", unsaved.status === 200 && unsaved.json.agreement === "sent" && count(isAgreement) === 1 && records().length === 1 && records()[0].detail === "accepted", { unsaved, records: records().map((r) => r.detail) });
+    check("…the log says so with the error's code and none of the text", unsavedLines.some((l) => l.includes("Agreement text not kept") && l.includes("54000")) && unsavedLines.every((l) => !l.includes(mail.sent.filter(isAgreement)[0]?.subject ?? "x") && !l.includes("unsaved@example.com")), unsavedLines);
+    const unsavedAgain = await agreementStep(adult("unsaved@example.com"), "203.0.113.92");
+    check("…and the same sign-up again sends nothing", unsavedAgain.status === 200 && count(isAgreement) === 1);
+    setWriteFailure(null);
+
+    // The module's own lines.
+    check("the first line alone decides: text below it changes nothing, and no other first line reads accepted", agreementRecordAccepted("accepted") && agreementRecordAccepted("accepted\nSubject\n\naccepted text") && !agreementRecordAccepted("sending") && !agreementRecordAccepted("released\naccepted") && !agreementRecordAccepted("accepted and more") && !agreementRecordAccepted(null));
+    check("a subject is kept on one line, so the text always starts after the first blank line", agreementRecordDetail({ subject: "A\r\nB", text: "T" }) === "accepted\nA B\n\nT" && agreementRecordDetail() === "accepted");
+    const SEND_SRC = readFileSync("src/lib/agreementSend.ts", "utf8");
+    const MAIL_SRC = readFileSync("src/lib/email.ts", "utf8");
+    check("what is kept is the message handed to the mail service, never a second build of it", MAIL_SRC.includes("await deliver(message, { idempotencyKey: agreementIdempotencyKey(message) });") && MAIL_SRC.includes('return { status: "sent", subject: message.subject, text: message.text };') && !SEND_SRC.includes("buildEnrollmentAgreementEmail"));
   }
 
   if (failed > 0) {
