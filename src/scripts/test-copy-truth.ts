@@ -377,6 +377,14 @@ console.log("No per-session price and no general class length where a visitor br
   const everyFile: string[] = [];
   walk(join(ROOT, "src"), everyFile);
   const SCRIPTS = join(ROOT, "src", "scripts") + sep;
+  // The written agreement (backlog #2b) states what a session we cancel and
+  // cannot make up becomes: a credit of that block's own per-class price.
+  // Its terms read the figure for that one amount (sessionCredit), and the
+  // email writes it as a credit, never as a price "each". The exception is
+  // those two lines alone (the import and the one read): the rest of the
+  // file is scanned like every other.
+  const AGREEMENT_TERMS = join(ROOT, "src", "lib", "agreementTerms.ts");
+  const AGREEMENT_FIGURE_LINES = ['import { perClassFigure } from "@/lib/groupBlocks";', "  const figure = perClassFigure(cohort);"];
   const perClassScope = everyFile.filter((f) => !f.startsWith(SCRIPTS) && !SIGN_UP_PAGE.includes(f) && !ADMIN_SCREENS.includes(f));
   const mustScan = ["src/components/sections/ProgramGroupCard.tsx", "src/components/sections/ProgramCard.tsx", "src/components/sections/ProgramCatalog.tsx", "src/app/programs/[slug]/page.tsx", "src/app/programs/page.tsx", "src/app/page.tsx", "src/app/dashboard/page.tsx", "src/app/enroll/[cohortId]/confirmed/page.tsx", "src/content/site.ts", "src/lib/structuredData.ts", "src/lib/emailBodies.ts", "src/lib/groupBlocks.ts"];
   check("…over every file under src but the tests, the sign-up page and admin's two block screens: the cards, the program pages, the descriptions and the emails among them", perClassScope.length > 150 && mustScan.every((p) => perClassScope.includes(join(ROOT, ...p.split("/")))), mustScan.filter((p) => !perClassScope.includes(join(ROOT, ...p.split("/")))).join(", "));
@@ -390,6 +398,13 @@ console.log("No per-session price and no general class length where a visitor br
       const to = text.indexOf("\n}\n", text.indexOf("export function perClassLine("));
       if (from !== -1 && to > from) text = text.slice(0, from) + text.slice(from, to).replace(/[^\n]/g, " ") + text.slice(to);
     }
+    // The agreement's terms: only the two lines that read the figure for
+    // the credit are let through, each exactly once.
+    if (file === AGREEMENT_TERMS) {
+      for (const allowed of AGREEMENT_FIGURE_LINES) {
+        if (text.split("\n").filter((line) => line === allowed).length === 1) text = text.replace(allowed, " ".repeat(allowed.length));
+      }
+    }
     withoutComments(text)
       .split("\n")
       .forEach((line, i) => {
@@ -397,6 +412,11 @@ console.log("No per-session price and no general class length where a visitor br
       });
   }
   check("no file reads the per-class figure or types one but the sign-up page (and admin's two block screens)", perClassHits.length === 0, `found:\n      ${perClassHits.join("\n      ")}`);
+  const agreementSrc = withoutComments(readFileSync(AGREEMENT_TERMS, "utf8"));
+  check(
+    "…the written agreement's terms read it once, for the credit a cancelled session becomes",
+    perClassScope.includes(AGREEMENT_TERMS) && (agreementSrc.match(/\bperClassFigure\(/g) ?? []).length === 1 && agreementSrc.includes("sessionCredit: figure ? figure.amount : null,") && (agreementSrc.match(/\bfigure\.amount\b/g) ?? []).length === 1 && !/\bperClass\b/.test(agreementSrc) && !/\bperClassLine\b/.test(agreementSrc) && !/\b(each|a class|per class)\b/i.test(agreementSrc.replace(/\/\*[\s\S]*?\*\//g, ""))
+  );
   const figureSrc = readFileSync(FIGURE_HOME, "utf8");
   check("…its own file defines it once and calls it nowhere", (figureSrc.match(/\bperClassFigure\(/g) ?? []).length === 1 && (figureSrc.match(/\bperClassLine\(/g) ?? []).length === 1 && figureSrc.includes("export type PerClassFigure"));
   check("…and the sign-up page draws it, as admin's two block screens do", [SIGN_UP_PAGE[1], ...ADMIN_SCREENS].every((f) => readFileSync(f, "utf8").includes("perClassLine(perClass)")) && !readFileSync(SIGN_UP_PAGE[0], "utf8").includes("perClass"));

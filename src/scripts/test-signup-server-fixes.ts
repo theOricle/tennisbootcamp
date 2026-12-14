@@ -620,15 +620,18 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
 
   const send = /async function sendEtransfer\(\) \{[\s\S]*?\n  \}\n/.exec(wizard)?.[0] ?? "";
   check("the wizard reads the answer per player, and the step follows it while it is on screen", () =>
-    send.includes("const answered = settledFromAnswer(sent, players.length);") &&
-    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : etransferDetails;") &&
-    send.includes("if (answered) setSettled(answered);") &&
-    wizard.includes("const stepDetails = settled ? detailsAfter(settled) : etransferDetails;") &&
+    // Backlog #2b: the answer is read whether or not anybody is paid, and
+    // kept for the sign-up it answered.
+    send.includes("const answered = amountFromAnswer(sent, players.length);") &&
+    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : stepDetails;") &&
+    send.includes("if (answered) setSettled({ key: signupKey, answer: answered });") &&
+    wizard.includes("const stepDetails = routeAnswer ? detailsAfter(routeAnswer) : etransferDetails;") &&
     wizard.includes("<EtransferStep\n              details={stepDetails}")
   );
   check("what it leaves for the page after is what is still due, and nothing when every player is paid", () =>
     send.includes("if (due && shouldSaveEtransferDetails({ signedIn: household.signedIn, alreadyPaid: allPaid })) {") &&
-    send.includes("saveEtransferDetails(tabStorage(), cohort.id, due);") &&
+    // Backlog #2b: with the flag that the written agreement was emailed, when it was.
+    send.includes("saveEtransferDetails(tabStorage(), cohort.id, agreement?.emailed ? { ...due, agreementEmailed: true } : due);") &&
     !send.includes("saveEtransferDetails(tabStorage(), cohort.id, etransferDetails);") &&
     !shouldSaveEtransferDetails({ signedIn: false, alreadyPaid: true }) &&
     shouldSaveEtransferDetails({ signedIn: false, alreadyPaid: false })

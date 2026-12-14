@@ -3,6 +3,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { LiveStatus } from "@/components/ui/Input";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { AGREEMENT_EMAILED_LINE } from "@/lib/agreementLines";
 import {
   parseEtransferDetails,
   takeEtransferRaw,
@@ -139,6 +140,8 @@ export function EtransferDetailsSection({
       </h2>
       <EtransferDetailsBox details={details} />
       <p className="mt-3 text-xs text-white/70">{ETRANSFER_MEMO_NOTE}</p>
+      {/* The agreement went out before these details were shown (backlog #2b). */}
+      {details.agreementEmailed && <p className="mt-2 text-xs text-white/70">{AGREEMENT_EMAILED_LINE}</p>}
       {details.somePaid && otherLine && <p className="mt-3 text-sm leading-relaxed text-white/65">{otherLine}</p>}
     </section>
   );

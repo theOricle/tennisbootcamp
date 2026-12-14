@@ -67,11 +67,19 @@ import {
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
 import { FIELD_MESSAGES, namesRefusal, signupTypedNames } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
-import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
-import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
+import { SUBMISSION_LIMIT_ERROR, type SubmissionTicket } from "@/lib/submissionLimits";
+import { checkAgreementLimit, checkSubmissionLimit } from "@/lib/submissionLimitsDb";
 import { flipPaymentRows } from "@/lib/enrollmentSheet";
 import { settleFrom } from "@/lib/stripeOutcome";
 import { ROW_PROOF_ERROR, rowsWithoutProof } from "@/lib/enrollRowToken";
+import {
+  agreementHeldResponse,
+  agreementSettingsMissing,
+  ensureEnrollmentAgreement,
+  routeAgreementTerms,
+} from "@/lib/agreementSend";
+import { agreementNames } from "@/lib/agreementNames";
+import { enrollHolderName } from "@/lib/guestAccount";
 
 // Neither type carries an under-18 flag, and the body's program title is
 // not read (backlog #83): both come from the server's own records.
@@ -91,6 +99,8 @@ type EnrollmentMeta = {
   guardianEmail?: string;
   guardianPhone?: string;
   consentSignedName?: string;
+  /** The account holder's name as the page asked it; the agreement email greets and names them by it. */
+  accountName?: string;
   /** Whether the family ticked the agreement: the one consent fact a request decides. */
   consentAgreed?: boolean;
   /** Sent by an older page; read only as a tick, never as the time. */
@@ -296,10 +306,40 @@ export async function POST(req: NextRequest) {
     }
     // The guardian's details are kept only when the sign-up needs a guardian.
     const guardian = guardianKept(facts.needsGuardian, enrollmentMeta);
+    // The names the agreement states (backlog #2b), cleaned and capped as
+    // every other name on the site is: an empty or too-long one is refused
+    // with the page's own line, before any email, hold or row.
+    const named = agreementNames({
+      players: players.map((p) => p.name ?? enrollmentMeta?.participantName),
+      accountName: enrollmentMeta?.accountName,
+      guardianName: guardian.guardianName,
+      signedName: enrollmentMeta?.consentSignedName,
+    });
+    if (!named.ok) {
+      await ticket.release();
+      return NextResponse.json({ error: named.error }, { status: named.status });
+    }
+    const names = named.names;
     // The rest of the row is the server's own too: where the block trains,
     // the agreement's version and the time it was agreed to. Only whether
     // the family ticked the box is read from the request (consentKept).
     const consent = consentKept(enrollmentMeta);
+    // No agreement without the family's tick (backlog #2b): a request that
+    // records no consent is refused with the page's own line, before any
+    // row, hold, email or Stripe session. The page always sends the tick, so
+    // it is never refused here. The try is given back.
+    if (!consent.consentAgreedAt) {
+      await ticket.release();
+      return NextResponse.json({ error: FIELD_MESSAGES.consentMissing }, { status: 400 });
+    }
+    // The written agreement goes before the checkout opens (backlog #2b),
+    // and it names the supplier by address and phone. While either setting
+    // is missing no agreement can go, so payment waits here, before any
+    // hold or row: the page shows the line with "Try again".
+    if (agreementSettingsMissing()) {
+      await ticket.release();
+      return agreementHeldResponse("settings");
+    }
     // Audit H5, backlog #84: the account every row this request saves belongs
     // to — the signed-in user, else nobody. A typed email never makes a row
     // the property of the account that exists for it; the row links when the
@@ -506,6 +546,49 @@ export async function POST(req: NextRequest) {
     // The block's own program, from its row (backlog #83): the request's
     // `programTitle` is never read.
     const programTitle = programTitleFor(cohort);
+
+    // The written agreement, before the family is sent to pay (backlog #2b):
+    // one per sign-up, to the account holder, with the block's own terms and
+    // the total as this checkout will charge it (the $20s are final once the
+    // seats are held). Only when the mail service accepted it (or it was
+    // accepted for this sign-up before) does the route go on to the rows and
+    // the checkout. Refused, the seats go back as on any failure here (one
+    // this request only renewed, as it stood), the try is given back, and
+    // the page holds the payment step with "Try again".
+    // An agreement that is about to go is counted against the agreement's
+    // own day's budget, the one the e-transfer route counts in, so the two
+    // ways to pay share one bound on the emails an address can cause. One
+    // that then did not go is given back; a sign-up whose agreement was
+    // accepted before sends nothing and counts nothing.
+    if (cohort) {
+      const counted: { ticket: SubmissionTicket | null } = { ticket: null };
+      const agreement = await ensureEnrollmentAgreement({
+        cohort,
+        to: typedEmail,
+        terms: routeAgreementTerms({
+          cohort,
+          players: names.players,
+          holderName: enrollHolderName({ accountName: names.accountName, guardianName: names.guardianName }),
+          holderEmail: typedEmail,
+          guardianName: names.guardianName,
+          signedName: names.signedName,
+          creditCents: credits.reduce((sum, c) => sum + Math.min(c.cents, seatCents), 0),
+        }),
+        countSend: async () => {
+          counted.ticket = await checkAgreementLimit(req, typedEmail);
+          return counted.ticket.allowed;
+        },
+      });
+      if (agreement.status === "held") {
+        await counted.ticket?.release();
+        const taken = heldSeatIds;
+        heldSeatIds = [];
+        await giveBackSeatHolds(taken, priorHolds);
+        // Over the agreement's day's budget this is the limits' own line (429).
+        await ticket.release();
+        return agreementHeldResponse(agreement.reason);
+      }
+    }
 
     const { successUrl, cancelUrl } = enrollReturnUrls({
       origin,

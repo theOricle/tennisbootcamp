@@ -37,6 +37,9 @@ import {
   isMissingTable,
   limitKeyHash,
   limitVerdict,
+  PLAYER_MAIL_SCOPE,
+  maxDailyEmailsPerAddress,
+  takeAgreementTicket,
   takeTicket,
   type LimitScope,
   type LimitStore,
@@ -138,7 +141,8 @@ async function main() {
     check("the forms that send our email", [...MAIL_SCOPES], ["intake", "book", "etransfer"]);
     check("per address, per form: 20 an hour, 30 a day", LIMITS.perAddress, { hour: 20, day: 30 });
     check("per email, per form: 5 an hour, 10 a day", LIMITS.perEmail, { hour: 5, day: 10 });
-    check("across the email-sending forms: 20 a day per address, 12 per email", LIMITS.mail, { addressDay: 20, emailDay: 12 });
+    check("across the email-sending forms: 19 a day per address, 12 per email", LIMITS.mail, { addressDay: 19, emailDay: 12 });
+    check("the written agreement, on its own: 19 a day per address, 8 per email", LIMITS.agreement, { addressDay: 19, emailDay: 8 });
   }
 
   console.log("Scenario — a family entering two children and retrying once is never refused");
@@ -171,24 +175,24 @@ async function main() {
       }
       t.now += 2 * MIN;
     }
-    check("at most 60 emails in a day (20 submissions × 3)", sent <= 60);
+    check("at most 57 emails in a day (19 submissions × 3)", sent <= 57);
     check("…well under the 100 a day", sent < 100);
   }
 
-  console.log("Scenario — a sign-up evening at the club, twenty families on one Wi-Fi inside one hour");
+  console.log("Scenario — a sign-up evening at the club, nineteen families on one Wi-Fi inside one hour");
   {
     const t = { now: Date.parse("2026-11-20T23:00:00.000Z") };
     const { store } = makeTable(() => t.now);
     const through: boolean[] = [];
     // Each family sends its e-transfer (an email-sending form), one every
-    // three minutes, all from the club's one address: twenty inside the hour.
-    for (let i = 0; i < 20; i++) {
+    // three minutes, all from the club's one address: nineteen inside the hour.
+    for (let i = 0; i < 19; i++) {
       through.push((await submit(store, "etransfer", "203.0.113.200", `family${i}@example.com`, t.now)).allowed);
       t.now += 3 * MIN;
     }
     check("the eleventh family inside the hour goes through", through[10]);
-    check("all twenty go through", through.filter(Boolean).length, 20);
-    check("a twenty-first email-sending try from that address that day is refused", (await submit(store, "intake", "203.0.113.200", "late@example.com", t.now)).allowed, false);
+    check("all nineteen go through", through.filter(Boolean).length, 19);
+    check("a twentieth email-sending try from that address that day is refused", (await submit(store, "intake", "203.0.113.200", "late@example.com", t.now)).allowed, false);
   }
 
   console.log("Scenario — one inbox, hammered from many addresses");
@@ -271,7 +275,7 @@ async function main() {
     const calm = makeTable(() => t.now);
     let one = 0;
     for (let i = 0; i < 40; i++) if ((await submit(calm.store, "book", "198.51.100.9", `m${i}@example.com`, t.now)).allowed) one++;
-    check("one at a time, exactly 20 go through", one, 20);
+    check("one at a time, exactly 19 go through: the email forms' day for one address", one, LIMITS.mail.addressDay);
   }
 
   console.log("release — a try the route refused for its own reasons is not counted");
@@ -357,6 +361,92 @@ async function main() {
       async remove() {},
     };
     check("takeTicket says so, without reading", await takeTicket(missing, { secret: SECRET, scope: "intake", address: "203.0.113.7", email: "a@example.com", now: t.now }), "missing");
+  }
+
+  console.log("The written agreement: a day's budget of its own (backlog #2b)");
+  {
+    const day = (email: (i: number) => string, address = "203.0.113.90") => {
+      const t = { now: START };
+      const table = makeTable(() => t.now);
+      let n = 0;
+      const agreementStep = async () => {
+        t.now += 60 * 1000;
+        const ticket = await takeAgreementTicket(table.store, { secret: SECRET, address, email: email(n++), now: t.now });
+        if (ticket === "missing") throw new Error("the fake table is always there");
+        return ticket;
+      };
+      const sentIt = async (players: number, who = email(0)) => {
+        t.now += 60 * 1000;
+        const ticket = await takeTicket(table.store, { secret: SECRET, scope: "etransfer", address, email: who, now: t.now, weight: players });
+        if (ticket === "missing") throw new Error("the fake table is always there");
+        return ticket.allowed;
+      };
+      return { t, table, agreementStep, sentIt };
+    };
+    const agreementKeys = (address: string, email: string) => [
+      limitKeyHash(SECRET, "agreement-address", address),
+      limitKeyHash(SECRET, "agreement-email", email),
+    ];
+
+    check("its keys are its own: never the forms' key for the same address or email", [
+      limitKeyHash(SECRET, "agreement-address", "203.0.113.90") === limitKeyHash(SECRET, "address", "203.0.113.90"),
+      limitKeyHash(SECRET, "agreement-email", "a@example.com") === limitKeyHash(SECRET, "email", "a@example.com"),
+      limitKeyHash(SECRET, "agreement-address", "x") === limitKeyHash(SECRET, "agreement-email", "x"),
+    ], [false, false, false]);
+
+    // The largest household the page allows, on one transfer.
+    const big = day(() => "big@example.com");
+    check("a household of 12: the agreement step goes through", (await big.agreementStep()).allowed);
+    check("…and so does \"I've sent it\" for all 12", await big.sentIt(12));
+    const bigKeys = agreementKeys("203.0.113.90", "big@example.com");
+    check("…the agreement counted once under each of its two keys, whatever the household's size", big.table.rows.filter((r) => bigKeys.includes(r.key_hash)).map((r) => r.scope), ["etransfer", "etransfer"]);
+    check("…and nothing else counted under them", big.table.rows.filter((r) => !bigKeys.includes(r.key_hash)).length, 2 * 12);
+
+    // A parent enrolling three children, one at a time, inside the hour.
+    const parent = day(() => "parent@example.com");
+    const answers: boolean[] = [];
+    for (let child = 0; child < 3; child++) answers.push((await parent.agreementStep()).allowed, await parent.sentIt(1));
+    check("three children one at a time inside an hour: every step goes through", answers.every(Boolean) && answers.length === 6, true);
+    check("…and a fourth and a fifth child still do", (await parent.agreementStep()).allowed && (await parent.sentIt(1)) && (await parent.agreementStep()).allowed && (await parent.sentIt(1)));
+
+    // A script repeating the agreement step alone, at one inbox.
+    const script = day(() => "loop@example.com");
+    const loop: boolean[] = [];
+    for (let i = 0; i < 12; i++) loop.push((await script.agreementStep()).allowed);
+    check("a script repeating the agreement step at one email is stopped at 8 a day", loop.indexOf(false), LIMITS.agreement.emailDay);
+    check("…and stays stopped", loop.slice(LIMITS.agreement.emailDay).every((ok) => !ok));
+    check("…having counted nothing for a refused step", script.table.rows.length, 2 * LIMITS.agreement.emailDay);
+    check("…and the forms are not touched by it: \"I've sent it\" still goes through", await script.sentIt(1), true);
+
+    // …and at one address, a new email each time.
+    const sweep = day((i) => `fresh${i}@example.com`);
+    const swept: boolean[] = [];
+    for (let i = 0; i < 25; i++) swept.push((await sweep.agreementStep()).allowed);
+    check("a script on one address is stopped at 19 agreements a day", [swept.indexOf(false), swept.filter(Boolean).length], [LIMITS.agreement.addressDay, LIMITS.agreement.addressDay]);
+    sweep.t.now += 24 * 60 * 60 * 1000;
+    check("…and a day later the address may send one again", (await sweep.agreementStep()).allowed);
+
+    // The forms' hits do not count toward the agreement's budget.
+    const forms = day(() => "busy@example.com", "203.0.113.91");
+    for (let i = 0; i < LIMITS.mail.addressDay; i++) await forms.sentIt(1, `other${i}@example.com`);
+    check("an address at the email forms' limit is refused its next form try", await forms.sentIt(1, "late@example.com"), false);
+    check("…and may still be sent a written agreement", (await forms.agreementStep()).allowed);
+
+    // A counted agreement that did not go is given back.
+    const back = day(() => "back@example.com");
+    for (let i = 0; i < 20; i++) await (await back.agreementStep()).release();
+    check("given back twenty times, the budget is as it was: nothing is counted", back.table.rows.length, 0);
+    check("…and the next agreement goes", (await back.agreementStep()).allowed);
+
+    // The two budgets, added up, stay under the day's 100.
+    check("the day's most for one address: 79 through the forms and 19 agreements", maxDailyEmailsPerAddress(), (LIMITS.mail.addressDay - 1) * 3 + 25 + LIMITS.agreement.addressDay);
+    check("…98, under the 100", [maxDailyEmailsPerAddress(), maxDailyEmailsPerAddress() < 100], [98, true]);
+
+    // The verdict the forms use reads no agreement, and takes no such choice.
+    const db = read("src/lib/submissionLimitsDb.ts");
+    check("the route's agreement count is its own function, on the agreement's keys", db.includes("export async function checkAgreementLimit(") && db.includes("takeAgreementTicket(limitStore(createServiceClient()), {") && !db.includes("mailOnly") && !read("src/lib/submissionLimits.ts").includes("mailOnly"));
+    void (limitVerdict as unknown);
+    void PLAYER_MAIL_SCOPE;
   }
 
   // ─── 4. The migration ───────────────────────────────────────────────────────
@@ -457,7 +547,14 @@ async function main() {
     // could not be reached, as with the Sheet). Backlog #83: a player outside
     // the group's ages (or under 18 with no guardian named) and a spot with
     // nothing left to pay are the route's own refusals too; that makes seven.
-    check("checkout: its seven other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 7);
+    // Backlog #2b: a request with no consent, a missing address or phone for
+    // the written agreement, and an agreement email that did not go are the
+    // route's own too; that makes ten. A name the agreement would state that
+    // is empty or over the cap is the eleventh.
+    check("checkout: its eleven other refusals are the only give-backs", (checkout.match(/await ticket\.release\(\);/g) ?? []).length, 11);
+    check("checkout: a request with no consent takes the try back", /if \(!consent\.consentAgreedAt\) \{\s*await ticket\.release\(\);/.test(checkout));
+    check("checkout: a held agreement takes the try back", /if \(agreementSettingsMissing\(\)\) \{\s*await ticket\.release\(\);/.test(checkout) && /await ticket\.release\(\);\s*return agreementHeldResponse\(agreement\.reason\);/.test(checkout));
+    check("checkout: a name the agreement cannot state takes the try back", /if \(!named\.ok\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a sign-up the age check refuses takes the try back", /if \(facts\.refusal\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a spot with nothing left to pay takes the try back", /if \(covered\) \{\s*await ticket\.release\(\);/.test(checkout));
     check("checkout: a seat claim that failed takes the try back", /hold\.status === "failed"\) \{\s*await ticket\.release\(\);/.test(checkout));
@@ -501,7 +598,9 @@ async function main() {
     }
     const wizard = read("src/app/enroll/[cohortId]/EnrollWizard.tsx");
     check("the wizard holds the honeypot field", wizard.includes("const bot = useBotCheck();") && wizard.includes("{bot.field}"));
-    check("it sends the bot fields to all three routes", (wizard.match(/\.\.\.bot\.payload\(\)/g) ?? []).length, 3);
+    // Four calls to three routes: the e-transfer route is asked twice, once
+    // to email the written agreement and once to record the transfer (#2b).
+    check("it sends the bot fields on every call to the three routes", (wizard.match(/\.\.\.bot\.payload\(\)/g) ?? []).length, 4);
     check("it shows a 429's plain line", wizard.includes("res.status !== 429"));
   }
 

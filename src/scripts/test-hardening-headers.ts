@@ -574,7 +574,7 @@ async function main() {
 
     const emailSrc = code("src/lib/email.ts");
     const stubs = consoleCalls(emailSrc).filter((c) => c.includes("STUB EMAIL"));
-    check("every skipped-email line is a fixed label for its kind", stubs.length === 19 && stubs.every((c) => /^console\.log\(["`]\[STUB EMAIL — set RESEND_API_KEY\] An? [A-Za-z0-9 $-]+ email was skipped(\."\)| → \$\{INBOX\}(\\n {2}\$\{adminUrl\})?`\))$/.test(c)), stubs.filter((c) => !/email was skipped/.test(c)));
+    check("every skipped-email line is a fixed label for its kind", stubs.length === 20 && stubs.every((c) => /^console\.log\(["`]\[STUB EMAIL — set RESEND_API_KEY\] An? [A-Za-z0-9 $-]+ email was skipped(\."\)| → \$\{INBOX\}(\\n {2}\$\{adminUrl\})?`\))$/.test(c)), stubs.filter((c) => !/email was skipped/.test(c)));
     check("…the coach's inbox and the admin page's link are the only things a label carries", stubs.every((c) => (c.match(/\$\{[^}]*\}/g) ?? []).every((v) => v === "${INBOX}" || v === "${adminUrl}")) && emailSrc.includes('const INBOX = "info@tennisbootcamp.ca";'));
 
     // The same, at run time: every email skipped with sample people in it.
@@ -673,7 +673,7 @@ async function main() {
     check("0017's header says what a signed-out read gets: a permission error, before and after", /signed-out visitors \(the anon role has no read rule\s+-- of its own on either table, and a read by it ends in a permission error\s+-- from is_admin\(\)/.test(sql) && !/reads nothing, as before/.test(sql));
     const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
     check("the test that runs every route with such a name is in npm test", scripts.test.split(" && npx tsx src/scripts/test-name-refusals.ts").length === 2);
-    check("this file runs in npm test, last, and nowhere else", scripts.test.endsWith(" && npx tsx src/scripts/test-hardening-headers.ts") && scripts.test.split("test-hardening-headers").length === 2 && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
+    check("this file runs in npm test, once", scripts.test.includes(" && npx tsx src/scripts/test-hardening-headers.ts") && scripts.test.split("test-hardening-headers").length === 2 && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
   }
 
   console.log(failed === 0 ? "\nAll hardening checks passed." : `\n${failed} check(s) failed.`);
