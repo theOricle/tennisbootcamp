@@ -106,7 +106,9 @@ export function ProgramViewerPanel({
   const label = (p: ViewerPlayer) => (p.relationship === "self" ? "You" : firstName(p.name) || "Your player");
 
   return (
-    <div className={ruled ? "mt-4 border-t border-[#B4E655]/20 pt-4" : undefined}>
+    // Marked, so a program photo's crop can follow the taller price box
+    // (ProgramPhoto.crop, src/types/program.ts).
+    <div data-viewer-panel className={ruled ? "mt-4 border-t border-[#B4E655]/20 pt-4" : undefined}>
       <p className="text-base font-semibold text-white md:text-sm">
         {several
           ? "Your players are on our list — keep their availability current."

@@ -181,7 +181,7 @@ async function closingChecks() {
       PAGES.home.includes('<JoinClosing source="home-closing" open={open} />') &&
       PAGES.about.includes('<JoinClosing source="about-closing" open={open} />') &&
       PAGES.locations.includes('<JoinClosing source="locations-closing" open={open} />') &&
-      /<JoinClosing\s+className="mt-12"\s+source="program-closing"\s+open=\{open\}/.test(PAGES.program) &&
+      /<JoinClosing\s+className="mt-12[^"]*"\s+source="program-closing"\s+open=\{open\}/.test(PAGES.program) &&
       read("src/app/programs/page.tsx").includes("const anyOpen = anyBlockOpenToJoin(cards);")
   );
   check(
@@ -305,7 +305,8 @@ async function lessonsChecks() {
       afterAsk.slice(0, 120)
     );
     check(`${state}: one lime button on the page`, links.filter(isLime).length === 1, links.filter(isLime).map((a) => a.text).join(" | "));
-    const paragraph = words(/<p class="mt-5 text-sm leading-relaxed text-white\/75">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? "");
+    // Re-pinned for backlog #76: the paragraph is 16px and at most about 65 characters a line (it was text-sm, the column's full width).
+    const paragraph = words(/<p class="mt-5 max-w-md text-base leading-relaxed text-white\/75">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? "");
     check(
       `${state}: the paragraph says what a lesson is and leaves the ask to the panel and the closing: the address shows twice, under the button and in the closing`,
       paragraph === LESSONS_PARAGRAPH && count(words(page), CONTACT_EMAIL) === 2,

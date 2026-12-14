@@ -211,7 +211,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
           the order in the markup is the order seen, at every width. */}
       <Container className="pb-10 pt-6 md:py-14">
         <div
-          className={`grid gap-y-5 md:grid-cols-[38%_minmax(0,1fr)] md:gap-x-12 md:gap-y-6 ${
+          className={`group/hero grid gap-y-5 md:grid-cols-[38%_minmax(0,1fr)] md:gap-x-12 md:gap-y-6 ${
             program.photo?.pair ? "lg:grid-cols-[46%_minmax(0,1fr)]" : ""
           }`.trim()}
         >

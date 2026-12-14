@@ -197,7 +197,7 @@ export const CLASS_LINE =
  * right under it, and the week-one level check is under "Good to know".
  */
 const BOOTCAMP_LONG_DESCRIPTION =
-  `${CLASS_LINE} Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`;
+  CLASS_LINE + ` Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`;
 
 /**
  * What a bootcamp includes, on both bootcamp programs' lists: one group for
@@ -441,7 +441,7 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A young player in a cap steps into a forehand on an outdoor hard court.",
-      crop: "object-[72%_50%]",
+      crop: "object-[68%_50%]",
     },
     plate: "youth-programs",
     plateAlt:
@@ -480,7 +480,7 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A woman leaps into a forehand on a blue hard court, racket drawn back.",
-      crop: "object-[39%_50%]",
+      crop: "object-[37%_50%]",
     },
     plate: "bootcamps",
     plateAlt:
@@ -522,7 +522,9 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A coach at the net feeds balls from a cart to a player on the far side of the court.",
-      crop: "object-[34%_0%]",
+      // Both people; from lg, beside a signed-in holder's taller price box,
+      // the frame is too narrow for two, so it holds the coach.
+      crop: "object-[34%_0%] lg:group-has-[[data-viewer-panel]]/hero:object-[58%_0%]",
       pair: true,
     },
     plate: "court",

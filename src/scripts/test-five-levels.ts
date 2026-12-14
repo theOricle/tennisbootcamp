@@ -266,7 +266,8 @@ async function main() {
   check("Closest fit carries the week-one line and the move-or-refund promise, no legal terms", view.includes("Your coach confirms your level on court in week one.") && view.includes("If another group fits you better, we move you to it at the same price.") && !/\b\d+ days?\b|fee|%/.test(view.slice(at(view, ">Closest fit</h2>"), at(view, 'id="youth-7-10"'))));
 
   const detail = read("src/app/programs/[slug]/page.tsx");
-  check("detail page: one LevelTag per group level, the ladder in set mode, no span chip", detail.includes("<LevelTag key={id} level={id} />") && detail.includes("tiers={tags}") && !detail.includes("<TierRangeBadges levelMin={range.min}") && !detail.includes("formatTierSpan(range") && detail.includes("an age range and one level"));
+  // Re-pinned for backlog #76: the line over the cards says how to pick, by age and level (it read "Each group is built for an age range and one level. …").
+  check("detail page: one LevelTag per group level, the ladder in set mode, no span chip, and the line over the cards picks by age and level", detail.includes("<LevelTag key={id} level={id} />") && detail.includes("tiers={tags}") && !detail.includes("<TierRangeBadges levelMin={range.min}") && !detail.includes("formatTierSpan(range") && detail.includes("Pick a group by age and level."));
   check("the dashboard and the admin keep cohort bands: TierRangeBadges on cohorts only", read("src/app/dashboard/DashboardView.tsx").includes("<TierRangeBadges levelMin={cohort.levelMin}") && read("src/app/admin/cohorts/AdminCohortsClient.tsx").includes("LEVEL_OPTIONS"));
   const intake = read("src/app/intake/page.tsx");
   check("quiz result: the group line carries no span (the title leads with the level), and counts five", !intake.includes("formatTierSpan(g.") && intake.includes("one of ${TIER_COUNT_WORD} tiers"));

@@ -212,7 +212,8 @@ const line = render(createElement(LocationLine, { location: club!, mapLink: true
 check("LocationLine: name · area · map link", line.includes(`>${NAME}</span>`) && line.includes(`</span>${AREA}</span>`) && line.includes("Open in Google Maps"));
 check("PlaceLine: a club with its map link; a note as typed; none, Location to be announced", render(createElement(PlaceLine, { place: placeForCohort({ locationId: "newtonbrook" }), mapLink: true })) === render(createElement(LocationLine, { location: club!, mapLink: true })) && words(render(createElement(PlaceLine, { place: placeForCohort({ locationId: "Downsview Park" }), mapLink: true }))) === "Downsview Park" && words(render(createElement(PlaceLine, { place: placeForCohort({ locationId: "" }) }))) === PLACE_TO_BE_ANNOUNCED);
 const detail = read("src/app/programs/[slug]/page.tsx");
-check("program pages read the places from their cards, never the lineup", detail.includes("const places = cards.length > 0 ? cardsPlaces(cards) : [PLACE_UNSET];") && detail.includes("<PlaceLine key={placeKey(place) || \"unset\"} place={place} mapLink") && !detail.includes("locationsForProgram") && !detail.includes("VENUE_LINE"));
+// Re-pinned for backlog #76: the line names a place only where an open block does. It also read "Location to be announced", which every card without one says.
+check("program pages read the places from their cards, never the lineup, and show only those a block names", detail.includes('const places = cardsPlaces(cards).filter((place) => place.kind !== "unset");') && detail.includes("<PlaceLine key={placeKey(place)} place={place} mapLink") && !detail.includes("PLACE_UNSET") && !detail.includes("locationsForProgram") && !detail.includes("VENUE_LINE"));
 check("no club-membership line on a program page (the sign-up page shows it beside a club it describes)", !detail.includes("membershipNote"));
 
 console.log("Home: Where we train, true either way");

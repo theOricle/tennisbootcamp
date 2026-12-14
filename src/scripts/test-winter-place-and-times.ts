@@ -45,6 +45,7 @@ import { join } from "node:path";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  COHORT_LENGTH,
   COHORT_LENGTH_ADJ,
   COHORT_TOTAL_CENTS,
   COHORT_WEEKS,
@@ -141,8 +142,10 @@ function jsonLdOf(html: string, type: string): Record<string, unknown> | null {
   }
   return null;
 }
-/** The words of a program page's paragraph that says where each group's dates are. */
+/** The sentence a program page's paragraph ended on until backlog #76: each card says whether its dates are set. */
 const DATES_SENTENCE = "Each group below shows its dates and class times once our coaches set them.";
+/** That paragraph now: what happens in a class, and one fixed group for the whole cohort. */
+const PARAGRAPH = `In every class, players rotate between tennis drills and fitness drills built for tennis, then finish with point play. Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`;
 
 const CLUB = locations[0];
 /** The fall lineup's own words: the club, its days, and a class time. */
@@ -239,20 +242,28 @@ async function main() {
   for (const slug of ["youth-programs", "bootcamps", "private-lessons"]) {
     const page = words(render(await ProgramDetailPage({ params: Promise.resolve({ slug }) })));
     const fixed = slug !== "private-lessons";
+    // Re-pinned for backlog #76: each card says its location is to be
+    // announced, so the top of the page says it no second time, and Private
+    // Lessons, with no card and a place set with the player, not at all. The
+    // phone's line ("Days and times to be announced · $210 for 6 classes")
+    // left too: the cards under it say both.
     check(
-      `/programs/${slug} with no open block: the location to be announced${fixed ? ", the schedule line and the phone line say the days and times are, and the heading names no day" : ""}`,
-      page.includes(PLACE_TO_BE_ANNOUNCED) &&
+      fixed
+        ? `/programs/${slug} with no open block: the location to be announced on each card and nowhere else, the schedule line says the days and times are, and the heading names no day`
+        : `/programs/${slug}: no place named, and none to be announced`,
+      (page.match(new RegExp(PLACE_TO_BE_ANNOUNCED, "g")) ?? []).length === groupsForProgram(slug).filter((g) => g.status !== "arranged").length &&
         !page.includes(CLUB.name) &&
         !WEEKDAY.test(page) &&
-        (!fixed || (page.includes(`${LENGTH_LEAD} · ${TIMES_TO_BE_ANNOUNCED}`) && page.includes(`${TIMES_TO_BE_ANNOUNCED} · $`) && /Three groups (Each|Every)/.test(page))),
+        (!fixed || (page.includes(`${LENGTH_LEAD} · ${TIMES_TO_BE_ANNOUNCED}`) && !page.includes(`${TIMES_TO_BE_ANNOUNCED} · $`) && /Three groups Pick a group/.test(page))),
       page.slice(0, 600)
     );
-    // Fix round: "Each group below shows its dates and class times." sat
-    // above cards that read Dates coming soon.
+    // Re-pinned for backlog #76: the paragraph says nothing about dates or
+    // class times, so it can promise none over cards that read Dates coming
+    // soon.
     if (fixed) {
       check(
-        `/programs/${slug} with no open block: the paragraph says each group shows its dates and class times once our coaches set them, over cards that read Dates coming soon`,
-        page.includes(DATES_SENTENCE) && !page.includes("shows its dates and class times. ") && page.includes(DATES_COMING_SOON)
+        `/programs/${slug} with no open block: the paragraph leaves the dates and class times to the cards, which read Dates coming soon`,
+        page.includes(PARAGRAPH) && !page.includes(DATES_SENTENCE) && !page.includes("shows its dates and class times") && page.includes(DATES_COMING_SOON)
       );
     }
   }
@@ -318,13 +329,15 @@ async function main() {
   );
   const adultHtml = render(await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }));
   const adultPage = words(adultHtml);
-  check("a program page with a block at the club: the club with its map link, and to be announced for the groups with none", adultPage.includes(`${CLUB.name} · ${CLUB.area} · Open in Google Maps`) && adultPage.includes(PLACE_TO_BE_ANNOUNCED));
+  // Re-pinned for backlog #76: the top names only the places a block names, the club and the typed one; a group with none says so on its card.
+  const adultTop = adultPage.slice(0, adultPage.indexOf(" groups Pick a group"));
+  check("a program page with a block at the club: its top names the club with its map link and the typed place, and only the cards say to be announced", adultTop.includes(`${CLUB.name} · ${CLUB.area} · Open in Google Maps`) && adultTop.includes("Downsview Park, court 3") && !adultTop.includes(PLACE_TO_BE_ANNOUNCED) && adultPage.includes(PLACE_TO_BE_ANNOUNCED), adultTop);
   /** Every CourseInstance in a page's Course markup. */
   const instancesOf = (html: string) => [jsonLdOf(html, "Course")?.hasCourseInstance].flat() as (Record<string, unknown> | undefined)[];
   // Fix round: the search description is the page's own schedule line.
   check(
-    "…its paragraph still true with blocks open, and while only some cards have days, the schedule line and the search description are the length alone",
-    adultPage.includes(DATES_SENTENCE) && adultPage.includes(`${LENGTH_LEAD} `) && !adultPage.includes(`${LENGTH_LEAD} · `) && instancesOf(adultHtml).length > 0 && instancesOf(adultHtml).every((i) => i?.description === LENGTH_LEAD),
+    "…its paragraph the same with blocks open, and while only some cards have days, the schedule line and the search description are the length alone",
+    adultPage.includes(PARAGRAPH) && !adultPage.includes(DATES_SENTENCE) && adultPage.includes(`${LENGTH_LEAD} `) && !adultPage.includes(`${LENGTH_LEAD} · `) && instancesOf(adultHtml).length > 0 && instancesOf(adultHtml).every((i) => i?.description === LENGTH_LEAD),
     JSON.stringify(instancesOf(adultHtml))
   );
   setCohortRows([row("named-row", "newtonbrook"), row("typed-row", "Downsview Park, court 3", { level_min: 1, level_max: 1.5 }), row("adv-row", null, { level_min: 4, level_max: 4.5 })]);
