@@ -119,7 +119,7 @@ export function ProgramViewerPanel({
       </p>
       {span && ranked.length > 0 && (
         <>
-          <ul className="mt-3 space-y-1 text-base text-white/85 md:text-sm">
+          <ul className="mt-3 space-y-1 text-pretty text-base text-white/85 md:text-sm">
             {ranked.map((p) => {
               const inside = cohortAdmitsLevel(p.level, span.min, span.max);
               return (

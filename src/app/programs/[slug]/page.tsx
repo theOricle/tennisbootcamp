@@ -446,10 +446,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   </span>
                 </p>
                 {program.levelNote && (
-                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm">{program.levelNote}.</p>
+                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm md:leading-relaxed">{program.levelNote}.</p>
                 )}
                 {!program.comingSoon && (
-                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm">
+                  <p className="mt-2 text-pretty text-base leading-relaxed text-white/70 md:text-sm md:leading-relaxed">
                     {arranged
                       ? "Our coaches place every player on the ladder, from the quiz or on court."
                       : "Every group trains at one level, and your coach confirms yours on court in week one."}
@@ -487,7 +487,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               <ViewerSwap
                 guest={null}
                 member={
-                  <p className="mb-6 max-w-lg text-pretty text-base leading-relaxed text-white/60 md:text-sm">
+                  <p className="mb-6 max-w-lg text-pretty text-base leading-relaxed text-white/60 md:text-sm md:leading-relaxed">
                     You&apos;re on our list: our coaches place you in a group by level
                     and schedule, and your group, dates and price land on your dashboard.
                   </p>
@@ -499,7 +499,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
         )}
 
         {program.related && (
-          <p className="mt-10 text-base leading-relaxed text-white/70 md:text-sm">
+          <p className="mt-10 text-base leading-relaxed text-white/70 md:text-sm md:leading-relaxed">
             {program.related.text}{" "}
             <Link
               href={program.related.href}

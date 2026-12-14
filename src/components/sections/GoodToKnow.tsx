@@ -117,7 +117,7 @@ export function GoodToKnow({
               {row.icon}
             </span>
             <h3 className="text-[17px] font-semibold leading-snug text-white md:text-lg">{row.title}</h3>
-            <p className="mt-1 max-w-xl text-pretty text-base text-white/75 md:text-[15px]">{row.body}</p>
+            <p className="mt-1 max-w-xl text-pretty text-base text-white/75 md:text-[15px] md:leading-normal">{row.body}</p>
             {row.link && <p>{row.link}</p>}
           </li>
         ))}

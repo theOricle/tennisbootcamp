@@ -18,7 +18,7 @@
 //     and make-ups" says one sentence, built from COOLING_OFF_DAYS and true
 //     to the Program Policies; with no block open the email form stands
 //     alone under #cohorts for a visitor; and on a phone no sentence outside
-//     the cards is under 16px.
+//     the cards is under 16px, while a computer keeps the line heights it had.
 //
 // Pages render through the stand-in database client (stub-cohort-reads.ts),
 // with sample blocks only. What a width shows is read from each element's own
@@ -490,6 +490,25 @@ async function everyWidthChecks() {
     }
   }
   setCohortRows([]);
+
+  // …and a computer reads the lines it did. A named size sets a line height
+  // of its own (md:text-sm undoes leading-relaxed) and a typed one sets none
+  // (md:text-[15px] keeps the phone's 24px), so a line that is 16px on a
+  // phone names its line height again from md where the size would change it.
+  const keepsItsLines = (el: El) => {
+    const size = el.classes.find((c) => /^md:text-(?:xs|sm|lg|\[\d+px\])$/.test(c));
+    if (!el.classes.includes("text-base") || !size) return true;
+    const leading = el.classes.find((c) => c.startsWith("leading-"));
+    return leading ? el.classes.includes(`md:${leading}`) : !size.includes("[") || el.classes.includes("md:leading-normal");
+  };
+  for (const p of listedPrograms) {
+    for (const who of ["guest", "member"] as const) {
+      const page = await pageFor(p.slug, who);
+      const resized = all(page, (el) => el.classes.includes("text-base") && el.classes.some((c) => c.startsWith("md:text-")));
+      const lost = resized.filter((el) => !keepsItsLines(el));
+      check(`${p.slug}, ${who === "guest" ? "a visitor" : "a holder"}: a computer keeps the line heights it had`, resized.length > 1 && lost.length === 0, lost.map((el) => el.classes.join(" ")).join(" | "));
+    }
+  }
 }
 
 phoneChecks()
