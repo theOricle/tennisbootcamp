@@ -527,6 +527,9 @@ async function everyWidthChecks() {
   setCohortRows([]);
   const title = find(parse(renderToStaticMarkup(createElement(EmailCapture, { source: "test" }))), (el) => el.tag === "h2");
   check("the email form's heading wraps balanced", title?.classes.includes("text-balance") === true);
+  const lessonsLine = listedPrograms.find((p) => p.slug === "private-lessons")?.priceLine ?? "-";
+  const lessonsLines = all(await pageFor("private-lessons"), (el) => el.tag === "p" && words(el) === lessonsLine);
+  check("…and so does the Private Lessons price line, so its last two words never sit alone", lessonsLines.length === 1 && lessonsLines[0].classes.includes("text-balance"), lessonsLines.map((el) => el.classes.join(" ")).join(" | "));
 
   // Body text on a phone.
   const SIZES: Record<string, number> = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, "2xl": 24, "3xl": 30, "4xl": 36, "5xl": 48 };

@@ -289,7 +289,9 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               </p>
             )}
             {priceLine && (
-              <p className="mt-3 text-pretty text-base text-white md:text-sm">{priceLine}</p>
+              // Balanced, so a computer never leaves the Private Lessons
+              // line's last two words on a line of their own.
+              <p className="mt-3 text-balance text-base text-white md:text-sm">{priceLine}</p>
             )}
             {nextStart && (
               <p className="mt-3 text-sm font-semibold text-[#B4E655]">
