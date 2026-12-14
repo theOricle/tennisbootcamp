@@ -1,37 +1,56 @@
 // Run from project root: npx tsx src/scripts/test-error-report.ts
 //
 // Pins backlog #117, the error log, off until SENTRY_DSN is set:
-//  1. The scrubber (src/lib/errorScrub.ts) on sample values: emails, phone
-//     numbers, sign-in links, tokens, the values Postgres, Resend, Stripe and
-//     Google Sheets echo in their messages, dates, long numbers; the 500
-//     character cap; and what it must leave alone.
+//  1. The scrubber (src/lib/errorScrub.ts) on sample values: emails in any
+//     script and the names in front of them, a URL's query, short secrets,
+//     quoted text, phone numbers, dates, postal codes, header values, tokens,
+//     the values Postgres, Resend, Stripe and Google Sheets echo in their
+//     messages; the 500 character cap; what it must leave alone; and each
+//     rule on 200,000 characters of its worst input.
 //  2. The event (src/lib/errorReport.ts) carries only allowlisted keys, the
-//     exact set asserted, and none of an error's other fields.
+//     exact set asserted, and none of an error's other fields; a code only in
+//     the shapes a code has.
 //  3. With no key, nothing is sent, whatever comes in.
 //  4. With a key: the envelope endpoint, the public key in X-Sentry-Auth, a
 //     3-second timeout; a failed send throws nothing and logs nothing.
-//  5. The route (/api/error-report): 405, 413, 400 and 204, unknown fields
-//     dropped, 10 a minute from one address.
+//  5. The route (/api/error-report): our own pages only, 405, 413, 400 and
+//     204, unknown fields and links dropped, 10 a minute from one address,
+//     the address kept only as a keyed hash.
 //  6. The console.error wrapper: the original first and unchanged, Error
-//     objects only, the same error once in 10 minutes, 20 a minute; the
-//     route's report wins over console.error's for one error.
-//  7. src/instrumentation.ts: off without the key and outside Node.js; with
+//     objects and database errors only, the same error once in 10 minutes;
+//     the route's report wins over console.error's for one error.
+//  7. Two budgets: 20 a minute and 150 a day for the server, 5 and 40 for the
+//     browser, never shared; a malformed request is one event.
+//  8. src/instrumentation.ts: off without the key and outside Node.js; with
 //     it, onRequestError sends the route pattern, never the path or headers.
-//  8. The error screens' report: one body under 2 KB, by beacon else fetch.
+//  9. The error screens' report: one body under 2 KB, by beacon else fetch.
 //
 // Sample values only (example.com, 416-555-0100). Nothing leaves: fetch is a
 // stand-in from the first line. Exits non-zero on any failure.
 
 // First: errorReport.ts imports "server-only".
 import "./stub-server-only";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLACEHOLDER, SCRUB_LIMIT, scrubFrameFile, scrubPath, scrubRoutePattern, scrubText, scrubTypeName } from "../lib/errorScrub";
+import { NextRequest } from "next/server";
+import {
+  PLACEHOLDER,
+  SCRUB_LIMIT,
+  SCRUB_RULES,
+  scrubBrowserText,
+  scrubFrameFile,
+  scrubLinks,
+  scrubPath,
+  scrubRoutePattern,
+  scrubText,
+  scrubTypeName,
+} from "../lib/errorScrub";
 import {
   BROWSER_BODY_LIMIT,
-  BROWSER_REPORTS_PER_MINUTE,
   DEDUPE_MS,
-  EVENTS_PER_MINUTE,
+  EVENT_LIMITS,
+  REPORTS_PER_ADDRESS,
   browserReportFrom,
   buildEvent,
   factsFromError,
@@ -44,6 +63,7 @@ import {
   type SentryEvent,
 } from "../lib/errorReport";
 import * as route from "../app/api/error-report/route";
+import { POST as newsletterPost } from "../app/api/newsletter/route";
 import { onRequestError, register } from "../instrumentation";
 import { ERROR_REPORT_PATH, errorReportBody, sendErrorReport } from "../lib/browserErrorReport";
 
@@ -121,9 +141,22 @@ function eventIn(one: Sent | undefined): SentryEvent | null {
   }
 }
 
-function post(body: BodyInit, headers: Record<string, string> = {}): Request {
-  return new Request("https://tennisbootcamp.example/api/error-report", { method: "POST", body, headers, duplex: "half" } as RequestInit);
+const OWN_HOST = "tennisbootcamp.example";
+const OWN_ORIGIN = `https://${OWN_HOST}`;
+
+/** A POST to the route with these headers and no others. */
+function postWith(body: BodyInit, headers: Record<string, string>): Request {
+  return new Request(`${OWN_ORIGIN}/api/error-report`, { method: "POST", body, headers, duplex: "half" } as RequestInit);
 }
+
+/** The same as a browser's beacon sends it from one of our own pages. */
+function post(body: BodyInit, headers: Record<string, string> = {}): Request {
+  return postWith(body, { host: OWN_HOST, origin: OWN_ORIGIN, "sec-fetch-site": "same-origin", ...headers });
+}
+
+/** What the error log holds in memory. */
+type Held = { addresses: Map<string, unknown>; secret: Buffer; ledgers: unknown };
+const held = () => (globalThis as Record<symbol, unknown>)[Symbol.for("tennisbootcamp.errorReport.state")] as Held;
 
 // ─── 1. The scrubber ──────────────────────────────────────────────────────────
 
@@ -135,6 +168,20 @@ function scrubberChecks() {
     ["an email with its name", '"Jane Doe" <jane@example.com>', PLACEHOLDER.email],
     ["an email with a bare name", "Jane Doe <jane@example.com>", PLACEHOLDER.email],
     ["an email in a URL's encoding", "jane%40example.com", PLACEHOLDER.email],
+    ["an email with an apostrophe", "sean.o'neil@example.com", PLACEHOLDER.email],
+    ["an email with an accent before the @", "andré.tremblay@example.com", PLACEHOLDER.email],
+    ["an email with an accent right before the @", "andré@example.com", PLACEHOLDER.email],
+    ["an email with an accent after the @", "jane@exämple.com", PLACEHOLDER.email],
+    ["the same in a URL's encoding", "andré%40exämple.com", PLACEHOLDER.email],
+    ["an email with a quoted part", '"jane doe"@example.com', PLACEHOLDER.email],
+    ["an email with brackets in it", "jane(kids)@example.com", PLACEHOLDER.email],
+    ["an email in another script", "джейн@пример.рф", PLACEHOLDER.email],
+    ["an email in quotes, and one that ends a sentence", "'jane@example.com' or sean.o'neil@example.com.", "'[email]' or [email]."],
+    ["a lower-case name in front of an email", "jane doe <jane@example.com>", PLACEHOLDER.email],
+    ["a name of five words with accents in front of an email", "Élodie van der Berg Roy <elodie@example.com>", PLACEHOLDER.email],
+    ["two named emails after a word and a colon", 'To: jane doe <jane@example.com>, "Bob Roy" <bob@example.com>', "To: [email], [email]"],
+    ["a package's path", "node_modules/@supabase/auth-js@2.1.0/dist/x.js", "node_modules/@supabase/auth-js@2.1.0/dist/x.js"],
+    ["a package's version", "next@16.5.0", "next@16.5.0"],
     ["a phone number", "416-555-0100", PLACEHOLDER.phone],
     ["a phone number with brackets", "(416) 555-0100", PLACEHOLDER.phone],
     ["a phone number with +1", "+1 416 555 0100", PLACEHOLDER.phone],
@@ -152,6 +199,28 @@ function scrubberChecks() {
     ["a bare #access_token fragment", "#access_token=abc.def&type=recovery", PLACEHOLDER.url],
     ["a URL with a user and password", "https://user:pass@db.example.com/x", PLACEHOLDER.url],
     ["any other URL loses its query and fragment", "fetch failed for https://tennisbootcamp.ca/programs?utm_source=x#top.", "fetch failed for https://tennisbootcamp.ca/programs."],
+    ["a URL whose query has square brackets", "https://api.example.com/v1/people?filter[name]=Jane%20Doe&token=ab12cd34", PLACEHOLDER.url],
+    [
+      "a URL whose query has round brackets and an asterisk",
+      "https://x.supabase.example/rest/v1/participants?or=(full_name.ilike.*Jane*,id.eq.4)",
+      "https://x.supabase.example/rest/v1/participants",
+    ],
+    ["a host and path with no scheme", "tennisbootcamp.ca/auth/callback?code=ab12cd&name=Jane+Doe", PLACEHOLDER.url],
+    ["the same with no secret in it", "open tennisbootcamp.ca/programs?name=O'Neil&dob=2010-05-04 now", "open tennisbootcamp.ca/programs now"],
+    ["a site path with brackets in its fragment", "(/programs#name={Jane}[Doe](x), twice)", "(/programs, twice)"],
+    ["a query in a URL's encoding", "/enroll/abc%3Fname%3DJane", "/enroll/abc"],
+    ["a URL that holds a password with a bracket in it", "postgres://user:pa(ss@db.example.com/x", PLACEHOLDER.url],
+    ...["token", "code", "key", "secret", "signature", "session", "password", "passwd", "otp", "jwt", "api_key", "sb-access-token"].map((name): [string, string, string] => [
+      "a short secret",
+      `${name}=ab12`,
+      `${name}=[value]`,
+    ]),
+    ["a short secret in quotes", "token = 'ab 12', next", "token = '[value]', next"],
+    ["a comparison is no secret", "code === 5 and (key) => value", "code === 5 and (key) => value"],
+    ["what follows Cookie:", "Cookie: sb-access-token=ab12; theme=dark", "Cookie: [value]"],
+    ["what follows Set-Cookie:", "Set-Cookie: sid=ab12; Path=/", "Set-Cookie: [value]"],
+    ["what follows Authorization:, to the line's end", "Authorization: Basic ab12\nnext line", "Authorization: [value]\nnext line"],
+    ["what follows Bearer", "sent Bearer ab12 to it", "sent Bearer [value] to it"],
     [
       "a JWT-shaped string",
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
@@ -178,11 +247,11 @@ function scrubberChecks() {
       'null value in column "age_band" violates not-null constraint. Failing row contains ([value])',
     ],
     ["Postgres's input error", 'invalid input syntax for type uuid: "jane"', 'invalid input syntax for type uuid: "[value]"'],
-    // Resend (the message src/lib/email.ts throws)
+    // Resend, in its own words
     [
       "Resend's refusal",
-      "Resend refused the message to jane@example.com: You can only send testing emails to your own email address (owner@example.com).",
-      "Resend refused the message to [email]: You can only send testing emails to your own email address ([email]).",
+      "You can only send testing emails to your own email address (owner@example.com). jane@example.com is not yours.",
+      "You can only send testing emails to your own email address ([email]). [email] is not yours.",
     ],
     // Stripe
     ["Stripe's missing customer", "No such customer: 'cus_NffrFeUfNV2Hib'", "No such customer: '[value]'"],
@@ -192,9 +261,22 @@ function scrubberChecks() {
     ["a Sheets string value", 'Invalid values[2][1]: string_value: "Jane Doe"', 'Invalid values[2][1]: string_value: "[value]"'],
     [
       "a Sheets value in quotes",
-      "Invalid value at 'data.values[0]' (type.googleapis.com/google.protobuf.ListValue), \"416-555-0100\"",
-      "Invalid value at 'data.values[0]' (type.googleapis.com/google.protobuf.ListValue), \"[phone]\"",
+      "Invalid value at 'data.values[0]' (type.googleapis.com/google.protobuf.ListValue), \"Jane Doe\"",
+      "Invalid value at 'data.values[0]' (type.googleapis.com/google.protobuf.ListValue), \"[value]\"",
     ],
+    ["a Sheets unknown name", 'Invalid JSON payload received. Unknown name "Jane Doe" at \'data\'', 'Invalid JSON payload received. Unknown name "[value]" at \'data\''],
+    // Quoted text
+    ["what JSON.parse could not read", "Unexpected token 'u', \"fullName=Ja\"... is not valid JSON", "Unexpected token 'u', \"[value]\"... is not valid JSON"],
+    ["the same with quotes of its own", 'Unexpected token \'J\', ..."ullName": Jane Doe, "... is not valid JSON', "Unexpected token 'J', ...\"[value]\"... is not valid JSON"],
+    ["quoted text with quotes in it, and one that never closes", 'got "Jane "JJ" Doe", then "Amy Roy', 'got "[value]", then "[value]"'],
+    ["a table's name", 'relation "participants" does not exist', 'relation "participants" does not exist'],
+    [
+      "a column's, a table's and a constraint's",
+      'null value in column "age_band" of relation "participants" violates check constraint "participants_age_band_check"',
+      'null value in column "age_band" of relation "participants" violates check constraint "participants_age_band_check"',
+    ],
+    ["a constraint's", 'violates unique constraint "enrollments_active_key"', 'violates unique constraint "enrollments_active_key"'],
+    ["…but not two words after one of those", 'relation "jane roy" is missing', 'relation "[value]" is missing'],
     // Supabase Auth
     ["Supabase Auth's invalid email", 'Email address "jane@example" is invalid', 'Email address "[email]" is invalid'],
     // Dates and numbers
@@ -204,7 +286,17 @@ function scrubberChecks() {
     ["a JavaScript date", "Tue May 04 2010 00:00:00 GMT-0400", "[date] 00:00:00 GMT-0400"],
     ["a run of 6 or more digits", "order 12345678", "order [number]"],
     ["a grouped number too long to be a phone", "card 4242 4242 4242 4242", "card [number]"],
+    ["a date with one-digit parts", "2010-5-4", PLACEHOLDER.date],
+    ["a date with dots, the year first", "2010.05.04", PLACEHOLDER.date],
+    ["a date with the month's name and dashes", "04-May-2010", PLACEHOLDER.date],
+    ["phone numbers split by a no-break space", "416\u00a0555\u00a00100 · +44\u00a020\u00a07946\u00a00958", "[phone] · [phone]"],
+    ["…by a non-breaking hyphen, an en dash and an em dash", "416\u2011555\u20110100 · 416\u2013555\u20130100 · 416\u2014555\u20140100", "[phone] · [phone] · [phone]"],
+    ["…by a slash", "416/555/0100 · 416/555-0100 · 020/7946/0958", "[phone] · [phone] · [phone]"],
+    ["Canadian postal codes", "M2N 1A1 · m2n1a1 · M2N-1A1", "[postal code] · [postal code] · [postal code]"],
     // Left alone
+    ["version numbers", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456"],
+    ["line and column numbers", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000"],
+    ["short codes", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · ES2017 · HTTP/1.1", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · ES2017 · HTTP/1.1"],
     ["a plain message", "Cannot read properties of undefined (reading 'map')", "Cannot read properties of undefined (reading 'map')"],
     ["a network error", "fetch failed", "fetch failed"],
     ["a route pattern", "/enroll/[cohortId]", "/enroll/[cohortId]"],
@@ -222,6 +314,12 @@ function scrubberChecks() {
     "a value is never read in half where a long string is cut: the cut goes back to a break, and a run with no break is dropped whole",
     !/\d/.test(scrubText(`${"a ".repeat(1999)}x416-555-0100`)) && scrubText(`${"x".repeat(3990)}/416-555-0100`) === "…",
     scrubText(`${"a ".repeat(1999)}x416-555-0100`).slice(-40),
+  );
+  const cuts = Array.from({ length: 12 }, (_, i) => scrubText(`${"a".repeat(490 + i)}${"😀".repeat(20)}`));
+  check(
+    "the cut never leaves half of a two-part character, wherever it falls",
+    cuts.every((cut) => cut.length <= SCRUB_LIMIT && cut.length >= SCRUB_LIMIT - 1 && !/\p{Cs}/u.test(cut)) && !/\p{Cs}/u.test(scrubText("Unexpected token '\ud83d'")),
+    cuts.map((cut) => `${cut.length}${/\p{Cs}/u.test(cut) ? " (half)" : ""}`).join(", "),
   );
   check("anything that is not a string reads as nothing", scrubText(undefined) === "" && scrubText(42) === "" && scrubText({ email: "jane@example.com" }) === "");
   check(
@@ -243,11 +341,54 @@ function scrubberChecks() {
       scrubFrameFile("/home/jane/app/server.js") === "server.js" &&
       scrubFrameFile("node:internal/process/task_queues") === "node:internal/process/task_queues",
   );
+  const bundled = ".next/server/chunks/node_modules_@supabase_supabase-js_dist_index_mjs_087pi7gvho4jt._.js";
+  check("a bundled package's file keeps its scope and its hash: neither is an email or a token", scrubFrameFile(`/var/task/${bundled}`) === bundled, scrubFrameFile(`/var/task/${bundled}`));
   check(
     "a type name is kept only when it is a plain name the rules leave alone",
-    scrubTypeName("PostgrestError") === "PostgrestError" && scrubTypeName("jane@example.com") === undefined && scrubTypeName("Error 416-555-0100") === undefined,
+    scrubTypeName("PostgrestError") === "PostgrestError" && scrubTypeName("jane@example.com") === undefined && scrubTypeName("Error 416-555-0100") === undefined && scrubTypeName("evil.com") === undefined,
   );
   check("the scrubber imports nothing (no server-only), so this test loads it as it is", !/^import\b/m.test(read("src/lib/errorScrub.ts")));
+}
+
+/** Each rule's slowest inputs: what a pattern that starts over from each character would take minutes on. */
+const WORST: Record<string, string[]> = {
+  "JSON.parse errors": ['"a" is not valid JSON', '"'],
+  "Postgres details": ["key (a)=(\n", "key (a)=("],
+  headers: ["bearer ", "cookie "],
+  addresses: ["://a", "/?!"],
+  "quotes after a colon": [":'", ':"a'],
+  emails: ["a@b", '"@bb'],
+  "other double quotes": ['"', 'relation "a_'],
+  "short secrets": ["=a", "token='"],
+  tokens: ["aaaaaaaaaaaaaaaaaaa ", "eyJaaaaa."],
+  dates: ["1/1/", "mon may "],
+  "phone numbers": ["11 ", "+1 "],
+  "postal codes": ["m2n1", "m2n "],
+  "long numbers": ["1", "11111a"],
+  links: ["a.a/", "aa:"],
+};
+
+function speedChecks() {
+  const LENGTH = 200_000;
+  const rules = [...SCRUB_RULES, { name: "links", apply: scrubLinks }];
+  const inputs = new Map(Object.entries(WORST).map(([name, pieces]) => [name, pieces.map((piece) => piece.repeat(Math.ceil(LENGTH / piece.length)).slice(0, LENGTH))]));
+  check("every rule has its worst inputs below", rules.every((rule) => inputs.has(rule.name)) && inputs.size === rules.length, rules.map((rule) => rule.name).filter((name) => !inputs.has(name)).join(", "));
+  // The best of three runs, so a busy machine does not fail it.
+  let best = Infinity;
+  let slowest = "";
+  for (let run = 0; run < 3 && best >= 1000; run++) {
+    const times = rules.map((rule) => {
+      const start = performance.now();
+      for (const input of inputs.get(rule.name) ?? []) rule.apply(input);
+      return { name: rule.name, ms: performance.now() - start };
+    });
+    const total = times.reduce((sum, { ms }) => sum + ms, 0);
+    if (total < best) {
+      best = total;
+      slowest = [...times].sort((a, b) => b.ms - a.ms).slice(0, 3).map(({ name, ms }) => `${name} ${Math.round(ms)} ms`).join(", ");
+    }
+  }
+  check("all the rules together read 200,000 characters of their worst inputs, two each, in under a second", best < 1000, `${Math.round(best)} ms: ${slowest}`);
 }
 
 // ─── 2. The event ─────────────────────────────────────────────────────────────
@@ -317,12 +458,23 @@ function eventChecks() {
     frames.map((frame) => frame.filename).join(" | "),
   );
 
-  const odd = Object.assign(new Error("x"), { code: { email: "jane@example.com" }, statusCode: 402, digest: "NEXT_REDIRECT;replace;/x?email=jane@example.com;307;" });
+  const tagOf = (code: unknown) => factsFromError(Object.assign(new Error("x"), { code })).code;
+  const allowed = [403, "403", "23505", "42P01", "0A000", "P0001", "HV000", "XX000", "F0000", "PGRST116", "ECONNRESET", "ERR_INVALID_URL", "INVALID_ARGUMENT", "resource_missing"];
+  const dropped = ["INVITE-ab12cd34", "jane", "Jane", "JANE-DOE", "ab12cd34", "AB12CD34", "123456", 123456, -5, 4.5, "", "jane@example.com", "416-555-0100", "jane_2010", "PGRST-1", "23505 ", "X".repeat(41), { email: "jane@example.com" }, null];
+  const wrong = [...allowed.filter((code) => tagOf(code) !== String(code)), ...dropped.filter((code) => tagOf(code) !== undefined)];
+  check(
+    "a code leaves only in the shapes a code has: up to five digits, Postgres's five characters, PGRST and digits, an upper-case constant, lower-case words joined by underscores",
+    wrong.length === 0,
+    wrong.map((code) => JSON.stringify(code)).join(", "),
+  );
+  const odd = Object.assign(new Error("x"), { statusCode: 402, digest: "NEXT_REDIRECT;replace;/x?email=jane@example.com;307;" });
   const oddFacts = factsFromError(odd);
   check(
-    "code and status leave only when short strings or numbers (a Stripe statusCode counts); a digest only when digits",
-    oddFacts.code === undefined && oddFacts.status === "402" && oddFacts.digest === undefined && factsFromError(Object.assign(new Error("x"), { code: "x".repeat(41) })).code === undefined,
+    "a status follows the same rule (a Stripe statusCode counts); a digest leaves only when digits",
+    oddFacts.status === "402" && oddFacts.digest === undefined && factsFromError(Object.assign(new Error("x"), { status: "INVITE-ab12cd34" })).status === undefined,
   );
+  const named = factsFromError({ name: "Jane", message: "for jane@example.com", stack: "Jane\n    at Jane Doe (5 Main St:1:2)" });
+  check("a plain object's own name and stack are never read", named.type === "Object" && named.message === "for [email]" && named.frames.length === 0, JSON.stringify(named));
   check(
     "a message is scrubbed and capped; a thrown string is a message; anything else is an Error with no message",
     factsFromError(new Error(`for jane@example.com ${"x ".repeat(600)}`)).message.startsWith("for [email] ") &&
@@ -333,6 +485,14 @@ function eventChecks() {
   );
   const messageFrames = factsFromError(new Error("line one\n    at jane@example.com (C:/Users/jane/secret.js:1:1)")).frames;
   check("no line of a message is read as a stack frame", messageFrames.every((frame) => !frame.filename.includes("secret") && frame.function !== PLACEHOLDER.email));
+  const reworded = new Error("line one\n    at Jane Doe's house\n    at 5 Main St (Toronto)");
+  reworded.message = "line one";
+  const rewordedFrames = factsFromError(reworded).frames;
+  check(
+    "nor when the message was changed after the stack was written: only V8's own lines are frames",
+    rewordedFrames.length > 0 && rewordedFrames.every((frame) => frame.lineno !== undefined || /^(?:<anonymous>|native|index \d+)$/.test(frame.filename)) && !/Jane|Main|Toronto/.test(JSON.stringify(rewordedFrames)),
+    JSON.stringify(rewordedFrames.slice(0, 2)),
+  );
 
   delete process.env.VERCEL_GIT_COMMIT_SHA;
   process.env.VERCEL_ENV = "Production; drop";
@@ -491,27 +651,119 @@ async function routeChecks() {
   await fresh();
   keyOn();
   const limited: number[] = [];
-  for (let i = 0; i <= BROWSER_REPORTS_PER_MINUTE; i++) {
-    limited.push((await route.POST(post(JSON.stringify({ screen: "page", message: `error number ${i}` }), { "x-forwarded-for": "203.0.113.7" }))).status);
-  }
+  const sameReport = (from: string) => post(JSON.stringify({ screen: "page", message: "the same error" }), { "x-forwarded-for": from });
+  for (let i = 0; i < REPORTS_PER_ADDRESS; i++) limited.push((await route.POST(sameReport("203.0.113.7"))).status);
+  limited.push((await route.POST(post(JSON.stringify({ screen: "page", message: "an eleventh report" }), { "x-forwarded-for": "203.0.113.7" }))).status);
   await settleErrorReports();
   const fromOne = sent.length;
   limited.push((await route.POST(post(JSON.stringify({ screen: "page", message: "error from elsewhere" }), { "x-forwarded-for": "198.51.100.9" }))).status);
   await settleErrorReports();
   check(
-    `${BROWSER_REPORTS_PER_MINUTE} reports a minute from one address; the next still answers 204, and is not sent; another address is`,
-    limited.every((status) => status === 204) && fromOne === BROWSER_REPORTS_PER_MINUTE && sent.length === BROWSER_REPORTS_PER_MINUTE + 1,
+    "10 reports a minute from one address; the next still answers 204, and is not sent; another address's is",
+    REPORTS_PER_ADDRESS === 10 && limited.every((status) => status === 204) && fromOne === 1 && sent.length === 2,
     `${fromOne} then ${sent.length}`,
+  );
+  const { addresses, secret } = held();
+  const keptKeys = [...addresses.keys()];
+  const keyed = (address: string, key: Buffer) => createHmac("sha256", key).update(address).digest("base64url");
+  const plain = (["hex", "base64", "base64url"] as const).map((form) => createHash("sha256").update("203.0.113.7").digest(form));
+  check(
+    "an address is kept only as a hash keyed with this copy's own 32-byte secret, never as it is and never as a plain hash",
+    secret.length === 32 &&
+      keptKeys.length === 2 &&
+      keptKeys.includes(keyed("203.0.113.7", secret)) &&
+      keptKeys.includes(keyed("198.51.100.9", secret)) &&
+      !keptKeys.some((key) => plain.includes(key) || key.includes("203.0.113")) &&
+      !JSON.stringify([...addresses]).includes("203.0.113") &&
+      !JSON.stringify(held().ledgers).includes("203.0.113"),
+    keptKeys.join(", "),
   );
   now += 61_000;
   await route.POST(post(JSON.stringify({ screen: "page", message: "a minute later" }), { "x-forwarded-for": "203.0.113.7" }));
   await settleErrorReports();
-  check("a minute later that address may report again", sent.length === BROWSER_REPORTS_PER_MINUTE + 2, `${sent.length}`);
+  check("a minute later that address may report again", sent.length === 3, `${sent.length}`);
+  check("and the addresses of the minute before are let go", held().addresses.size === 1, `${held().addresses.size}`);
+  await fresh();
+  keyOn();
+  await route.POST(sameReport("203.0.113.7"));
+  await settleErrorReports();
+  check("another copy of the site keeps the same address under another key", held().addresses.size === 1 && !keptKeys.includes([...held().addresses.keys()][0] ?? "") && !held().secret.equals(secret));
+
+  await ownPageChecks();
+  await plantedLinkChecks();
   check(
     "the route file holds only method handlers, and only POST reads the request",
     /^\/\/[\s\S]*?import \{ handleBrowserReport, methodNotAllowed \} from "@\/lib\/errorReport";/.test(read("src/app/api/error-report/route.ts")) &&
       Object.keys(route).sort().join(",") === "DELETE,GET,HEAD,OPTIONS,PATCH,POST,PUT",
     Object.keys(route).join(","),
+  );
+}
+
+async function ownPageChecks() {
+  const host = OWN_HOST;
+  const own = { host, origin: OWN_ORIGIN, "sec-fetch-site": "same-origin" };
+  const senders: [string, Record<string, string>, boolean][] = [
+    ["our own page", own, true],
+    ["our own page, in a browser that sends only Origin", { host, origin: OWN_ORIGIN }, true],
+    ["our own page, in a browser that sends only Sec-Fetch-Site", { host, "sec-fetch-site": "same-origin" }, true],
+    ["our own page on this computer", { host: "localhost:3000", origin: "http://localhost:3000", "sec-fetch-site": "same-origin" }, true],
+    ["neither header (a script)", { host }, false],
+    ["another site", { host, origin: "https://evil.example", "sec-fetch-site": "cross-site" }, false],
+    ["another site, with Sec-Fetch-Site alone", { host, "sec-fetch-site": "cross-site" }, false],
+    ["another site, with Origin alone", { host, origin: "https://evil.example" }, false],
+    ["a sister site", { ...own, "sec-fetch-site": "same-site" }, false],
+    ["a typed address", { ...own, "sec-fetch-site": "none" }, false],
+    ["another Origin beside same-origin", { ...own, origin: "https://evil.example" }, false],
+    ["our name inside another's", { host, origin: `https://${OWN_HOST}.evil.example` }, false],
+    ["our host on another port", { host, origin: `${OWN_ORIGIN}:8443` }, false],
+    ["an Origin of null", { host, origin: "null" }, false],
+  ];
+  const wrong: string[] = [];
+  for (const [who, headers, ours] of senders) {
+    await fresh();
+    keyOn();
+    const { status } = await route.POST(postWith(JSON.stringify({ screen: "page", message: "boom" }), headers));
+    await settleErrorReports();
+    if (status !== 204 || sent.length !== (ours ? 1 : 0)) wrong.push(`${who}: ${status}, ${sent.length} sent`);
+  }
+  check(
+    `only our own pages report: ${senders.filter(([, , ours]) => ours).length} kinds of our own sent on, ${senders.filter(([, , ours]) => !ours).length} others answered 204 and dropped`,
+    wrong.length === 0,
+    wrong.join("; "),
+  );
+  await fresh();
+  keyOn();
+  const unread = [postWith("not json", { host }), postWith("x".repeat(BROWSER_BODY_LIMIT + 10), { host, origin: "https://evil.example" })];
+  const statuses = await Promise.all(unread.map(async (request) => (await route.POST(request)).status));
+  await settleErrorReports();
+  check("from anywhere else the body is not even read", statuses.every((status) => status === 204) && unread.every((request) => !request.bodyUsed) && held().addresses.size === 0, statuses.join(","));
+}
+
+async function plantedLinkChecks() {
+  const samples: [string, string][] = [
+    ["Your site is down, sign in at https://evil.example/login?next=/ now", "Your site is down, sign in at [url] now"],
+    ["sign in at evil.example/login", "sign in at [url]"],
+    ["see www.evil.example, or call evil.com.", "see [url], or call [url]."],
+    ["http:/evil.example and http:\\\\evil.example\\x", "[url] and [url]"],
+    ["mailto:jane@example.com?subject=x javascript:alert(1)", "[url] [url]"],
+    ["(error: https://tennisbootcamp.ca/_next/static/chunks/123.js)", "(error: [url]"],
+    ["пример.рф/x 192.0.2.1/x evil.example:8080/x", "[url] [url] [url]"],
+    // What a real browser error says stays readable.
+    ["Cannot read properties of undefined (reading 'map')", "Cannot read properties of undefined (reading 'map')"],
+    ["i.default.map is not a function", "i.default.map is not a function"],
+    ["Loading chunk 12 failed at page.js:10:5", "Loading chunk 12 failed at page.js:10:5"],
+  ];
+  const wrong = samples.filter(([before, after]) => scrubBrowserText(before) !== after).map(([before]) => `${before} → ${scrubBrowserText(before)}`);
+  check("a browser message carries no link: not a URL, not a host with a path, not one with a common ending; the rest of it stays", wrong.length === 0, wrong.join("; "));
+  await fresh();
+  keyOn();
+  await route.POST(post(JSON.stringify({ screen: "page", name: "evil.com", path: "//evil.example/x", message: "sign in at https://evil.example/login or evil.example/login" })));
+  await settleErrorReports();
+  const event = eventIn(sent[0]);
+  check(
+    "nor do its type and its path",
+    event?.exception.values[0].type === "Error" && event?.exception.values[0].value === "sign in at [url] or [url]" && event?.transaction === "//[url]" && !sent[0]?.body.includes("evil"),
+    sent[0]?.body.split("\n")[2],
   );
 }
 
@@ -551,9 +803,35 @@ async function consoleChecks() {
   keyOn();
   log.error("just text for jane@example.com");
   log.error({ message: "an object, not an Error", stack: "Error: x\n    at y (z.js:1:1)" });
+  log.error({ code: "23505" }, { message: "a code that is no text", code: 5 }, { message: 5, code: "23505" }, { error: { message: "inside", code: "23505" } });
   log.error(42, null, undefined);
   await settleErrorReports();
-  check("strings, plain objects and other values are never sent", sent.length === 0, `${sent.length} sent`);
+  check("strings, plain objects without both a message and a code, and other values are never sent", sent.length === 0, `${sent.length} sent`);
+
+  await fresh();
+  keyOn();
+  log.error("Saving the participant failed:", {
+    code: "23505",
+    message: 'duplicate key value violates unique constraint "participants_email_key"',
+    details: "Key (email)=(jane@example.com) already exists.",
+    hint: "call Jane on 416-555-0100",
+  });
+  log.error("Reading the groups failed:", { message: "TypeError: fetch failed", details: "TypeError: fetch failed for jane@example.com", hint: "", code: "" });
+  await settleErrorReports();
+  const [unique, network] = sent.map(eventIn);
+  check(
+    "an error Supabase hands back as a plain object is sent: the type DatabaseError, the scrubbed message and the code",
+    sent.length === 2 &&
+      unique?.exception.values[0].type === "DatabaseError" &&
+      unique?.exception.values[0].value === 'duplicate key value violates unique constraint "participants_email_key"' &&
+      keys(unique?.exception.values[0]) === "type,value" &&
+      unique?.tags.code === "23505" &&
+      keys(unique?.tags) === "code,source" &&
+      network?.exception.values[0].value === "TypeError: fetch failed" &&
+      keys(network?.tags) === "source",
+    JSON.stringify(unique),
+  );
+  check("never its details or its hint", !sent.some((one) => /jane|416-555|already exists|details|hint|Key \(/i.test(one.body)), sent[0]?.body.split("\n")[2]);
 
   await fresh();
   keyOn();
@@ -570,16 +848,6 @@ async function consoleChecks() {
   log.error(sameError());
   await settleErrorReports();
   check("the same type, message and top frame is sent once in 10 minutes, then again", once === 1 && stillOnce === 1 && sent.length === 2, `${once}, ${stillOnce}, ${sent.length}`);
-
-  await fresh();
-  keyOn();
-  for (let i = 0; i < EVENTS_PER_MINUTE + 5; i++) log.error(new Error(`failure number ${i}`));
-  await settleErrorReports();
-  const capped = sent.length;
-  now += 61_000;
-  log.error(new Error("a minute later"));
-  await settleErrorReports();
-  check(`at most ${EVENTS_PER_MINUTE} events a minute leave; the next minute more may`, capped === EVENTS_PER_MINUTE && sent.length === EVENTS_PER_MINUTE + 1, `${capped}, then ${sent.length}`);
 
   await fresh();
   keyOn();
@@ -613,7 +881,128 @@ async function consoleChecks() {
   check("an error the reporter cannot read changes nothing: console.error still runs and throws nothing", !threw && calls.at(-1)?.[0] === hostile);
 }
 
-// ─── 7. src/instrumentation.ts ────────────────────────────────────────────────
+// ─── 7. Two budgets, and one event for a malformed request ────────────────────
+
+const serverError = (message: string) => reportRequestError(new Error(message), "/api/newsletter/route");
+const browserError = (message: string, from: string, more: Record<string, string> = {}) =>
+  route.POST(post(JSON.stringify({ screen: "page", path: "/programs", message, ...more }), { "x-forwarded-for": from }));
+const sources = () => sent.map((one) => eventIn(one)?.tags.source).join(",");
+
+async function budgetChecks() {
+  console.log("Two budgets, never shared");
+  check(
+    "the four numbers: 20 a minute and 150 a day for the server, 5 a minute and 40 a day for the browser",
+    JSON.stringify(EVENT_LIMITS) === JSON.stringify({ server: { minute: 20, day: 150 }, browser: { minute: 5, day: 40 } }),
+    JSON.stringify(EVENT_LIMITS),
+  );
+
+  await fresh();
+  keyOn();
+  for (let i = 0; i < 60; i++) await browserError(`browser error number ${i}`, `198.51.100.${i}`);
+  await settleErrorReports();
+  const fromBrowsers = sent.length;
+  for (let i = 0; i < 25; i++) serverError(`server error number ${i}`);
+  await settleErrorReports();
+  check(
+    "60 different browser reports from 60 addresses: 5 leave, and all 20 of the server's places are still there",
+    fromBrowsers === 5 && sent.length === 25 && sources() === [...Array(5).fill("browser"), ...Array(20).fill("server")].join(","),
+    `${fromBrowsers}, then ${sent.length}`,
+  );
+  await browserError("one more from a browser", "203.0.113.50");
+  now += 61_000;
+  serverError("a minute later");
+  await browserError("a minute later", "203.0.113.50");
+  await settleErrorReports();
+  check("the next minute, each may send again", sent.length === 27, `${sent.length}`);
+
+  await fresh();
+  keyOn();
+  for (let i = 0; i < 25; i++) serverError(`server error number ${i}`);
+  await browserError("a browser error", "203.0.113.50");
+  await settleErrorReports();
+  check("25 server errors in a minute: 20 leave, and a browser report still does", sent.length === 21 && sources().endsWith("server,browser"), `${sent.length}`);
+
+  await fresh();
+  keyOn();
+  const started = now;
+  for (let minute = 0; minute < 12; minute++) {
+    for (let i = 0; i < 20; i++) serverError(`server error ${minute}-${i}`);
+    for (let i = 0; i < 5; i++) await browserError(`browser error ${minute}-${i}`, `198.51.100.${i}`);
+    await settleErrorReports();
+    now += 61_000;
+  }
+  const inADay = { server: sent.filter((one) => eventIn(one)?.tags.source === "server").length, browser: sent.filter((one) => eventIn(one)?.tags.source === "browser").length };
+  check("12 busy minutes: 150 of the server's 240 leave in a day, and 40 of the browser's 60", inADay.server === 150 && inADay.browser === 40, JSON.stringify(inADay));
+  now = started + 24 * 60 * 60 * 1000 + 1000;
+  serverError("the next day");
+  await browserError("the next day", "203.0.113.50");
+  await settleErrorReports();
+  check("a day after the first ones, both may send again", sent.length === 192, `${sent.length}`);
+
+  await fresh();
+  keyOn();
+  for (let minute = 0; minute < 9; minute++) {
+    for (let i = 0; i < 5; i++) await browserError(`browser error ${minute}-${i}`, `198.51.100.${i}`);
+    now += 61_000;
+  }
+  serverError("a server error after the browser's day is used up");
+  await settleErrorReports();
+  check("the browser's day used up leaves the server's whole", sent.length === 41 && eventIn(sent.at(-1))?.tags.source === "server", `${sent.length}`);
+
+  await fresh();
+  keyOn();
+  await browserError("the same words", "203.0.113.50", { path: "/x" });
+  await browserError("the same words", "203.0.113.50", { path: "/x" });
+  serverError("the same words");
+  await settleErrorReports();
+  check("a browser report never counts as the server's same error", sources() === "browser,server", sources());
+}
+
+/** Posts `body` to the real newsletter route, from one address. It logs the error it catches and answers 500. */
+const malformedPost = (body: string) =>
+  newsletterPost(new NextRequest(`${OWN_ORIGIN}/api/newsletter`, { method: "POST", body, headers: { "x-forwarded-for": "203.0.113.7" } }));
+
+async function malformedChecks() {
+  console.log("A malformed request is one event");
+  await fresh();
+  keyOn();
+  const saved = console.error;
+  const logged: unknown[] = [];
+  console.error = (...args: unknown[]) => void logged.push(args[1]);
+  const statuses: number[] = [];
+  try {
+    installConsoleReporter();
+    for (let i = 0; i < 20; i++) statuses.push((await malformedPost(`${String.fromCharCode(97 + i)}=1`)).status);
+    await settleErrorReports();
+  } finally {
+    console.error = saved;
+  }
+  const messages = new Set(logged.map((error) => scrubText((error as Error).message)));
+  const afterPosts = sent.length;
+  serverError("the Sheet cannot be reached");
+  await settleErrorReports();
+  check(
+    "20 malformed posts to the newsletter route from one address, each with its own message: one event, and a real fault in the same minute is still sent",
+    statuses.every((status) => status === 500) && logged.length === 20 && messages.size >= 15 && afterPosts === 1 && sent.length === 2 && eventIn(sent[0])?.exception.values[0].type === "SyntaxError" && eventIn(sent[1])?.exception.values[0].value === "the Sheet cannot be reached",
+    `${logged.length} logged, ${messages.size} messages, ${afterPosts} then ${sent.length} sent`,
+  );
+
+  await fresh();
+  keyOn();
+  for (let i = 0; i < 20; i++) await browserError(`Unexpected token '${String.fromCharCode(97 + i)}'`, `198.51.100.${i}`, { name: "SyntaxError" });
+  await settleErrorReports();
+  const afterReports = sent.length;
+  await browserError("Cannot read properties of undefined (reading 'map')", "203.0.113.50", { name: "TypeError" });
+  serverError("the Sheet cannot be reached");
+  await settleErrorReports();
+  check(
+    "the same from 20 browsers, each at its own address: one event, and a real fault of the browser's and of the server's are still sent",
+    afterReports === 1 && sent.length === 3 && sources() === "browser,browser,server",
+    `${afterReports} then ${sent.length}: ${sources()}`,
+  );
+}
+
+// ─── 8. src/instrumentation.ts ────────────────────────────────────────────────
 
 async function instrumentationChecks() {
   console.log("src/instrumentation.ts");
@@ -651,7 +1040,7 @@ async function instrumentationChecks() {
   check("the sender is server-only and names SENTRY_DSN in its header", reportSrc.startsWith('import "server-only";') && reportSrc.slice(0, 600).includes("SENTRY_DSN"));
 }
 
-// ─── 8. The error screens' report ─────────────────────────────────────────────
+// ─── 9. The error screens' report ─────────────────────────────────────────────
 
 /** Runs `fn` with stand-in window, navigator and fetch, then puts back what was there. */
 function withBrowser(stand: { beacon?: (url: string, body: string) => boolean; pathname: string }, fn: () => void): { beacons: [string, string][]; fetches: [string, RequestInit][] } {
@@ -746,11 +1135,14 @@ function wiringChecks() {
 
 async function main() {
   scrubberChecks();
+  speedChecks();
   eventChecks();
   await noKeyChecks();
   await sendChecks();
   await routeChecks();
   await consoleChecks();
+  await budgetChecks();
+  await malformedChecks();
   await instrumentationChecks();
   screenChecks();
   wiringChecks();

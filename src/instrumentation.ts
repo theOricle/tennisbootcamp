@@ -8,7 +8,7 @@ import type { Instrumentation } from "next";
 
 let errorReport: typeof import("@/lib/errorReport") | undefined;
 
-/** With the key set: console.error also reports each Error object it is given. */
+/** With the key set: console.error also reports each Error object and each database error it is given. */
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN) {
     try {

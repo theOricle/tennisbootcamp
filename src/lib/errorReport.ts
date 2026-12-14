@@ -10,8 +10,9 @@ import "server-only";
 // The event is built here, field by field, from an allowlist, and every
 // string in it has passed src/lib/errorScrub.ts first. Only these leave:
 //   - the error's type name ("TypeError")
-//   - its code and its status, only when each is a short string or a number
-//   - its message, scrubbed
+//   - its code and its status, only in the shapes a code has (403, 23505,
+//     PGRST116, ECONNRESET, resource_missing)
+//   - its message, scrubbed; from the browser, with no link in it at all
 //   - its stack frames (file, line, column, function), scrubbed
 //   - on the server, the route pattern ("/enroll/[cohortId]"), never the path
 //   - from the browser, the page path, scrubbed, never its query or fragment
@@ -24,18 +25,21 @@ import "server-only";
 // body, headers, cookies, IP address, user or account id, query string, or
 // console.error text.
 //
-// Three ways in, one gate:
+// Three ways in:
 //   - reportRequestError: Next.js's onRequestError (src/instrumentation.ts)
 //   - installConsoleReporter: every Error object passed to console.error on
-//     the server (src/instrumentation.ts)
+//     the server, and every error Supabase hands back as a plain object, with
+//     its message and code and never its details or hint
+//     (src/instrumentation.ts)
 //   - handleBrowserReport: the error screens' report (/api/error-report),
-//     at most 10 a minute from one address
-// The same type, message and top frame is sent once in 10 minutes, and at
-// most 20 events a minute leave one server instance. A send that fails is
-// dropped: it never throws and never logs the event.
+//     from our own pages only, at most 10 a minute from one address
+// The first two share one budget and the browser has its own (EVENT_LIMITS),
+// so no number of browser reports takes a server error's place. Within each,
+// the same type, message and top frame is sent once in 10 minutes. A send
+// that fails is dropped: it never throws and never logs the event.
 
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { scrubFrameFile, scrubPath, scrubRoutePattern, scrubText, scrubTypeName } from "@/lib/errorScrub";
+import { scrubBrowserText, scrubFrameFile, scrubPath, scrubRoutePattern, scrubText, scrubTypeName } from "@/lib/errorScrub";
 import { clientAddress } from "@/lib/submissionLimits";
 
 export type ReportSource = "server" | "console" | "browser";
@@ -68,11 +72,16 @@ export type ErrorFacts = {
 /** Where an event came from, and the route pattern or page path it names. */
 export type ReportPlace = { source: ReportSource; transaction?: string; screen?: ErrorScreen };
 
+/** How many events may leave one running copy of the site. The server's and the browser's are never shared. */
+export const EVENT_LIMITS = {
+  server: { minute: 20, day: 150 },
+  browser: { minute: 5, day: 40 },
+} as const;
 export const DEDUPE_MS = 10 * 60 * 1000;
-export const EVENTS_PER_MINUTE = 20;
-export const BROWSER_REPORTS_PER_MINUTE = 10;
+export const REPORTS_PER_ADDRESS = 10;
 export const BROWSER_BODY_LIMIT = 2048;
 const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 const SEND_TIMEOUT_MS = 3000;
 const MAX_FRAMES = 50;
 const MAX_FRAME_LINE = 1000;
@@ -105,9 +114,13 @@ export function sentryTarget(dsn: string | undefined = process.env.SENTRY_DSN): 
 
 // ─── One instance's state ─────────────────────────────────────────────────────
 
+type Budget = keyof typeof EVENT_LIMITS;
+
+/** What one budget has sent: each event's key for 10 minutes, and when each event left, for a day. */
+type Ledger = { sent: Map<string, number>; times: number[] };
+
 type ReportState = {
-  sent: Map<string, number>;
-  recent: number[];
+  ledgers: Record<Budget, Ledger>;
   claimed: WeakSet<object>;
   addresses: Map<string, { start: number; count: number }>;
   secret: Buffer;
@@ -115,14 +128,13 @@ type ReportState = {
 };
 
 // On globalThis, so the instrumentation bundle and the route's bundle share
-// one gate in one server instance.
+// one state in one server instance.
 const STATE = Symbol.for("tennisbootcamp.errorReport.state");
 
 function state(): ReportState {
   const holder = globalThis as typeof globalThis & { [STATE]?: ReportState };
   holder[STATE] ??= {
-    sent: new Map(),
-    recent: [],
+    ledgers: { server: { sent: new Map(), times: [] }, browser: { sent: new Map(), times: [] } },
     claimed: new WeakSet(),
     addresses: new Map(),
     secret: randomBytes(32),
@@ -144,11 +156,20 @@ export async function settleErrorReports(): Promise<void> {
 
 // ─── Facts from an error ──────────────────────────────────────────────────────
 
-/** A code or status, when it is a short string or a number; otherwise undefined. */
+/** The shapes a code or a status has. Anything else may be a person's: an invitation's code, a name. */
+const CODE_SHAPES = [
+  /^\d{1,5}$/, // 403, 23505
+  /^(?:\d[0-9A-Z]|F0|HV|P0|XX)[0-9A-Z]{3}$/, // Postgres's five characters: 42P01, P0001
+  /^PGRST\d{1,4}$/, // PostgREST: PGRST116
+  /^[A-Z]{1,40}(?:_[A-Z]{1,40}){0,9}$/, // ECONNRESET, ERR_INVALID_URL, INVALID_ARGUMENT
+  /^[a-z]{1,40}(?:_[a-z]{1,40}){1,9}$/, // Stripe: resource_missing
+];
+
+/** A code or status in one of those shapes; otherwise undefined. */
 function shortValue(value: unknown): string | undefined {
-  if (typeof value === "number") return Number.isInteger(value) && Math.abs(value) < 100_000 ? String(value) : undefined;
-  if (typeof value === "string") return /^[A-Za-z0-9_.:-]{1,40}$/.test(value) && scrubText(value) === value ? value : undefined;
-  return undefined;
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const code = String(value);
+  return CODE_SHAPES.some((shape) => shape.test(code)) ? code : undefined;
 }
 
 /** Next.js's digest is a number it computes from the error; anything else is dropped. */
@@ -156,6 +177,10 @@ function digestOf(value: unknown): string | undefined {
   return typeof value === "string" && /^\d{1,10}$/.test(value) ? value : undefined;
 }
 
+/** What V8 writes for a frame with no file: Array.map (<anonymous>), Promise.all (index 0). */
+const NO_FILE = /^(?:<anonymous>|native|index \d{1,9})$/;
+
+/** One frame, or null for a line that is not one of V8's. */
 function frameFrom(line: string): SentryFrame | null {
   const at = /^\s*at\s+(.+)$/.exec(line);
   if (!at) return null;
@@ -165,8 +190,11 @@ function frameFrom(line: string): SentryFrame | null {
   if (open !== -1 && place.endsWith(")")) {
     fn = place.slice(0, open);
     place = place.slice(open + 2, -1);
+  } else {
+    place = place.replace(/^async /, "");
   }
   const position = /^(.*):(\d+):(\d+)$/.exec(place);
+  if (!position && !NO_FILE.test(place)) return null;
   const frame: SentryFrame = { filename: scrubFrameFile(position ? position[1] : place) || "?" };
   const lineno = Number(position?.[2]);
   const colno = Number(position?.[3]);
@@ -189,17 +217,31 @@ function framesFrom(stack: unknown, message: string): SentryFrame[] {
   return frames;
 }
 
+function isErrorObject(value: unknown): value is object {
+  return value instanceof Error || (typeof value === "object" && value !== null && Object.prototype.toString.call(value) === "[object Error]");
+}
+
+/** An error as Supabase hands it back: a plain object whose message and code are both text. */
+function isDatabaseError(value: unknown): value is object {
+  if (typeof value !== "object" || value === null) return false;
+  const { message, code } = value as { message?: unknown; code?: unknown };
+  return typeof message === "string" && typeof code === "string";
+}
+
 /** The facts about anything thrown or logged, from the allowlist only. */
 export function factsFromError(error: unknown): ErrorFacts {
   if (typeof error === "string") return { type: "Error", message: scrubText(error), frames: [] };
   if (typeof error !== "object" || error === null) return { type: "Error", message: "", frames: [] };
   const fields = error as { name?: unknown; message?: unknown; stack?: unknown; code?: unknown; status?: unknown; statusCode?: unknown; digest?: unknown };
   const message = typeof fields.message === "string" ? fields.message : "";
-  const facts: ErrorFacts = {
-    type: scrubTypeName(fields.name) ?? scrubTypeName(error.constructor?.name) ?? "Error",
-    message: scrubText(message),
-    frames: framesFrom(fields.stack, message),
-  };
+  // Only an Error's name is a type and only its stack is V8's: a plain object's name may be a person's.
+  const facts: ErrorFacts = isErrorObject(error)
+    ? {
+        type: scrubTypeName(fields.name) ?? scrubTypeName(error.constructor?.name) ?? "Error",
+        message: scrubText(message),
+        frames: framesFrom(fields.stack, message),
+      }
+    : { type: isDatabaseError(error) ? "DatabaseError" : "Object", message: scrubText(message), frames: [] };
   const code = shortValue(fields.code);
   const status = shortValue(fields.status ?? fields.statusCode);
   const digest = digestOf(fields.digest);
@@ -244,33 +286,37 @@ export function envelopeOf(event: SentryEvent, sentAt: Date): string {
 
 // ─── The gate ─────────────────────────────────────────────────────────────────
 
-/** Same type, message and top frame (from the browser, with no frames: the digest, else the path). */
+/**
+ * Same type, message and top frame (from the browser, with no frames: the
+ * digest, else the path). A SyntaxError's message quotes the text that could
+ * not be read, so it is left out: malformed posts that differ by a character
+ * are one error.
+ */
 function dedupeKey(facts: ErrorFacts, place: ReportPlace): string {
   const top = facts.frames[0];
   const where = top ? `${top.filename}:${top.lineno ?? ""}:${top.colno ?? ""}:${top.function ?? ""}` : (facts.digest ?? place.transaction ?? "");
-  return [facts.type, facts.message, where].join("\u0000");
+  return [facts.type, facts.type === "SyntaxError" ? "" : facts.message, where].join("\u0000");
 }
 
-/** True when 20 events left this minute: nothing more is read until the minute moves on. */
-function gateFull(now: number): boolean {
-  const current = state();
-  current.recent = current.recent.filter((at) => now - at < MINUTE_MS);
-  return current.recent.length >= EVENTS_PER_MINUTE;
+/** True when this budget's events for the minute, or for the day, have all left. */
+function gateFull(budget: Budget, now: number): boolean {
+  const ledger = state().ledgers[budget];
+  const { minute, day } = EVENT_LIMITS[budget];
+  ledger.times = ledger.times.filter((at) => now - at < DAY_MS);
+  return ledger.times.length >= day || ledger.times.filter((at) => now - at < MINUTE_MS).length >= minute;
 }
 
-/** True when this event may leave now: not sent in the last 10 minutes, and under 20 this minute. */
-function passesGate(key: string, now: number): boolean {
-  const current = state();
-  const last = current.sent.get(key);
+/** True when this event may leave now: not sent in the last 10 minutes, and its budget has room. */
+function passesGate(budget: Budget, key: string, now: number): boolean {
+  const { sent, times } = state().ledgers[budget];
+  const last = sent.get(key);
   if (last !== undefined && now - last < DEDUPE_MS) return false;
-  current.recent = current.recent.filter((at) => now - at < MINUTE_MS);
-  if (current.recent.length >= EVENTS_PER_MINUTE) return false;
-  current.recent.push(now);
-  current.sent.delete(key);
-  current.sent.set(key, now);
-  for (const [oldKey, at] of current.sent) {
+  times.push(now);
+  sent.delete(key);
+  sent.set(key, now);
+  for (const [oldKey, at] of sent) {
     if (now - at < DEDUPE_MS) break;
-    current.sent.delete(oldKey);
+    sent.delete(oldKey);
   }
   return true;
 }
@@ -301,12 +347,14 @@ async function send(target: SentryTarget, event: SentryEvent): Promise<void> {
   }
 }
 
-/** The facts are read only once the gate has room, so a burst of errors costs little. */
+/** The facts are read only once the budget has room, so a burst of errors costs little. */
 async function deliver(factsOf: () => ErrorFacts, place: ReportPlace): Promise<void> {
   const target = sentryTarget();
-  if (!target || gateFull(reportClock.now())) return;
+  const budget: Budget = place.source === "browser" ? "browser" : "server";
+  const now = reportClock.now();
+  if (!target || gateFull(budget, now)) return;
   const facts = factsOf();
-  if (!passesGate(dedupeKey(facts, place), reportClock.now())) return;
+  if (!passesGate(budget, dedupeKey(facts, place), now)) return;
   await send(target, buildEvent(facts, place));
 }
 
@@ -357,12 +405,8 @@ const WRAPPED = Symbol.for("tennisbootcamp.errorReport.consoleError");
 
 type ErrorLog = { error: (...args: unknown[]) => void };
 
-function isErrorObject(value: unknown): value is object {
-  return value instanceof Error || (typeof value === "object" && value !== null && Object.prototype.toString.call(value) === "[object Error]");
-}
-
 /**
- * The report for an Error object console.error was given, a moment later: if
+ * The report for an error console.error was given, a moment later: if
  * Next.js passes the same error to onRequestError meanwhile, that report (with
  * its route) is the one sent.
  */
@@ -386,18 +430,20 @@ function reportLater(error: object): void {
 
 /**
  * Wraps console.error (once): the original runs first, with the same
- * arguments; then each Error object among them is reported. Strings and
- * other values are never sent.
+ * arguments; then each Error object and each database error among them is
+ * reported. Strings and other values are never sent.
  */
 export function installConsoleReporter(target: ErrorLog = console): void {
   const original = target.error as ErrorLog["error"] & { [WRAPPED]?: true };
   if (original[WRAPPED]) return;
   const reporting = function (this: unknown, ...args: unknown[]): void {
     original.apply(this === undefined ? target : this, args);
-    try {
-      for (const arg of args) if (isErrorObject(arg)) reportLater(arg);
-    } catch {
-      // Reporting never changes what console.error does.
+    for (const arg of args) {
+      try {
+        if (isErrorObject(arg) || isDatabaseError(arg)) reportLater(arg);
+      } catch {
+        // Reporting never changes what console.error does.
+      }
     }
   };
   Object.defineProperty(reporting, WRAPPED, { value: true });
@@ -454,13 +500,33 @@ async function readUpTo(request: Request, limit: number): Promise<string | null>
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
+/**
+ * True when one of our own pages sent this. A browser says so itself, in two
+ * headers no page can write: Sec-Fetch-Site is same-origin, and Origin names
+ * this host. With neither there, no browser's beacon sent it.
+ */
+function fromOwnPage(request: Request): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  const origin = request.headers.get("origin");
+  if (site === null && origin === null) return false;
+  if (site !== null && site !== "same-origin") return false;
+  if (origin === null) return true;
+  try {
+    const from = new URL(origin);
+    const host = request.headers.get("host") ?? new URL(request.url).host;
+    return from.host === new URL(`${from.protocol}//${host}`).host;
+  } catch {
+    return false;
+  }
+}
+
 /** True while this address (hashed, in memory only) is under 10 reports this minute. */
 function addressAllowed(address: string, now: number): boolean {
   const current = state();
   const key = createHmac("sha256", current.secret).update(address).digest("base64url");
   const entry = current.addresses.get(key);
   if (entry && now - entry.start < MINUTE_MS) {
-    if (entry.count >= BROWSER_REPORTS_PER_MINUTE) return false;
+    if (entry.count >= REPORTS_PER_ADDRESS) return false;
     entry.count += 1;
     return true;
   }
@@ -483,12 +549,13 @@ export function methodNotAllowed(): Response {
 }
 
 /**
- * POST /api/error-report. With no key: 204, nothing read, nothing sent.
- * Over 2 KB: 413. Not a report: 400. Otherwise 204, the report forwarded in
- * the background, unless its address is over its limit (still 204).
+ * POST /api/error-report. With no key, or from anywhere but our own pages:
+ * 204, nothing read, nothing sent. Over 2 KB: 413. Not a report: 400.
+ * Otherwise 204, the report forwarded in the background, unless its address
+ * is over its limit (still 204).
  */
 export async function handleBrowserReport(request: Request): Promise<Response> {
-  if (!sentryTarget()) return answer(204);
+  if (!sentryTarget() || !fromOwnPage(request)) return answer(204);
   const declared = Number(request.headers.get("content-length") ?? "");
   if (declared > BROWSER_BODY_LIMIT) return answer(413);
   const raw = await readUpTo(request, BROWSER_BODY_LIMIT);
@@ -497,7 +564,7 @@ export async function handleBrowserReport(request: Request): Promise<Response> {
   if (!report) return answer(400);
   if (addressAllowed(clientAddress(request.headers), reportClock.now())) {
     const factsOf = (): ErrorFacts => {
-      const facts: ErrorFacts = { type: scrubTypeName(report.name) ?? "Error", message: scrubText(report.message), frames: [] };
+      const facts: ErrorFacts = { type: scrubTypeName(report.name) ?? "Error", message: scrubBrowserText(report.message), frames: [] };
       const digest = digestOf(report.digest);
       if (digest) facts.digest = digest;
       return facts;

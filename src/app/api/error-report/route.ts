@@ -2,8 +2,9 @@
 // only: the browser never talks to Sentry, so no third-party script and
 // nothing new for a content security policy. POST only, at most 2 KB, with
 // only digest, path, name, message and screen; everything else is dropped
-// and the rest scrubbed before it leaves. With no SENTRY_DSN it answers 204
-// and does nothing. The rules live in src/lib/errorReport.ts.
+// and the rest scrubbed, every link included, before it leaves. With no
+// SENTRY_DSN, or from anywhere but our own pages, it answers 204 and does
+// nothing. The rules live in src/lib/errorReport.ts.
 
 import { handleBrowserReport, methodNotAllowed } from "@/lib/errorReport";
 
