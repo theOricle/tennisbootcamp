@@ -42,6 +42,7 @@ import {
   markInviteHoldPaid,
   readHeldDetail,
   readPaidCreditUses,
+  readInvitesWithReservedCredit,
   readReservedCredits,
   reholdInvite,
   releaseInviteHold,
@@ -1034,6 +1035,9 @@ type CreditInvite = Pick<InviteRow, "email" | "participant_id" | "user_id"> &
  * rows (`claimedInviteIds`) are not read as seats ahead of this one too.
  * Before, such a player was counted twice and took a second $20 from the
  * account, which the player after them was then quoted without.
+ * The same holds across requests: an earlier invitation that already has a
+ * $20 reserved (its e-transfer is on its way) keeps that one and is not
+ * weighed again, so a sibling who signs up after is quoted what is left.
  */
 async function inviteCredit(
   invite: CreditInvite,
@@ -1066,13 +1070,20 @@ async function inviteCredit(
       console.error("Sibling invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
     }
   }
+  // An earlier invitation whose open payment already has a $20 reserved
+  // keeps that one: it is read as taken (below, with every other reserved
+  // $20) and the invitation is not weighed again. Weighed again, it took a
+  // second $20 from the account whenever the caller had already counted its
+  // reserved one, and the player after it was quoted without.
+  const settled = ahead.length > 0 ? await readInvitesWithReservedCredit(ahead.map((i) => i.id)) : new Set<string>();
+  const weighed = ahead.filter((i) => !settled.has(i.id));
   const reserved = await readReservedCredits({
-    exceptInviteIds: [...ahead.map((i) => i.id), ...(invite.id ? [invite.id] : [])],
+    exceptInviteIds: [...weighed.map((i) => i.id), ...(invite.id ? [invite.id] : [])],
     ...(opts.exceptSeats ? { exceptSeats: opts.exceptSeats } : {}),
   });
   const credits = await creditsForSeats({
     accountId,
-    seats: [...ahead.map((i) => i.participant_id ?? null), own],
+    seats: [...weighed.map((i) => i.participant_id ?? null), own],
     claimed: [...(opts.claimed ?? []), ...reserved],
   });
   return credits[credits.length - 1] ?? null;

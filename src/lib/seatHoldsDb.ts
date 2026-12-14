@@ -197,6 +197,36 @@ export async function readReservedCredits(input: {
 }
 
 /**
+ * Which of these invitations an open payment has a $20 reserved for (a live
+ * hold tied to the invitation names a booking). Such an invitation keeps
+ * that $20; the credit rule does not weigh it again. Empty when holds are
+ * not set up or the read fails. Never throws.
+ */
+export async function readInvitesWithReservedCredit(inviteIds: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!configured() || inviteIds.length === 0) return out;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, cohort_id, email, seat_key, kind, status, expires_at, paid_at, credit_booking_id, invite_id")
+      .eq("status", "held")
+      .not("credit_booking_id", "is", null)
+      .in("invite_id", [...inviteIds]);
+    if (error) {
+      logFailure("Reserved credits read", error);
+      return out;
+    }
+    const now = new Date();
+    for (const hold of (data as SeatHold[] | null) ?? []) {
+      if (hold.invite_id && inviteIds.includes(hold.invite_id) && reservedCredits([hold], now, []).length > 0) out.add(hold.invite_id);
+    }
+  } catch (err) {
+    console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return out;
+}
+
+/**
  * The paid seats whose price took this $20 off (fix round 110b): the holds
  * that became paid seats and name the booking, oldest first. A card payment's
  * hold and an e-transfer's both keep the booking they reserved once they are

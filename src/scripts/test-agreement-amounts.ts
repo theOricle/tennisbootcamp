@@ -48,6 +48,8 @@ async function quiet<T>(run: () => Promise<T>): Promise<T> {
 }
 
 const PRICE = 21000;
+/** Households in the seeded run at the end (three players each). */
+const RANDOM_HOUSEHOLDS = 170;
 const HOLDER = { id: "u1", email: "holder@example.com" };
 const soon = () => new Date(Date.now() + 6 * 3600 * 1000).toISOString();
 
@@ -237,6 +239,171 @@ async function main() {
   }
   console.log(`  ran ${ran} of ${table.length}`);
   check("every household in the table ran", ran === table.length, ran);
+
+  // ── Sign-ups made one after the other ─────────────────────────────────────
+  // A household's players sign up in separate requests, the coach marking
+  // some paid in between. An earlier sign-up keeps the $20 it reserved, and
+  // a later one is weighed against what is left. Every surface must state
+  // the same amount for each player: the payment step (the agreement step's
+  // answer), the agreement, the record ("I've sent it"'s answer), the
+  // instructions email, the dashboard's figure, the coach's amount due, and
+  // the receipt the coach's "mark paid" sends.
+  const { adminMarkInvitePaid, inviteAmountDueCents } = await import("../lib/cohortActions");
+  const isInstructions = (m: SentMail) => /send your e-transfer/i.test(m.subject);
+  const PIDS = ["p1", "p2", "p3"];
+  type Credit = { id: string; names: string | null };
+  /** The plain rule, kept here on its own: a player takes a free $20 that names them, else a free one that names nobody. */
+  const book = { free: [] as Credit[], took: new Map<string, Credit | null>() };
+  const take = (pid: string) => {
+    const credit = book.free.find((c) => c.names === pid) ?? book.free.find((c) => c.names === null) ?? null;
+    if (credit) book.free = book.free.filter((c) => c !== credit);
+    book.took.set(pid, credit);
+    return PRICE - (credit ? 2000 : 0);
+  };
+  const dueOf = (pid: string) => PRICE - (book.took.get(pid) ? 2000 : 0);
+  let stamp = 0;
+  const seen = new Set<string>();
+  const household = (players: number, credits: (string | null)[]) => {
+    book.free = credits.map((names, k) => ({ id: `c${k + 1}`, names }));
+    book.took = new Map();
+    seen.clear();
+    stamp = 0;
+    setTables({
+      cohorts: [{ ...cohortRow, capacity_min: 30 }],
+      cohort_invites: [],
+      enrollments: [],
+      participants: PIDS.slice(0, players).map((id, i) => ({ id, account_id: HOLDER.id, full_name: NAMES[i], relationship: i === 0 ? "self" : "child", is_minor: false, age_band: "adult", created_at: `2026-10-0${i + 1}T00:00:00.000Z` })),
+      assessment_bookings: credits.map((names, k) => ({ id: `c${k + 1}`, user_id: HOLDER.id, participant_id: names, email: HOLDER.email, name: "Dana Reyes", status: "completed", paid: true, credit_status: "unused", created_at: `2026-11-1${k}T00:00:00.000Z` })),
+      cohort_sessions: [],
+      seat_holds: [],
+      payment_flags: [],
+      submission_limits: [],
+    });
+    mail.sent = [];
+  };
+  /** Each open row, as the dashboard and the coach's page read it, against the plain rule. */
+  const rowsAgree = async (name: string) => {
+    const cohort = (await getCohortById("et")) as NonNullable<Awaited<ReturnType<typeof getCohortById>>>;
+    for (const row of rowsOf("cohort_invites").filter((i) => i.status === "invited")) {
+      const pid = String(row.participant_id);
+      const dashboard = (await quiet(() => inviteAmountDue(row as Parameters<typeof inviteAmountDue>[0], cohort))).amountDueCents;
+      const coach = await quiet(() => inviteAmountDueCents(row as Parameters<typeof inviteAmountDueCents>[0], cohort));
+      check(`${name}: the dashboard and the coach's page read ${pid}'s amount`, dashboard === dueOf(pid) && coach === dueOf(pid), { pid, dashboard, coach, rule: dueOf(pid) });
+    }
+  };
+  /** One sign-up for these players, both calls; every figure it states against the plain rule. */
+  const signUp = async (name: string, who: number[]) => {
+    address = (address % 250) + 1;
+    mail.sent = [];
+    const expected = who.map((i) => take(PIDS[i])).reduce((a, b) => a + b, 0);
+    const meta = {
+      contactEmail: HOLDER.email,
+      contactPhone: "416-555-0199",
+      accountName: "Dana Reyes",
+      participantName: NAMES[who[0]],
+      participantDob: "1990-05-01",
+      consentSignedName: "Dana Reyes",
+      consentAgreed: true,
+      participants: who.map((i) => ({ name: NAMES[i], dob: "1990-05-01", participantId: PIDS[i] })),
+    };
+    const step = await send({ stage: "agreement", cohortId: "et", enrollmentMeta: meta });
+    const sent = await send({ cohortId: "et", enrollmentMeta: meta });
+    check(`${name}: both calls answer`, step.status === 200 && sent.status === 200, { step, sent });
+    // Sign-ups are minutes apart: each new row gets its own time, in order.
+    stamp++;
+    rowsOf("cohort_invites").filter((i) => !seen.has(String(i.id))).forEach((row, k) => {
+      seen.add(String(row.id));
+      row.invited_at = new Date(Date.parse("2026-12-01T10:00:00.000Z") + stamp * 60000 + k * 1000).toISOString();
+    });
+    const agreements = mail.sent.filter(isAgreement);
+    const agreed = agreements.length > 0 ? totalIn(agreements[agreements.length - 1].text) : null;
+    check(`${name}: the payment step says the amount`, step.json.dueCents === expected, { step: step.json.dueCents, expected });
+    check(`${name}: the agreement states it`, agreements.length === 1 && agreed === moneyCAD(expected), { agreed, expected: moneyCAD(expected), n: agreements.length });
+    check(`${name}: the record says it`, sent.json.dueCents === expected, { sent: sent.json.dueCents, expected });
+    if (who.length === 1) {
+      const told = mail.sent.filter(isInstructions);
+      const text = told[0]?.text ?? "";
+      check(`${name}: the instructions email says it`, told.length === 1 && text.includes(moneyCAD(expected)) && (expected !== PRICE || !text.includes(moneyCAD(PRICE - 2000))), { n: told.length, expected: moneyCAD(expected), text: text.slice(0, 400) });
+    }
+    await rowsAgree(name);
+  };
+  /** The coach marks one player's e-transfer received: the receipt states the amount, and the rest still agree. */
+  const markPaid = async (name: string, pid: string) => {
+    const row = rowsOf("cohort_invites").find((i) => i.status === "invited" && i.participant_id === pid);
+    if (!row) return check(`${name}: ${pid} has an open row to mark paid`, false);
+    mail.sent = [];
+    const result = await quiet(() => adminMarkInvitePaid("et", String(row.id)));
+    await quiet(() => runAfter());
+    const receipt = mail.sent.find((m) => m.text.includes(moneyCAD(dueOf(pid))) && !isAgreement(m) && !isInstructions(m));
+    check(`${name}: ${pid}'s receipt states the amount`, result.ok && result.receipt?.status === "sent" && Boolean(receipt) && (dueOf(pid) !== PRICE || !mail.sent.some((m) => m.text.includes(moneyCAD(PRICE - 2000)))), { result, expected: moneyCAD(dueOf(pid)), texts: mail.sent.map((m) => m.text.slice(0, 200)) });
+    // Which $20 of two alike is spent is the rule's own; whom it names is what counts.
+    const paidPids = rowsOf("cohort_invites").filter((i) => i.status === "paid").map((i) => String(i.participant_id));
+    const spent = rowsOf("assessment_bookings").filter((b) => b.credit_status !== "unused").map((b) => String(b.participant_id ?? "nobody")).sort().join();
+    const ruled = paidPids.map((p) => book.took.get(p)).filter((c): c is Credit => Boolean(c)).map((c) => c.names ?? "nobody").sort().join();
+    check(`${name}: the $20s marked used are the ones the paid players took off, and no other`, spent === ruled, { spent, ruled });
+    await rowsAgree(name);
+  };
+
+  {
+    const names = (n: number): (string | null)[][] => (n === 0 ? [[]] : names(n - 1).flatMap((m) => ["first", "second", null].map((k) => [...m, k])));
+    const layouts = [0, 1, 2, 3].flatMap(names);
+    let households = 0;
+    const started = Date.now();
+    for (const layout of layouts) {
+      for (const order of [[0, 1], [1, 0]]) {
+        for (const firstPaid of [false, true]) {
+          const credits = layout.map((k) => (k === "first" ? PIDS[order[0]] : k === "second" ? PIDS[order[1]] : null));
+          const name = `one after the other: ${NAMES[order[0]]} then ${NAMES[order[1]]}; $20s naming [${layout.map((k) => k ?? "nobody").join(", ")}]${firstPaid ? "; the first marked paid in between" : ""}`;
+          household(2, credits);
+          await signUp(`${name}; first sign-up`, [order[0]]);
+          if (firstPaid) await markPaid(`${name}; in between`, PIDS[order[0]]);
+          await signUp(`${name}; second sign-up`, [order[1]]);
+          // Then the coach marks whoever still owes, the later sign-up first.
+          await markPaid(`${name}; after`, PIDS[order[1]]);
+          if (!firstPaid) await markPaid(`${name}; after`, PIDS[order[0]]);
+          households++;
+        }
+      }
+    }
+    console.log(`Sign-ups one after the other: ${households} households, ${households * 2} sign-ups, ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  }
+
+  // A seeded run: three players, up to three $20s naming anyone or nobody,
+  // sign-ups alone or in pairs in any order, the coach marking any open row
+  // paid at any point. Sized to stay near ten seconds; the seed is fixed.
+  {
+    let seed = 20261213;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(rand() * list.length)];
+    const started = Date.now();
+    let signUps = 0;
+    for (let h = 0; h < RANDOM_HOUSEHOLDS; h++) {
+      const credits = Array.from({ length: Math.floor(rand() * 4) }, () => pick([null, null, ...PIDS]));
+      household(3, credits);
+      const waiting = [0, 1, 2];
+      const name = `seeded household ${h + 1} ($20s naming [${credits.map((c) => c ?? "nobody").join(", ")}])`;
+      let event = 0;
+      while (waiting.length > 0) {
+        event++;
+        const open = rowsOf("cohort_invites").filter((i) => i.status === "invited");
+        if (open.length > 0 && rand() < 0.35) {
+          await markPaid(`${name}, event ${event}`, String(pick(open).participant_id));
+          continue;
+        }
+        const who = [waiting.splice(Math.floor(rand() * waiting.length), 1)[0]];
+        if (waiting.length > 0 && rand() < 0.3) who.push(waiting.splice(Math.floor(rand() * waiting.length), 1)[0]);
+        await signUp(`${name}, event ${event}, ${who.map((i) => NAMES[i]).join(" and ")}`, who);
+        signUps++;
+      }
+      for (const row of rowsOf("cohort_invites").filter((i) => i.status === "invited").reverse()) await markPaid(`${name}, at the end`, String(row.participant_id));
+    }
+    console.log(`Seeded run: ${RANDOM_HOUSEHOLDS} households, ${signUps} sign-ups, ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  }
 
   if (failed > 0) {
     console.error(`\n${failed} check(s) failed.`);
