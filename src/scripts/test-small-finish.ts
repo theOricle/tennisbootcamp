@@ -365,7 +365,7 @@ console.log("9. One dropdown on the public pages: the text field's box, with a d
     drawn.length === 8 && drawn.every((s) => tokens(SELECT_CLASS).every((c) => s.classes.includes(c))), () => drawn.map((s) => s.open).join("\n"));
   check("each has its drawn arrow, which a tap goes through and a screen reader skips", () => {
     const html = chooser(false, signedOut, true) + chooser(false, signedOut, false) + catalog;
-    return (html.match(/<\/select><svg aria-hidden="true" [^>]*class="pointer-events-none absolute [^"]*"/g) ?? []).length === 8;
+    return (html.match(/<\/select><svg aria-hidden="true" [^>]*class="pointer-events-none absolute [^"]*"><path [^>]*d="M/g) ?? []).length === 8;
   });
   const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/"));
   check("no public page draws one of its own (the account's player editor and the coach's pages keep theirs)", () =>

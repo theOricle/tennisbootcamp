@@ -59,8 +59,8 @@ export function OpenGroupsList({
   empty?: "box" | "line";
   /**
    * Where a full block's "Notify me" goes when this page has no newsletter
-   * line of its own (the dashboard): the line on /programs. Defaults to the
-   * footer's line on this page.
+   * line of its own (the dashboard, the quiz's already-taken screen): the
+   * line on /programs. Defaults to the footer's line on this page.
    */
   notifyHref?: string;
   className?: string;
