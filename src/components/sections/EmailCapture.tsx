@@ -97,7 +97,7 @@ export function EmailCapture({ source, variant = "band" }: EmailCaptureProps) {
       ref={doneRef}
       role="status"
       tabIndex={-1}
-      className={`text-sm font-semibold text-[#B4E655] focus:outline-none ${line ? "" : "mt-4 md:mt-0 md:shrink-0"}`.trim()}
+      className={`font-semibold text-[#B4E655] focus:outline-none ${line ? "text-sm" : "mt-4 text-base md:mt-0 md:shrink-0 md:text-sm"}`}
     >
       Got it — we&apos;ll be in touch.
     </p>

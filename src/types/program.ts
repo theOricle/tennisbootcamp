@@ -113,6 +113,12 @@ export type ProgramPhoto = {
    * 1024 and 1440.
    */
   crop: string;
+  /**
+   * Two people who stand apart, a coach and a player: from lg the program
+   * page gives the photo a wider column, where the usual one would cut one
+   * of them off (backlog #76).
+   */
+  pair?: true;
 };
 
 /** One weekly class in a program's weekend timetable, derived from its groups. */

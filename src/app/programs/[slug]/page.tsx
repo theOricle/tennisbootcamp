@@ -206,10 +206,15 @@ export default async function ProgramDetailPage({ params }: PageProps) {
           the price box; on a tablet the title block alone, with the box
           across under both, since a photo as tall as both would be too
           narrow there to hold the player whole. Each photo says where its
-          crop holds (Program.photo.crop). Photo, title, price: the order in
-          the markup is the order seen, at every width. */}
+          crop holds (Program.photo.crop), and one with two people in it gets
+          a wider column from lg (Program.photo.pair). Photo, title, price:
+          the order in the markup is the order seen, at every width. */}
       <Container className="pb-10 pt-6 md:py-14">
-        <div className="grid gap-y-5 md:grid-cols-[38%_minmax(0,1fr)] md:gap-x-12 md:gap-y-6">
+        <div
+          className={`grid gap-y-5 md:grid-cols-[38%_minmax(0,1fr)] md:gap-x-12 md:gap-y-6 ${
+            program.photo?.pair ? "lg:grid-cols-[46%_minmax(0,1fr)]" : ""
+          }`.trim()}
+        >
           {program.photo && (
             <figure className="relative aspect-[2/1] overflow-hidden rounded-2xl border border-white/10 bg-[#061427] md:aspect-auto lg:row-span-2">
               <Image
@@ -260,7 +265,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             ))}
 
             {/* At most about 65 characters a line (backlog #76). */}
-            <p className={`mt-5 max-w-[33rem] text-base leading-relaxed text-white/75 ${fromMd}`.trim()}>
+            <p className={`mt-5 max-w-md text-base leading-relaxed text-white/75 ${fromMd}`.trim()}>
               {program.longDescription}
             </p>
           </div>
@@ -507,7 +512,8 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             M13) — for a visitor: the button goes to this page's group list
             where it has one, and the side line to this program's quiz; its
             line says groups are open only while one of them is (backlog
-            #115). A signed-in holder is on our list already (audit M32);
+            #115). Its side line is 16px on a phone, as every sentence on
+            this page is (backlog #76). A signed-in holder is on our list already (audit M32);
             their next step sits in the panel. A program booked by
             arrangement closes on its own ask instead, for everyone, never
             on group bootcamps (backlog #115): its address links to the same
@@ -519,7 +525,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
           <ViewerSwap
             guest={
               <JoinClosing
-                className="mt-12"
+                className="mt-12 max-md:[&_p]:text-base"
                 source="program-closing"
                 open={open}
                 quizHref={quizHref}
