@@ -18,6 +18,7 @@ import { formatStartDate } from "@/lib/cohorts";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readSeatSnapshot } from "@/lib/groupSeats";
 import {
+  cardPlace,
   cardsHeading,
   cardsLevelTags,
   cardsNextStart,
@@ -34,6 +35,7 @@ import { placeKey } from "@/content/locations";
 import { PlaceLine } from "@/components/locations/LocationLine";
 import {
   agesChipLabel,
+  groupAgeLabel,
   isArrangedGroup,
   programLevelRange,
   programLevelTags,
@@ -121,9 +123,16 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // does.
   const open = anyBlockOpenToJoin(cards);
   // Where the program's groups train: each place its open blocks name, once.
-  // A group with none yet says so on its own card, so the top of the page
-  // repeats no "Location to be announced" (backlog #76).
+  // The Course markup lists the clubs among them. The top of the page shows
+  // them only when every card has a place, as the schedule line names days
+  // only when every card has them: while one group's is still to be
+  // announced, a club up there would read as the whole program's (backlog
+  // #76). Each card says its own either way.
   const places = cardsPlaces(cards).filter((place) => place.kind !== "unset");
+  const topPlaces = cards.every((card) => cardPlace(card).kind !== "unset") ? places : [];
+  // How to pick, over the cards: the age only where the groups' ages differ
+  // (backlog #76). Every adult group is 16 and up, so there the level picks.
+  const agesDiffer = new Set(cards.map((card) => groupAgeLabel(card.group))).size > 1;
   // The schedule line in the panel: the cards' days and starts; a program
   // with no fixed class keeps its own line ("By arrangement").
   const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;
@@ -257,10 +266,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               ))}
             </div>
 
-            {/* Where it trains (owner, 2026-10-12): each place its open
-                blocks name, a club with its map link. With none named there
-                is no line (backlog #76): the cards say it. */}
-            {places.map((place) => (
+            {/* Where it trains (owner, 2026-10-12): each place its cards
+                name, a club with its map link, once every card has one.
+                Until then there is no line (backlog #76): the cards say it. */}
+            {topPlaces.map((place) => (
               <PlaceLine key={placeKey(place)} place={place} mapLink className="mt-4" />
             ))}
 
@@ -362,7 +371,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             <section aria-labelledby={GROUPS_ANCHOR} className="mt-8 md:mt-12">
               <h2 id={GROUPS_ANCHOR} className="scroll-mt-24 text-xl font-semibold text-white">{groupsHeading}</h2>
               <p className="mt-2 max-w-2xl text-base text-white/70 md:text-sm">
-                Pick a group by age and level.{" "}
+                {agesDiffer ? "Pick a group by age and level." : "Pick a group by level."}{" "}
                 <span className="md:hidden">
                   <QuizSideText source="program-detail" quizHref={quizHref} />
                 </span>

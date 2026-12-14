@@ -329,9 +329,9 @@ async function main() {
   );
   const adultHtml = render(await ProgramDetailPage({ params: Promise.resolve({ slug: "bootcamps" }) }));
   const adultPage = words(adultHtml);
-  // Re-pinned for backlog #76: the top names only the places a block names, the club and the typed one; a group with none says so on its card.
+  // Re-pinned for backlog #76: the top named the club and the typed place here, though one group has none yet. It names places only once every card has one, as the schedule line names days (test-groups-first.ts pins both sides); until then each card says its own.
   const adultTop = adultPage.slice(0, adultPage.indexOf(" groups Pick a group"));
-  check("a program page with a block at the club: its top names the club with its map link and the typed place, and only the cards say to be announced", adultTop.includes(`${CLUB.name} · ${CLUB.area} · Open in Google Maps`) && adultTop.includes("Downsview Park, court 3") && !adultTop.includes(PLACE_TO_BE_ANNOUNCED) && adultPage.includes(PLACE_TO_BE_ANNOUNCED), adultTop);
+  check("a program page with a block at the club and a group with no place yet: its top names no place, and its cards say the club, the typed place and to be announced", adultTop.includes("Adult Bootcamps") && [CLUB.name, "Google Maps", "Downsview Park", PLACE_TO_BE_ANNOUNCED].every((s) => !adultTop.includes(s)) && [CLUB.name, "Downsview Park, court 3", PLACE_TO_BE_ANNOUNCED].every((s) => adultPage.includes(s)), adultTop);
   /** Every CourseInstance in a page's Course markup. */
   const instancesOf = (html: string) => [jsonLdOf(html, "Course")?.hasCourseInstance].flat() as (Record<string, unknown> | undefined)[];
   // Fix round: the search description is the page's own schedule line.

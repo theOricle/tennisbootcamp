@@ -169,8 +169,14 @@ export const APPROVAL_LINE =
   "Take the 2-minute quiz and our coaches approve each spot. No assessment needed.";
 
 /**
- * The same fact under "Good to know", beside a card whose button reads "Ask
- * to join": what asking is, who decides, and that no assessment is needed.
+ * Who the by-approval group (High Performance) is for, at the start of its row
+ * under "Good to know". Youth Bootcamps' paragraph said it until backlog #76.
+ */
+export const APPROVAL_WHO_LINE = "For players who compete, or are training to.";
+
+/**
+ * Then how it is joined, beside a card whose button reads "Ask to join": what
+ * asking is, who decides, and that no assessment is needed.
  */
 export const APPROVAL_ASK_LINE =
   "Ask to join: it is the 2-minute quiz, and our coaches approve each spot. No assessment needed.";
@@ -536,7 +542,7 @@ export const programs: Program[] = [
     schedule: "By arrangement",
     currency: "CAD",
     ageGroup: ageBandsLabel(ANY_AGE_BANDS),
-    priceLine: `${PRIVATE_LESSONS_PRICE}. Email us, and we'll come back to you with times and a rate.`,
+    priceLine: `${PRIVATE_LESSONS_PRICE}. Email us, and we'll come back to you with times, a place and a rate.`,
   },
   {
     // High Performance became a group inside Youth Bootcamps (owner,

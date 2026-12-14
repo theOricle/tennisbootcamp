@@ -3,6 +3,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { TierLine } from "@/components/tiers";
+import { trainingRoster } from "@/lib/householdView";
+import { playerTookQuiz } from "@/lib/quizStatus";
 import { cohortAdmitsLevel, formatTierLevel, formatTierSpan, levelNumber } from "@/lib/tiers";
 
 // The signed-in state of a program page (audit M32). The page itself is
@@ -19,6 +21,9 @@ type ViewerPlayer = {
   name: string | null;
   relationship: string;
   level: number | null;
+  /** The quiz answers on file, null when never asked ("" is "Prefer not to say"). */
+  ageBand: string | null;
+  selfLevel: string | null;
 };
 
 type Viewer = { state: "loading" | "guest" } | { state: "member"; players: ViewerPlayer[] };
@@ -74,6 +79,28 @@ function firstName(full: string | null): string {
 }
 
 /**
+ * Whether every player on the account is placed or has taken the quiz: only
+ * then is there "nothing else" for the family to do (backlog #76), and never
+ * while the page still offers them the quiz. Who trains and who took it are
+ * the site's own two rules (src/lib/householdView.ts, src/lib/quizStatus.ts),
+ * so a parent whose own row holds nothing is not counted beside their
+ * children.
+ */
+export function everyPlayerPastQuiz(players: readonly ViewerPlayer[]): boolean {
+  const roster = trainingRoster(
+    players.map((p) => ({
+      id: p.id,
+      relationship: p.relationship,
+      full_name: p.name,
+      level: p.level,
+      age_band: p.ageBand,
+      self_level: p.selfLevel,
+    }))
+  );
+  return roster.length > 0 && roster.every((p) => playerTookQuiz(p));
+}
+
+/**
  * The timetable card's call to action for a signed-in holder: each ranked
  * player's tier against the program's span ("Maya: Intermediate · 3.0, inside this
  * program's levels"), the span rail with the first ranked player's marker,
@@ -115,7 +142,8 @@ export function ProgramViewerPanel({
           : "You're on our list — keep your availability current."}
       </p>
       <p className="mt-1 text-pretty text-base text-white/70 md:text-sm">
-        Our coaches place every player by level and schedule. There is nothing else you need to do.
+        Our coaches place every player by level and schedule.
+        {everyPlayerPastQuiz(viewer.players) && " There is nothing else you need to do."}
       </p>
       {span && ranked.length > 0 && (
         <>

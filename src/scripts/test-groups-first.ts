@@ -3,17 +3,20 @@
 // Pins backlog #76: a program page shows its groups first on a phone.
 //  1. On a phone (below md) the page reads: the breadcrumb, the photo, the
 //     label, the title, its sentence, the ages and levels, then the groups:
-//     the heading, one line that offers the quiz, the cards. The paragraph,
+//     the heading, one line that says how to pick (by age only where the
+//     groups' ages differ) and offers the quiz, the cards. The paragraph,
 //     the price box and the line that summed the cards up no longer come
 //     before them. Private Lessons, which has no card, keeps its paragraph
 //     and its price box there, with its one ask.
 //  2. A signed-in holder's panel is under the cards on a phone and in the
 //     price box from md: one of them at any width, so a screen reader meets
-//     it once.
+//     it once. It says there is nothing else to do only to a family whose
+//     players are all placed or have taken the quiz.
 //  3. From md the photo has no height of its own, so it ends level with the
 //     text beside it; each photo says where its crop holds. The paragraph is
 //     two sentences at 16px, about 65 characters a line.
-//  4. At every width: the top names a place only where an open block does;
+//  4. At every width: the top names the places only once every card has one,
+//     and the Course markup lists the named clubs either way;
 //     one hairline parts "Good to know" from what follows; "Cancellations
 //     and make-ups" says one sentence, built from COOLING_OFF_DAYS and true
 //     to the Program Policies; with no block open the email form stands
@@ -35,7 +38,7 @@ import { Fragment, cloneElement, createElement, isValidElement, type ReactElemen
 import { renderToStaticMarkup } from "react-dom/server";
 import RefundPolicyPage from "../app/legal/refund-policy/page";
 import ProgramDetailPage from "../app/programs/[slug]/page";
-import { ProgramViewerPanel, ViewerSwap } from "../components/programs/ProgramViewer";
+import { ProgramViewerPanel, ViewerSwap, everyPlayerPastQuiz } from "../components/programs/ProgramViewer";
 import { EmailCapture } from "../components/sections/EmailCapture";
 import { GoodToKnow } from "../components/sections/GoodToKnow";
 import { PLACE_TO_BE_ANNOUNCED, locations } from "../content/locations";
@@ -53,7 +56,7 @@ import { todayIso } from "../lib/cohortVisibility";
 import type { CohortRow } from "../lib/cohortsDb";
 import { groupCards, cardsHeading } from "../lib/groupBlocks";
 import { GROUPS_ANCHOR, JOIN_CTA_LABEL, QUIZ_CTA_LABEL, QUIZ_SIDE_LEAD } from "../lib/mainAction";
-import { TIMES_TO_BE_ANNOUNCED, agesChipLabel, isArrangedGroup, programLevelTags } from "../lib/programCatalog";
+import { TIMES_TO_BE_ANNOUNCED, agesChipLabel, groupAgeLabel, isArrangedGroup, programLevelTags } from "../lib/programCatalog";
 import { tierById } from "../lib/tiers";
 import type { Program } from "../types/program";
 
@@ -170,6 +173,13 @@ async function pageFor(slug: string, who: "guest" | "member" = "guest"): Promise
   return parse(renderToStaticMarkup(createElement("div", null, settle(tree, who))));
 }
 
+/** The page's Course markup, as a search engine reads it; "" when it has none. */
+async function courseMarkup(slug: string): Promise<string> {
+  const html = renderToStaticMarkup(createElement("div", null, await ProgramDetailPage({ params: Promise.resolve({ slug }) })));
+  const scripts = [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(([, json]) => json);
+  return scripts.find((json) => JSON.parse(json)["@type"] === "Course") ?? "";
+}
+
 // ── Sample blocks (never real people or dates) ──────────────────────────────
 const CLUB = locations[0];
 function saturdayFrom(days: number): string {
@@ -205,7 +215,11 @@ const block = (id: string, note: string | null, over: Partial<CohortRow> = {}): 
 const program = (slug: string): Program => listedPrograms.find((p) => p.slug === slug)!;
 const WITH_CARDS = ["youth-programs", "bootcamps"];
 const LESSONS = "private-lessons";
-const LINE = "Pick a group by age and level.";
+/** How to pick, over the cards: by age only where the groups' ages differ (the check on it is in part 1). */
+const LINE: Record<string, string> = {
+  "youth-programs": "Pick a group by age and level.",
+  bootcamps: "Pick a group by level.",
+};
 const QUIZ_LINE = `${QUIZ_SIDE_LEAD} ${QUIZ_CTA_LABEL}`;
 
 const isCard = (el: El) => el.tag === "article";
@@ -222,13 +236,21 @@ const ascending = (spots: number[]) => spots.every((spot, i) => spot !== -1 && (
 function topWords(page: El, p: Program): string {
   const text = words(page);
   const from = text.indexOf(p.description);
-  const to = text.indexOf(LINE);
+  const to = p.slug in LINE ? text.indexOf(LINE[p.slug]) : -1;
   return text.slice(from, to === -1 ? undefined : to);
 }
 
 // ── 1. A phone ──────────────────────────────────────────────────────────────
 async function phoneChecks() {
   console.log("1. On a phone: photo, title, ages and levels, then the groups");
+  // The line read "Pick a group by age and level." on both programs, beside
+  // three adult cards that all say "Ages 16 and up".
+  const ages = Object.fromEntries(WITH_CARDS.map((slug) => [slug, [...new Set(groupsForProgram(slug).filter((g) => !isArrangedGroup(g)).map(groupAgeLabel))]]));
+  check(
+    "the line over the cards names the age only where the groups' ages differ: youth's do, every adult group is 16 and up",
+    ages["youth-programs"].length > 1 && ages.bootcamps.join() === "16 and up" && WITH_CARDS.every((slug) => LINE[slug].includes("age") === ages[slug].length > 1),
+    JSON.stringify(ages)
+  );
   for (const rows of [[], [block("open", "newtonbrook"), block("adult-open", null, { program_id: "bootcamps", level_min: 3, level_max: 3.5 })]]) {
     setCohortRows(rows);
     const state = rows.length ? "a block open" : "no block open";
@@ -245,7 +267,7 @@ async function phoneChecks() {
         (el) => el.tag === "p" && words(el) === p.description,
         (el) => el.tag === "span" && words(el) === agesChipLabel(groups),
         (el) => el.tag === "h2" && el.attrs.id === GROUPS_ANCHOR,
-        (el) => el.tag === "p" && words(el) === `${LINE} ${QUIZ_LINE}`,
+        (el) => el.tag === "p" && words(el) === `${LINE[slug]} ${QUIZ_LINE}`,
         isCard
       );
       check(`${slug}, ${state}: breadcrumb, photo, label, title, its sentence, ages, then the groups' heading, one line and the first card`, ascending(spots), spots.join(", "));
@@ -257,7 +279,7 @@ async function phoneChecks() {
       const quizLinks = all(page, (el) => el.tag === "a" && words(el) === QUIZ_CTA_LABEL);
       check(
         `${slug}, ${state}: the quiz is a link with its exact label in the line over the cards, for this program, and again only in the closing`,
-        quizLinks.length === 2 && quizLinks.every((a) => a.attrs.href === `/intake?program=${slug}`) && words(find(page, (el) => el.tag === "p" && elements(el).includes(quizLinks[0]))).startsWith(LINE),
+        quizLinks.length === 2 && quizLinks.every((a) => a.attrs.href === `/intake?program=${slug}`) && words(find(page, (el) => el.tag === "p" && elements(el).includes(quizLinks[0]))).startsWith(LINE[slug]),
         quizLinks.map((a) => a.attrs.href).join(", ")
       );
     }
@@ -277,7 +299,7 @@ async function phoneChecks() {
       agesChipLabel(groups),
       ...tags.map((id) => tierById(id).name),
       cardsHeading(cards),
-      LINE,
+      LINE[slug],
       QUIZ_LINE,
       tierById(cards[0].group.level!).name,
       cards[0].group.name,
@@ -332,6 +354,21 @@ async function holderChecks() {
   }
   const viewer = read("src/components/programs/ProgramViewer.tsx");
   check("the panel's copies share the page's one request, and its sentences are 16px on a phone", count(viewer, "fetch(") === 1 && !/(?<![:\w-])text-(?:sm|xs)\b/.test(viewer.slice(viewer.indexOf("export function ProgramViewerPanel"))));
+
+  // "There is nothing else you need to do." stood in every holder's panel, under a line that still offered some of them the quiz. The players are as the page's one request lists them.
+  const player = (over: Partial<Parameters<typeof everyPlayerPastQuiz>[0][number]> = {}) => ({ id: "child", name: "Sample Child", relationship: "child", level: null, ageBand: null, selfLevel: null, ...over });
+  const holder = (over: Parameters<typeof player>[0] = {}) => player({ id: "holder", name: "Sample Holder", relationship: "self", ...over });
+  const asked = { ageBand: "junior", selfLevel: "rally" };
+  check("nothing else to do: not a holder with no quiz answers, nor an account with no player", !everyPlayerPastQuiz([holder()]) && !everyPlayerPastQuiz([]));
+  check("…a holder placed by a coach, or with any quiz answer on file (\"\" is Prefer not to say)", [{ level: 3 }, { ageBand: "adult" }, { selfLevel: "rally" }, { selfLevel: "" }].every((over) => everyPlayerPastQuiz([holder(over)])));
+  check("…a family only when that is true of every player: one child still to take it leaves the sentence out", everyPlayerPastQuiz([holder(asked), player(asked), player({ id: "second", level: 2 })]) && !everyPlayerPastQuiz([holder(asked), player(asked), player({ id: "second" })]) && !everyPlayerPastQuiz([holder(asked), player()]));
+  check("…a parent who signed up only their children is not one of the players, by the dashboard's rule", everyPlayerPastQuiz([holder(), player(asked)]));
+  check(
+    "…and until then the panel ends after its first sentence",
+    /Our coaches place every player by level and schedule\.\s*\{everyPlayerPastQuiz\(viewer\.players\) && " There is nothing else you need to do\."\}\s*<\/p>/.test(viewer) && count(viewer, "nothing else you need to do") === 1
+  );
+  const participants = read("src/app/api/participants/route.ts");
+  check("the request lists each player's level and quiz answers", ["level: p.level,", "ageBand: p.age_band ?? null,", "selfLevel: p.self_level ?? null,"].every((field) => participants.includes(field)));
   const src = read("src/app/programs/[slug]/page.tsx");
   check("the page is still one static page: rebuilt each minute, reading no request and fetching nothing itself", src.includes("export const revalidate = 60;") && !/\b(?:cookies|headers|fetch)\(|searchParams|"use client"|force-dynamic/.test(src));
 }
@@ -380,13 +417,16 @@ async function computerChecks() {
     const box = words(find(at(await pageFor(slug), DESKTOP), isPriceBox));
     check(`${slug}: the price box as it was: schedule, price, ${JOIN_CTA_LABEL}, the quiz, the optional assessment`, box === boxWords, box);
   }
-  check("the line over the cards leaves the quiz to the price box there", words(find(at(await pageFor("youth-programs"), DESKTOP), (el) => el.tag === "p" && words(el).startsWith(LINE))) === LINE);
+  for (const slug of WITH_CARDS) {
+    const line = words(find(at(await pageFor(slug), DESKTOP), (el) => el.tag === "p" && words(el).startsWith("Pick a group")));
+    check(`${slug}: the line over the cards leaves the quiz to the price box there`, line === LINE[slug], line);
+  }
 }
 
 // ── 4. Every width ──────────────────────────────────────────────────────────
 async function everyWidthChecks() {
   console.log("4. At every width: places, one line, the cancellation sentence, one email form");
-  // Place: only one an open block names.
+  // Place: at the top only once every card has one.
   setCohortRows([]);
   for (const p of listedPrograms) {
     const page = await pageFor(p.slug);
@@ -396,11 +436,32 @@ async function everyWidthChecks() {
   setCohortRows([block("unplaced", null)]);
   const unplaced = at(await pageFor(youth.slug), DESKTOP);
   check("a block open with no place set: still no place line at the top, and its card says it", !topWords(unplaced, youth).includes(PLACE_TO_BE_ANNOUNCED) && words(find(unplaced, isCard)).includes(PLACE_TO_BE_ANNOUNCED), topWords(unplaced, youth));
-  setCohortRows([block("club", CLUB.id), block("typed", "Sample Park, court 3", { level_min: 2, level_max: 2.5 }), block("none", null, { level_min: 5, level_max: 7 })]);
+  // Re-pinned: the top named whatever places the open blocks had, so one group
+  // at a club read as the whole program at that club, beside a card that still
+  // said "Location to be announced". Every card has a place now, or the top has none.
+  const TYPED = "Sample Park, court 3";
+  const second = { level_min: 2, level_max: 2.5 };
+  const third = { level_min: 5, level_max: 7 };
+  const partly: [string, CohortRow[], string[]][] = [
+    ["one group open, at a club", [block("club", CLUB.id)], [CLUB.name, PLACE_TO_BE_ANNOUNCED, PLACE_TO_BE_ANNOUNCED]],
+    ["all three open, one with no place yet", [block("club", CLUB.id), block("typed", TYPED, second), block("none", null, third)], [CLUB.name, TYPED, PLACE_TO_BE_ANNOUNCED]],
+  ];
+  for (const [state, rows, onCards] of partly) {
+    setCohortRows(rows);
+    for (const width of [PHONE, DESKTOP]) {
+      const page = at(await pageFor(youth.slug), width);
+      const top = topWords(page, youth);
+      check(`${state}, at ${width}: the top names no place and links no map`, top !== "" && ![CLUB.name, TYPED, PLACE_TO_BE_ANNOUNCED, "Google Maps"].some((s) => top.includes(s)), top);
+      const said = all(page, isCard).map((card) => words(card));
+      check(`${state}, at ${width}: …each card says its own`, said.length === onCards.length && onCards.every((place, i) => said[i].includes(place)), said.join(" | "));
+    }
+    check(`${state}: …and the Course markup still lists the club`, (await courseMarkup(youth.slug)).includes(`"location":{"@type":"Place","name":"${CLUB.name}"`));
+  }
+  setCohortRows([block("club", CLUB.id), block("typed", TYPED, second), block("club-again", CLUB.id, third)]);
   for (const width of [PHONE, DESKTOP]) {
     // The dots between the club's facts show from lg, where they fit one line.
     const top = topWords(at(await pageFor(youth.slug), width), youth).replace(/ · /g, " ");
-    check(`blocks that name a place, at ${width}: the club with its map link and the typed one, and nothing to be announced`, top.includes(`${CLUB.name} ${CLUB.area} Open in Google Maps`) && top.includes("Sample Park, court 3") && !top.includes(PLACE_TO_BE_ANNOUNCED), top);
+    check(`every card with a place, at ${width}: the top names each once, the club with its map link and the typed one`, top.includes(`${CLUB.name} ${CLUB.area} Open in Google Maps`) && count(top, CLUB.name) === 1 && count(top, TYPED) === 1 && !top.includes(PLACE_TO_BE_ANNOUNCED), top);
   }
 
   // One line after "Good to know".
@@ -426,10 +487,13 @@ async function everyWidthChecks() {
   const policies = read("src/content/policies.ts");
   const sentence = policies.slice(policies.indexOf("export const CANCELLATION_LINE"), policies.indexOf(";\n", policies.indexOf("export const CANCELLATION_LINE")));
   check("the cancellation sentence reads COOLING_OFF_DAYS and types no number", sentence.includes("${COOLING_OFF_DAYS} days after the first class") && !/\d/.test(sentence), sentence);
+  // Re-pinned: it ended "a class we cancel is made up inside your cohort's
+  // make-up window or becomes a credit on your account.", whose "or" read as
+  // a free choice. The policy makes the class up first.
   check(
-    "it is one sentence: any reason, the days, a full refund, then what becomes of a class we cancel; no fee, percentage or guarantee",
+    "it is one sentence: any reason, the days, a full refund, then a class we cancel, made up first and a credit only if the make-up window can't hold it; no fee, percentage or guarantee",
     CANCELLATION_LINE ===
-      `Cancel for any reason up to ${COOLING_OFF_DAYS} days after the first class for a full refund; a class we cancel is made up inside your cohort's make-up window or becomes a credit on your account.` &&
+      `Cancel for any reason up to ${COOLING_OFF_DAYS} days after the first class for a full refund; we make up any class we cancel, and it becomes a credit on your account only if your cohort's make-up window can't hold it.` &&
       (CANCELLATION_LINE.match(/[.!?](?=\s|$)/g) ?? []).length === 1 &&
       !/fee|%|guarantee|always|!/i.test(CANCELLATION_LINE),
     CANCELLATION_LINE

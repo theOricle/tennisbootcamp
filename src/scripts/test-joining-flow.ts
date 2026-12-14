@@ -50,6 +50,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   APPROVAL_ASK_LINE,
   APPROVAL_LINE,
+  APPROVAL_WHO_LINE,
   ASSESSMENT_CERTAINTY_LINE,
   COHORT_LENGTH,
   COHORT_LENGTH_ADJ,
@@ -136,6 +137,8 @@ check(
 );
 check("High Performance joins by the quiz and our coaches' approval, no assessment", APPROVAL_LINE === "Take the 2-minute quiz and our coaches approve each spot. No assessment needed.");
 check("the same fact beside an Ask to join button: what asking is, who decides, no assessment", APPROVAL_ASK_LINE === "Ask to join: it is the 2-minute quiz, and our coaches approve each spot. No assessment needed.");
+// Backlog #76: Youth Bootcamps' paragraph said it until then ("the competitive track for players who compete, or are training to").
+check("who that group is for, said before it", APPROVAL_WHO_LINE === "For players who compete, or are training to.");
 check(
   "the assessment line: optional, the $20 mechanic spelled out (voice.md rule 2)",
   ASSESSMENT_CERTAINTY_LINE.includes("optional") &&
@@ -151,7 +154,7 @@ check(
   "the week-one check is not in either scheduled program's paragraph, and neither is the assessment: Good to know says both, once",
   [youth, adults].every((p) => !/week one|assessment|confirms/i.test(p.longDescription))
 );
-const LINES = [RIGHT_GROUP_PROMISE, RIGHT_GROUP_PROMISE_SHORT, APPROVAL_LINE, APPROVAL_ASK_LINE, ASSESSMENT_CERTAINTY_LINE, CANCELLATION_LINE];
+const LINES = [RIGHT_GROUP_PROMISE, RIGHT_GROUP_PROMISE_SHORT, APPROVAL_LINE, APPROVAL_WHO_LINE, APPROVAL_ASK_LINE, ASSESSMENT_CERTAINTY_LINE, CANCELLATION_LINE];
 check("no banned shorthand or step words: credited, required, must", LINES.every((l) => !/\b(credited|required|must)\b/i.test(l)));
 check("no exclamation marks, no intensifiers", LINES.every((l) => !l.includes("!") && !/\b(really|truly|actually|very|super)\b/i.test(l)));
 
@@ -249,7 +252,8 @@ check("week one: the coach confirms the level, then the promise in full", gtk.in
 // The row names the group in full, never the tier (voice.md keeps the two
 // apart): the design's shorter heading would read as the High Performance
 // level, which the strip and the Level dropdown on the same page also name.
-check("High Performance by approval only when asked, named as the group, never the tier: asking is the quiz, our coaches approve, no assessment", gtk.includes(`>${APPROVAL_ASK_LINE}</p>`) && !gtk.includes(">High Performance is by approval") && !gtkPlain.includes("High Performance") && !/High Performance tier/i.test(gtk));
+// Re-pinned for backlog #76: the row opens on who the group is for.
+check("High Performance by approval only when asked, named as the group, never the tier: who it is for, then asking is the quiz, our coaches approve, no assessment", gtk.includes(`>${APPROVAL_WHO_LINE} ${APPROVAL_ASK_LINE}</p>`) && !gtk.includes(">High Performance is by approval") && !gtkPlain.includes("High Performance") && !gtkPlain.includes(APPROVAL_WHO_LINE) && !/High Performance tier/i.test(gtk));
 check("the optional assessment: certainty first, the mechanic, the exact label", gtk.includes(`>${ASSESSMENT_CERTAINTY_LINE}</p>`) && /<a [^>]*href="\/assessment\/book"[^>]*>Book Your Assessment<span aria-hidden="true"[^>]*>→<\/span><\/a>/.test(gtk));
 // Re-pinned for backlog #76: the row had the link and no terms of its own. It
 // says the policies' two rules in one sentence now, the days read from the

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import {
   APPROVAL_ASK_LINE,
+  APPROVAL_WHO_LINE,
   ASSESSMENT_CERTAINTY_LINE,
   RIGHT_GROUP_PROMISE,
 } from "@/content/programs";
@@ -16,7 +17,8 @@ import { ApprovalIcon, CourtIcon, DocumentIcon, StopwatchIcon } from "@/componen
 // program page with fixed classes. Week one on court and the right-group
 // promise (the one constant); the by-approval group, named in full so the
 // group and the High Performance tier never blur (voice.md), only where that
-// group is listed; the optional assessment with its $20 mechanic spelled out
+// group is listed: who it is for, then what asking to join is (backlog #76);
+// the optional assessment with its $20 mechanic spelled out
 // (voice.md rule 2) and the exact label "Book Your Assessment"; and the
 // cancellation and make-up rules in one sentence (backlog #76), with the way
 // to the Program Policies for the rest. The heading sits left and the list
@@ -68,7 +70,7 @@ export function GoodToKnow({
       ? [
           {
             title: `The ${approvalGroup} is by approval`,
-            body: APPROVAL_ASK_LINE,
+            body: `${APPROVAL_WHO_LINE} ${APPROVAL_ASK_LINE}`,
             icon: <ApprovalIcon className={ROW_GLYPH} />,
           },
         ]
