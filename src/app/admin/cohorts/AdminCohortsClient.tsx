@@ -15,22 +15,22 @@ import type { MatrixPlayer } from "@/lib/availabilityMatrix";
 import { artFocusForCohort } from "@/lib/plates/variant";
 import { COHORT_STATUS_LABELS, programTitleFor, statusLabel } from "@/lib/adminLabels";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { LocationField, newLocationId } from "@/components/admin/LocationField";
 import { loadCohortList, type LoadProblem } from "@/lib/adminLoad";
+import {
+  CLUB_PLACES,
+  GROUP_LOCATION_HELP,
+  GROUP_NOT_DECIDED,
+  NO_PLACE,
+  readPlace,
+  type PlaceDraft,
+} from "@/lib/placeChoices";
 import { YOUTH_LEVELS_LINE, asksBothLevels, youthLevelsRefusal } from "@/lib/youthLevels";
-import { PLACE_TO_BE_ANNOUNCED } from "@/content/locations";
 import type { SessionSlot } from "@/types/cohort";
 
 type AdminCohort = Cohort & { paidCount: number };
 
-/**
- * The location note sets the place players and parents see (owner,
- * 2026-11-30; backlog #111, fix round): the hint asks for a club or place
- * (short enough to show whole in a phone-width field; "Newtonbrook" alone
- * names the club, locationForCohort), and the helper says where it shows
- * and what the card reads with none.
- */
-const LOCATION_PLACEHOLDER = "Club or place, e.g. Newtonbrook";
-const LOCATION_HELP = `Players and parents see this on the group's card, its sign-up page and their invitation. If you leave it empty, the card reads "${PLACE_TO_BE_ANNOUNCED}".`;
+const LOCATION_ID = "new-cohort-location";
 
 const inputClass =
   "w-full rounded-lg border border-white/35 bg-white/5 px-3 py-2.5 text-base text-white " +
@@ -121,12 +121,15 @@ export function SlotRow({
 
 function CreateCohortForm({
   seasonEndDate,
+  places,
   pool,
   poolLoading,
   onCreated,
 }: {
   /** The season's end as the owner set it, or null: no season end, no warning. */
   seasonEndDate: string | null;
+  /** The places to pick from (backlog #72), as the list read gave them. */
+  places: readonly string[];
   pool: MatrixPlayer[];
   poolLoading: boolean;
   onCreated: () => void;
@@ -136,7 +139,8 @@ function CreateCohortForm({
   const [label, setLabel] = useState("");
   const [levelMin, setLevelMin] = useState("");
   const [levelMax, setLevelMax] = useState("");
-  const [locationLabel, setLocationLabel] = useState("");
+  const [location, setLocation] = useState<PlaceDraft>(NO_PLACE);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [startDate, setStartDate] = useState("");
   const [weeks, setWeeks] = useState(COHORT_WEEKS);
   const [slots, setSlots] = useState<SlotDraft[]>([
@@ -201,6 +205,13 @@ function CreateCohortForm({
       setError(levelsRefusal);
       return;
     }
+    const place = readPlace(location);
+    if (!place.ok) {
+      setError(null);
+      setLocationError(place.error);
+      document.getElementById(newLocationId(LOCATION_ID))?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -212,7 +223,7 @@ function CreateCohortForm({
           label,
           levelMin: levelMin || null,
           levelMax: levelMax || null,
-          locationLabel: locationLabel || null,
+          locationLabel: place.label,
           startDate,
           weeks,
           sessions: slots,
@@ -233,6 +244,7 @@ function CreateCohortForm({
       }
       setOpen(false);
       setLabel("");
+      setLocation(NO_PLACE);
       onCreated();
     } catch {
       setError("Network error.");
@@ -350,23 +362,18 @@ function CreateCohortForm({
         levelMax={levelMax ? Number(levelMax) : null}
         loading={poolLoading}
       />
-      <div>
-        <label htmlFor="new-cohort-location" className="mb-1 block text-xs text-white/60">
-          Location note (optional)
-        </label>
-        <input
-          id="new-cohort-location"
-          type="text"
-          value={locationLabel}
-          onChange={(e) => setLocationLabel(e.target.value)}
-          placeholder={LOCATION_PLACEHOLDER}
-          aria-describedby="new-cohort-location-help"
-          className={inputClass}
-        />
-        <p id="new-cohort-location-help" className="mt-1 text-xs text-white/60">
-          {LOCATION_HELP}
-        </p>
-      </div>
+      <LocationField
+        id={LOCATION_ID}
+        places={places}
+        notDecided={GROUP_NOT_DECIDED}
+        help={GROUP_LOCATION_HELP}
+        value={location}
+        error={locationError}
+        onChange={(next) => {
+          setLocation(next);
+          setLocationError(null);
+        }}
+      />
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor="new-cohort-start" className="mb-1 block text-xs text-white/60">Start date</label>
@@ -581,6 +588,9 @@ export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string | 
   // Whether a read has ever answered: only then can the list be called empty.
   const [loaded, setLoaded] = useState(false);
   const [problem, setProblem] = useState<LoadProblem | null>(null);
+  // The places the new-group form lists: the clubs until a read answers, and
+  // whatever is on screen when one fails.
+  const [places, setPlaces] = useState<readonly string[]>(CLUB_PLACES);
   const [pool, setPool] = useState<MatrixPlayer[]>([]);
   const [poolLoading, setPoolLoading] = useState(true);
 
@@ -620,6 +630,7 @@ export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string | 
       const result = await loadCohortList<AdminCohort>();
       if (result.ok) {
         setCohorts(result.data);
+        setPlaces(result.places);
         setLoaded(true);
         setProblem(null);
       } else {
@@ -638,6 +649,7 @@ export function AdminCohortsClient({ seasonEndDate }: { seasonEndDate: string | 
     <div className="space-y-4">
       <CreateCohortForm
         seasonEndDate={seasonEndDate}
+        places={places}
         pool={pool}
         poolLoading={poolLoading}
         onCreated={refresh}

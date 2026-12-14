@@ -29,7 +29,8 @@
 //      its list "Groups with no location yet"; a program page's search
 //      description is its own schedule line, days and times once every card
 //      has them; choosing a club keeps private lessons listed; admin's
-//      location fields ask for a club or place and say who sees it.
+//      location field says who sees it (the field itself, backlog #72, has
+//      its own test: test-location-dropdown.ts).
 // The lineup on main before #111 named the club and the Saturday and Sunday
 // times, so these checks fail there. Sample data only, never a database: the
 // pages read the open blocks through the stand-in client. Exits non-zero on
@@ -95,6 +96,7 @@ import * as availability from "../lib/availability";
 import { INTAKE_ALL_HEADERS } from "../lib/intakeRow";
 import { courseJsonLd, organizationJsonLd } from "../lib/structuredData";
 import { todayIso } from "../lib/cohortVisibility";
+import { GROUP_LOCATION_HELP, GROUP_NOT_DECIDED, SLOT_LOCATION_HELP } from "../lib/placeChoices";
 import type { CohortRow } from "../lib/cohortsDb";
 import { ProgramGroupCard } from "../components/sections/ProgramGroupCard";
 import { ProgramCatalogView } from "../components/sections/ProgramCatalog";
@@ -408,34 +410,22 @@ async function main() {
   check("a Course names no club while no block is at one, and no day or time", !!youthCourse && !JSON.stringify(youthCourse).includes(CLUB.name) && !JSON.stringify(youthCourse).includes('"Place"') && !WEEKDAY.test(JSON.stringify(youthCourse)));
   check("…and the club, as a Place with no street address, where an open block trains at it", JSON.stringify(courseJsonLd(listedPrograms[0], [CLUB])).includes(`"location":{"@type":"Place","name":"${CLUB.name}"`) && !JSON.stringify(courseJsonLd(listedPrograms[0], [CLUB])).includes("streetAddress"));
 
-  // ── 7. The fix round: admin's location fields; a chosen club ──────────────
-  console.log("7. Admin's location fields say who sees them; a chosen club keeps private lessons");
+  // ── 7. The fix round: admin's location field; a chosen club ───────────────
+  console.log("7. Admin's location field says who sees it; a chosen club keeps private lessons");
   const cohortForm = read("src/app/admin/cohorts/AdminCohortsClient.tsx");
   const slotForm = read("src/app/admin/assessments/AdminAssessmentsClient.tsx");
-  /** A form's location hint and helper, as its constants say them. */
-  const hintOf = (src: string) => /const LOCATION_PLACEHOLDER = "([^"]*)";/.exec(src)?.[1];
-  const helpOf = (src: string) =>
-    (/const LOCATION_HELP =\s*(?:`([^`]*)`|"([^"]*)");/.exec(src) ?? []).slice(1).find(Boolean)?.replace(/\$\{PLACE_TO_BE_ANNOUNCED\}/, PLACE_TO_BE_ANNOUNCED);
   check(
-    "a new block's location note asks for a club or place, and says who sees it and what the card reads with none",
-    hintOf(cohortForm) === "Club or place, e.g. Newtonbrook" &&
-      helpOf(cohortForm) === `Players and parents see this on the group's card, its sign-up page and their invitation. If you leave it empty, the card reads "${PLACE_TO_BE_ANNOUNCED}".` &&
-      !cohortForm.includes("Court / meeting details"),
-    String(helpOf(cohortForm))
+    "a new block's location: what the card reads with none, and who sees it, on the field the forms share",
+    GROUP_NOT_DECIDED === PLACE_TO_BE_ANNOUNCED &&
+      GROUP_LOCATION_HELP === "Players and parents see this on the group's card, its sign-up page and their invitation." &&
+      /<LocationField\s[^>]*notDecided=\{GROUP_NOT_DECIDED\}\s+help=\{GROUP_LOCATION_HELP\}/.test(cohortForm) &&
+      !cohortForm.includes("Court / meeting details")
   );
   check(
-    "…the helper tied to its field, under it, in the labels' size and colour",
-    /id="new-cohort-location"[\s\S]{0,200}placeholder=\{LOCATION_PLACEHOLDER\}\s*aria-describedby="new-cohort-location-help"/.test(cohortForm) &&
-      cohortForm.includes('<p id="new-cohort-location-help" className="mt-1 text-xs text-white/60">\n          {LOCATION_HELP}\n        </p>')
-  );
-  check(
-    "an assessment slot's location note: the same hint, and where players and parents see it",
-    hintOf(slotForm) === "Club or place, e.g. Newtonbrook" &&
-      helpOf(slotForm) === "Players and parents see this on the booking page and in their booking email." &&
-      /id="block-location"[\s\S]{0,200}placeholder=\{LOCATION_PLACEHOLDER\}\s*aria-describedby="block-location-help"/.test(slotForm) &&
-      slotForm.includes('<p id="block-location-help" className="mt-1 text-xs text-white/60">\n          {LOCATION_HELP}\n        </p>') &&
-      !slotForm.includes("Court / meeting details"),
-    String(helpOf(slotForm))
+    "an assessment slot's location: the same field, and where players and parents see the place once there is one",
+    SLOT_LOCATION_HELP === "Once you choose one, players and parents see it on the booking page and in their booking email." &&
+      /<LocationField\s[^>]*notDecided=\{SLOT_NOT_DECIDED\}\s+help=\{SLOT_LOCATION_HELP\}/.test(slotForm) &&
+      !slotForm.includes("Court / meeting details")
   );
   // The catalog says a group booked by arrangement is always listed;
   // choosing a club dropped private lessons until the fix round.

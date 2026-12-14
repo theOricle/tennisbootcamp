@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/adminAuth";
 import { listBlocks, createBlock } from "@/lib/assessments";
 import { assessmentBlockRefusal } from "@/lib/adminInput";
+import { listPlaces } from "@/lib/placesDb";
 
 export async function GET() {
   const admin = await getAdminUser();
   if (!admin) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  const blocks = await listBlocks();
-  return NextResponse.json({ blocks });
+  // With the places the new-times form lists (backlog #72): a read of them
+  // that fails leaves the clubs, and the blocks as they are.
+  const [blocks, places] = await Promise.all([listBlocks(), listPlaces()]);
+  return NextResponse.json({ blocks, places });
 }
 
 export async function POST(req: NextRequest) {
