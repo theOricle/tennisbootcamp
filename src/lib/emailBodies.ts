@@ -1052,9 +1052,10 @@ ${commercialFooterText("general")}`;
 // statement of O. Reg. 17/05 s. 28 (3) word for word, its heading bold at 12
 // point and its text at 14px, above the 10 point the regulation asks for;
 // and nothing a person typed reaches the HTML unescaped.
-// No unsubscribe line: this is the agreement itself, and the next sign-up
-// gets one whatever a family asked about other emails. The supplier is named
-// in section 1.
+// It ends with the sender and unsubscribe lines every player email carries.
+// The agreement itself is not something a family can opt out of: the next
+// sign-up gets one whatever they asked about other emails. The supplier is
+// named in section 1.
 
 /** The agreement's title, over its sections. */
 export const AGREEMENT_TITLE = "Tennis Bootcamp Program Agreement";

@@ -775,7 +775,7 @@ async function main() {
     const afterClaim = card.slice(claimAt);
     const releases = afterClaim.match(/await releaseSeatHolds\(/g) ?? [];
     check("no failure path after the claim still releases a hold outright: the one release left is the test payment's, which holds no seat", releases.length === 1 && /to: "test_paid",\s*\}\);\s*\/\/ A test payment holds no seat[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(afterClaim), releases.length);
-    check("the e-transfer route still does the same", read("src/app/api/enroll/etransfer/route.ts").split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3);
+    check("the e-transfer route still does the same", read("src/app/api/enroll/etransfer/route.ts").split("giveBackSeatHolds(unrecordedHoldIds, priorHolds, tiedInviteIds)").length === 3);
   }
 
   console.log("\n12. Two admin strings lose their dash");

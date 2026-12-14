@@ -1029,23 +1029,26 @@ type CreditInvite = Pick<InviteRow, "email" | "participant_id" | "user_id"> &
  * same $20 until one of them was marked paid. A $20 that an open payment has
  * reserved (a live seat hold names it) is nobody else's to be quoted either.
  * `claimed` are bookings earlier players on the same request already used.
+ * Those players are weighed once: their $20 is in `claimed`, so their own
+ * rows (`claimedInviteIds`) are not read as seats ahead of this one too.
+ * Before, such a player was counted twice and took a second $20 from the
+ * account, which the player after them was then quoted without.
  */
 async function inviteCredit(
   invite: CreditInvite,
   opts: {
     claimed?: Iterable<string>;
     participantId?: string | null;
-    /**
-     * Earlier players on the same request whose invite row does not exist
-     * yet (quoteEtransferIntent): once recorded their rows come before this
-     * one on the account, so their seats are read first here too.
-     */
-    aheadSeats?: readonly (string | null)[];
+    /** Invite rows of earlier players on the same request. */
+    claimedInviteIds?: readonly string[];
+    /** The request's own seats: a hold it already has for one of them hides no $20 from it. */
+    exceptSeats?: { cohortId: string; email: string; seatKeys: readonly string[] };
   } = {}
 ): Promise<SeatCredit | null> {
   const accountId = invite.user_id ?? null;
   const own = opts.participantId ?? invite.participant_id ?? null;
   let ahead: { id: string; participant_id?: string | null }[] = [];
+  const sameRequest = opts.claimedInviteIds ?? [];
   if (accountId && invite.id && invite.invited_at) {
     try {
       const { data } = await createServiceClient()
@@ -1057,17 +1060,18 @@ async function inviteCredit(
         { id: invite.id, invited_at: invite.invited_at },
         (data ?? []) as Parameters<typeof invitesAhead>[1],
         new Date()
-      );
+      ).filter((other) => !sameRequest.includes(other.id));
     } catch (err) {
       console.error("Sibling invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
     }
   }
   const reserved = await readReservedCredits({
     exceptInviteIds: [...ahead.map((i) => i.id), ...(invite.id ? [invite.id] : [])],
+    ...(opts.exceptSeats ? { exceptSeats: opts.exceptSeats } : {}),
   });
   const credits = await creditsForSeats({
     accountId,
-    seats: [...ahead.map((i) => i.participant_id ?? null), ...(accountId ? opts.aheadSeats ?? [] : []), own],
+    seats: [...ahead.map((i) => i.participant_id ?? null), own],
     claimed: [...(opts.claimed ?? []), ...reserved],
   });
   return credits[credits.length - 1] ?? null;
@@ -1938,6 +1942,12 @@ export type EtransferIntentParams = {
    */
   accountId?: string | null;
   /**
+   * The seats this request is for (the block, the address, each player's
+   * seat key): a hold the family already has for one of them, such as a
+   * card checkout they did not finish, hides none of their $20s from them.
+   */
+  ownSeats?: { cohortId: string; email: string; seatKeys: readonly string[] };
+  /**
    * Reserve the $20 this player's amount takes off, before the amount is
    * told or emailed (backlog #108): the e-transfer step ties the player's
    * seat hold to the invite and to the booking, in one guarded write. False:
@@ -2118,13 +2128,15 @@ const PROSPECTIVE_INVITE_ID = "~new";
 /**
  * The $20 one player's amount takes off, by the one rule (inviteCredit): for
  * the invite row the transfer lands on, or, when a row would be made, for
- * that row as it will stand (this account's, invited now).
+ * that row as it will stand (this account's, invited now). A seat already
+ * paid owes nothing, so it takes no $20 and leaves every one of them for the
+ * players who still owe.
  */
 async function etransferSeatCredit(
-  seat: FoundEtransferSeat,
-  params: EtransferIntentParams,
-  aheadSeats: readonly (string | null)[] = []
+  seat: Pick<FoundEtransferSeat, "invite" | "email" | "accountId">,
+  params: EtransferIntentParams
 ): Promise<SeatCredit | null> {
+  if (seat.invite?.status === "paid") return null;
   const invite: CreditInvite = seat.invite ?? {
     email: seat.email,
     participant_id: params.participantId ?? null,
@@ -2135,7 +2147,8 @@ async function etransferSeatCredit(
   return inviteCredit(invite, {
     participantId: params.participantId ?? null,
     claimed: params.claimedCreditBookingIds ?? [],
-    aheadSeats,
+    claimedInviteIds: params.claimedInviteIds ?? [],
+    ...(params.ownSeats ? { exceptSeats: params.ownSeats } : {}),
   });
 }
 
@@ -2150,6 +2163,8 @@ export type EtransferQuote =
       /** The invite row it lands on; null when a row would be made. */
       inviteId: string | null;
       alreadyPaid: boolean;
+      /** The paid seat is this account's own player (as commitEtransferSeat says it). */
+      paidNamesPlayer: boolean;
     }
   | { ok: false; error: string; status: number };
 
@@ -2158,17 +2173,13 @@ export type EtransferQuote =
  * transfer would land on and the $20 it would take off, by the very steps
  * recordEtransferIntent records with. The written agreement states this
  * amount, the e-transfer step records only this amount, and the
- * instructions email repeats it. `aheadSeats` are the earlier players on
- * the same request for whom a row would be made (their participant, or
- * null): once recorded, their rows come first on the account.
+ * instructions email repeats it. A player already paid is quoted no $20.
  */
-export async function quoteEtransferIntent(
-  params: EtransferIntentParams & { aheadSeats?: readonly (string | null)[] }
-): Promise<EtransferQuote> {
+export async function quoteEtransferIntent(params: EtransferIntentParams): Promise<EtransferQuote> {
   const found = await findEtransferSeat(params);
   if (!found.ok) return found;
   const { seat } = found;
-  const credit = await etransferSeatCredit(seat, params, seat.invite ? [] : params.aheadSeats ?? []);
+  const credit = await etransferSeatCredit(seat, params);
   const creditCents = Math.min(credit?.creditCents ?? 0, seat.cohort.priceCents);
   return {
     ok: true,
@@ -2177,6 +2188,12 @@ export async function quoteEtransferIntent(
     creditBookingId: credit?.bookingId ?? null,
     inviteId: seat.invite?.id ?? null,
     alreadyPaid: seat.invite?.status === "paid",
+    // As commitEtransferSeat says it: the signed-in account's player the
+    // paid seat names, never a typed name.
+    paidNamesPlayer:
+      seat.invite?.status === "paid" &&
+      Boolean(params.participantId) &&
+      seat.invite.participant_id === params.participantId,
   };
 }
 
@@ -2296,11 +2313,9 @@ export async function prepareEtransferSeat(
   // already used is no credit for this one.
   // An account's $20 that names no player is quoted to one invitation, the
   // account's earliest open one, and a $20 an open payment has reserved is
-  // not given again (backlog #87, inviteCredit).
-  let credit = await inviteCredit(invite, {
-    participantId: params.participantId ?? null,
-    claimed: params.claimedCreditBookingIds ?? [],
-  });
+  // not given again (backlog #87, inviteCredit). A seat already paid takes
+  // none (etransferSeatCredit).
+  let credit = await etransferSeatCredit({ invite, email, accountId }, params);
   const stop = async (seat: PreparedEtransferSeat) => {
     await discardPreparedEtransferSeat(seat);
     return changed;

@@ -514,7 +514,8 @@ console.log("4. After an e-transfer, signed out: the details as the step showed 
     // details unless the route answered that a player is already paid).
     // Backlog #2b: with the flag that the written agreement was emailed, when it was.
     send.includes("saveEtransferDetails(tabStorage(), cohort.id, agreement?.emailed ? { ...due, agreementEmailed: true } : due);") &&
-    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : etransferDetails;") &&
+    // Backlog #2b: the amount is the route's own answer, also when nobody was already paid.
+    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : stepDetails;") &&
     /const sent = \(await res\.json\(\)\.catch\(\(\) => null\)\) as \{ alreadyPaid\?: unknown \} \| null;/.test(send) &&
     /if \(due && shouldSaveEtransferDetails\(\{ signedIn: household\.signedIn, alreadyPaid: allPaid \}\)\) \{\s*saveEtransferDetails\(/.test(send) &&
     send.indexOf("saveEtransferDetails(") < send.indexOf("window.location.href") &&

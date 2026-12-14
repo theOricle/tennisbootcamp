@@ -5,6 +5,7 @@ import {
   clientAddress,
   isMissingTable,
   limitKeyHash,
+  takeAgreementTicket,
   takeTicket,
   type LimitScope,
   type LimitStore,
@@ -102,16 +103,13 @@ export async function checkSignInLinkLimit(accountId: string): Promise<boolean |
  * with SUBMISSION_LIMIT_ERROR and a 429 before any work, and calls
  * `release()` when it then refuses the try for a reason of its own. `weight`
  * is how many hits it counts as: one, except an e-transfer, which counts once
- * for each player it covers. `mailOnly` counts one email of ours against the
- * day's email budget and no try of the form's (the written agreement,
- * backlog #2b).
+ * for each player it covers.
  */
 export async function checkSubmissionLimit(
   req: { headers: { get(name: string): string | null } },
   scope: LimitScope,
   email: string | null | undefined,
-  weight = 1,
-  options: { mailOnly?: boolean } = {}
+  weight = 1
 ): Promise<SubmissionTicket> {
   const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret) return OPEN_TICKET;
@@ -127,7 +125,6 @@ export async function checkSubmissionLimit(
       email,
       now,
       weight,
-      mailOnly: options.mailOnly === true,
     });
     if (ticket === "missing") {
       if (!warnedMissing) {
@@ -151,6 +148,38 @@ export async function checkSubmissionLimit(
   } catch (err) {
     console.error(
       "[submission limits] check failed; this request is not limited:",
+      err instanceof Error ? err.name : typeof err
+    );
+    return OPEN_TICKET;
+  }
+}
+
+/**
+ * Count one written agreement against its own day's budget (backlog #2b;
+ * takeAgreementTicket), and say whether it may go. A refused one is not
+ * counted. `release()` gives it back when the email then did not go. With
+ * no table, or one that cannot be reached, it is let through uncounted, as
+ * the forms are.
+ */
+export async function checkAgreementLimit(
+  req: { headers: { get(name: string): string | null } },
+  email: string | null | undefined
+): Promise<SubmissionTicket> {
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret) return OPEN_TICKET;
+  try {
+    const ticket = await takeAgreementTicket(limitStore(createServiceClient()), {
+      secret,
+      address: clientAddress(req.headers),
+      email,
+      now: Date.now(),
+    });
+    if (ticket === "missing") return OPEN_TICKET;
+    if (!ticket.allowed) console.warn("[submission limits] agreement: refused");
+    return ticket;
+  } catch (err) {
+    console.error(
+      "[submission limits] agreement count failed; this request is not limited:",
       err instanceof Error ? err.name : typeof err
     );
     return OPEN_TICKET;

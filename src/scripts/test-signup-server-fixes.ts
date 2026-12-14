@@ -620,10 +620,12 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
 
   const send = /async function sendEtransfer\(\) \{[\s\S]*?\n  \}\n/.exec(wizard)?.[0] ?? "";
   check("the wizard reads the answer per player, and the step follows it while it is on screen", () =>
-    send.includes("const answered = settledFromAnswer(sent, players.length);") &&
-    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : etransferDetails;") &&
-    send.includes("if (answered) setSettled(answered);") &&
-    wizard.includes("const stepDetails = settled ? detailsAfter(settled) : etransferDetails;") &&
+    // Backlog #2b: the answer is read whether or not anybody is paid, and
+    // kept for the sign-up it answered.
+    send.includes("const answered = amountFromAnswer(sent, players.length);") &&
+    send.includes("const due = allPaid ? null : answered ? detailsAfter(answered) : stepDetails;") &&
+    send.includes("if (answered) setSettled({ key: signupKey, answer: answered });") &&
+    wizard.includes("const stepDetails = routeAnswer ? detailsAfter(routeAnswer) : etransferDetails;") &&
     wizard.includes("<EtransferStep\n              details={stepDetails}")
   );
   check("what it leaves for the page after is what is still due, and nothing when every player is paid", () =>

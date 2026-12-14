@@ -1627,7 +1627,7 @@ async function main() {
     setMigrated(true);
 
     const route = read("src/app/api/enroll/etransfer/route.ts");
-    check("the route reads the family's holds before the claim and gives back through the rule, in both failure paths", route.indexOf("readOwnLiveHolds(") < route.indexOf("holdSeatsForPayment(seatHoldStore") && route.split("giveBackSeatHolds(unrecordedHoldIds, priorHolds)").length === 3 && !route.includes("releaseSeatHolds(unrecordedHoldIds)"));
+    check("the route reads the family's holds before the claim and gives back through the rule, in both failure paths", route.indexOf("readOwnLiveHolds(") < route.indexOf("holdSeatsForPayment(seatHoldStore") && route.split("giveBackSeatHolds(unrecordedHoldIds, priorHolds, tiedInviteIds)").length === 3 && !route.includes("releaseSeatHolds(unrecordedHoldIds)"));
   }
 
   console.log("\n108b-7. \"Record the $20\" with nothing left to record says so and clears its line; one colour for the one problem");

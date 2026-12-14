@@ -270,7 +270,13 @@ export const seatHoldStore: SeatHoldStore = {
 async function updateHolds(
   what: string,
   patch: Record<string, unknown>,
-  match: { ids?: readonly string[]; inviteId?: string; from: readonly string[] }
+  match: {
+    ids?: readonly string[];
+    inviteId?: string;
+    from: readonly string[];
+    /** With `ids`: only a hold whose invitation is still this one (null: none). */
+    whileInvite?: { id: string | null };
+  }
 ): Promise<void> {
   if (!configured()) return;
   const ids = [...new Set((match.ids ?? []).filter(Boolean))];
@@ -278,6 +284,9 @@ async function updateHolds(
   try {
     let q = createServiceClient().from("seat_holds").update(patch).in("status", [...match.from]);
     q = match.inviteId ? q.eq("invite_id", match.inviteId) : q.in("id", ids);
+    if (!match.inviteId && match.whileInvite) {
+      q = match.whileInvite.id === null ? q.is("invite_id", null) : q.eq("invite_id", match.whileInvite.id);
+    }
     const { error } = await q;
     logFailure(what, error);
   } catch (err) {
@@ -444,18 +453,31 @@ export async function readOwnLiveHolds(input: {
  * back exactly as it stood, with its time, its invitation and its $20.
  * Before, the renewed hold was released with the rest, and a retry that
  * failed half-way cost the family their held spot and their reserved $20.
+ *
+ * It is put back only while its invitation is still the one it had before
+ * this request (or one this request itself tied it to, `ownInviteIds`), and
+ * that is checked in the write itself. A hold that something else has tied
+ * to another invitation since (the family's other tab recording the same
+ * sign-up) is that record's now, and is left as it stands.
  */
-export async function giveBackSeatHolds(ids: readonly string[], prior: readonly PriorHold[]): Promise<void> {
+export async function giveBackSeatHolds(
+  ids: readonly string[],
+  prior: readonly PriorHold[],
+  ownInviteIds: readonly string[] = []
+): Promise<void> {
   const before = new Map(prior.map((h) => [h.id, h]));
   await releaseSeatHolds(ids.filter((id) => !before.has(id)));
   for (const id of ids) {
     const was = before.get(id);
     if (!was) continue;
-    await updateHolds(
-      "Seat hold restore",
-      { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
-      { ids: [id], from: ["held"] }
-    );
+    const mayStandAt = [...new Set<string | null>([was.invite_id, ...ownInviteIds.filter(Boolean)])];
+    for (const inviteId of mayStandAt) {
+      await updateHolds(
+        "Seat hold restore",
+        { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+        { ids: [id], from: ["held"], whileInvite: { id: inviteId } }
+      );
+    }
   }
 }
 

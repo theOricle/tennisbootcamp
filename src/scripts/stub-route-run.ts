@@ -64,7 +64,14 @@ export async function createClient() {
 }
 
 // ── resend ──
-export type SentMail = { to: string | string[]; subject: string; html: string; text: string };
+export type SentMail = {
+  to: string | string[];
+  subject: string;
+  html: string;
+  text: string;
+  /** The idempotency key the message was handed over with, if any. */
+  idempotencyKey?: string;
+};
 export const mail: {
   /** Every message the stand-in accepted, in order. */
   sent: SentMail[];
@@ -76,7 +83,8 @@ export const mail: {
 
 export class Resend {
   emails = {
-    send: async (message: SentMail) => {
+    send: async (payload: SentMail, options?: { idempotencyKey?: string }) => {
+      const message: SentMail = options?.idempotencyKey ? { ...payload, idempotencyKey: options.idempotencyKey } : payload;
       await mail.onSend?.(message);
       if (mail.refuse?.(message)) {
         return { data: null, error: { name: "application_error", message: "stand-in: refused" } };

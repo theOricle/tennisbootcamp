@@ -237,8 +237,9 @@ export function agreementSignupKey(cohort: Cohort, terms: AgreementTerms): strin
     cohort.id,
     terms.holder.email.toLowerCase(),
     // The names the agreement states: a family that corrects the holder's
-    // name or the signature gets a new agreement that is true.
+    // name, the guardian's or the signature gets a new agreement that is true.
     normalizeParticipantName(terms.holder.name),
+    normalizeParticipantName(terms.guardianName ?? ""),
     normalizeParticipantName(terms.signedName),
     terms.players.map((p) => normalizeParticipantName(p)).sort(),
     terms.classLines,

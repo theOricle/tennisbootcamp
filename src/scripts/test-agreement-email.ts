@@ -504,7 +504,7 @@ async function main() {
     check("…with no address, link, name or subject in it", !/@|https?:|Dana|Reyes|Bootcamp agreement/.test(logged[0]));
     const logLines = [...code("src/lib/agreementSend.ts").matchAll(/console\.(log|warn|error)\((.*)\);$/gm), ...code("src/lib/agreementNames.ts").matchAll(/console\.(log|warn|error)\((.*)\);$/gm)].map((m) => m[2]);
     check("every log line of the agreement's own modules carries an error's name or code only", logLines.length >= 5 && logLines.every((l) => /^"[^"]*"$/.test(l.trim()) || /^"[^"]*", (err instanceof Error \? err\.name : typeof err|error\.code \?\? "unknown")$/.test(l.trim())), logLines);
-    check("a refused send throws, so it can never read as accepted", /await deliver\(\{ to: params\.to, \.\.\.email, replyTo: CONTACT_EMAIL \}\);\s*return "sent";/.test(code("src/lib/email.ts")));
+    check("a refused send throws, so it can never read as accepted", /await deliver\(\s*\{ to: params\.to, \.\.\.email, replyTo: CONTACT_EMAIL \},\s*\{ idempotencyKey: agreementIdempotencyKey\(\{ to: params\.to, \.\.\.email \}\) \}\s*\);\s*return "sent";/.test(code("src/lib/email.ts")));
   }
 
   console.log("No payment details or checkout before an accepted send");
@@ -516,15 +516,15 @@ async function main() {
 
     check(
       "e-transfer: the agreement step runs before the hold, any invite row, any email, the Sheet and the answer with the details",
-      inOrder(ET, "const quoted = await quoteAll();", "const agreement = await agreementFor(quoted.creditCents);", held, "return agreementHeldResponse(agreement.reason);", "holdSeatsForPayment(", "prepareEtransferSeat({", "await recordEtransferIntent({", "saveEnrollmentToSupabase(", "setEnrollmentStatusByEmail(", "recipientEmail:")
+      inOrder(ET, "const quoted = await quoteAll();", "const agreement = await agreementFor(quoted);", held, "return agreementHeldResponse(agreement.reason);", "holdSeatsForPayment(", "prepareEtransferSeat({", "await recordEtransferIntent({", "saveEnrollmentToSupabase(", "setEnrollmentStatusByEmail(", "recipientEmail:")
     );
     check("e-transfer: held gives the try back and has held or written nothing", inOrder(ET, held, "await ticket.release();", "return agreementHeldResponse(agreement.reason);", "if (agreementOnly)", "readOwnLiveHolds("));
     const stage = ET.slice(ET.indexOf("if (agreementOnly)"), ET.indexOf("readOwnLiveHolds("));
-    check("e-transfer: the page's first call answers that the agreement went, and nothing about paying", stage.includes("return NextResponse.json({ ok: true, agreement: agreement.status, creditCents: quoted.creditCents });") && !/recipientEmail|memo|amountCents/.test(stage));
+    check("e-transfer: the page's first call answers that the agreement went, and nothing about paying", stage.includes("agreement: agreement.status,") && stage.includes("paidPlayers: quoted.tally.paidPlayers,") && stage.includes("dueCents: quoted.tally.dueCents,") && !/recipientEmail|memo|amountCents/.test(stage));
     // The order itself is run, request by request, in test-agreement-route.ts.
-    check("e-transfer: an amount that differs from the agreement's sends a corrected one before any row, hold link or email", inOrder(ET, "holdSeatsForPayment(", "const settledQuote = await quoteAll();", "settledQuote.creditCents !== quoted.creditCents", "await agreementFor(settledQuote.creditCents)", 'if (corrected.status === "held") {', "await undoBeforeRecording();", "return agreementHeldResponse(corrected.reason);", "prepareEtransferSeat({", "await recordEtransferIntent({", "linkSeatHold(holdId", "setEnrollmentStatusByEmail("));
+    check("e-transfer: an amount that differs from the agreement's sends a corrected one before any row, hold link or email", inOrder(ET, "holdSeatsForPayment(", "const settledQuote = await quoteAll();", "settledQuote.stated !== quoted.stated", "await agreementFor(settledQuote)", 'if (corrected.status === "held") {', "await undoBeforeRecording();", "return agreementHeldResponse(corrected.reason);", "prepareEtransferSeat({", "await recordEtransferIntent({", "linkSeatHold(holdId", "setEnrollmentStatusByEmail("));
     check("e-transfer: the agreement's amount is the one function the record uses", !ET.includes("etransferAgreementCreditCents") && !code("src/lib/agreementSend.ts").includes("creditsForSeats") && inOrder(code("src/lib/cohortActions.ts"), "export async function quoteEtransferIntent(", "await etransferSeatCredit(seat, params", "export async function prepareEtransferSeat(", "etransferSeatCredit(found.seat, params)"));
-    check("e-transfer: the agreement step counts one email and no try of the form's", ET.includes('? await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), 1, { mailOnly: true })') && ET.includes(': await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);'));
+    check("e-transfer: the agreement step counts one agreement and no try of the form's", ET.includes("? await checkAgreementLimit(req, String(enrollmentMeta.contactEmail))") && ET.includes(': await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);'));
     check("e-transfer: the email goes to the account holder's address, with the block's terms", /to: String\(enrollmentMeta\.contactEmail\)\.trim\(\)/.test(ET) && /routeAgreementTerms\(\{\s*cohort,/.test(ET));
 
     check(
@@ -549,7 +549,7 @@ async function main() {
     for (const [name, src, work] of [
       ["/api/enroll", EN, ["new google.auth.JWT(", "values.append(", "settleGuestSubmission("]],
       ["/api/checkout", CO, ["readEnrollmentSheet(", "holdSeatsForPayment(", "ensureEnrollmentAgreement(", "saveEnrollmentToSupabase(", "createCheckoutSession("]],
-      ["/api/enroll/etransfer", ET, ["readEnrollmentSheet(", "agreementFor(quoted.creditCents)", "holdSeatsForPayment(", "await recordEtransferIntent({", "saveEnrollmentToSupabase("]],
+      ["/api/enroll/etransfer", ET, ["readEnrollmentSheet(", "agreementFor(quoted)", "holdSeatsForPayment(", "await recordEtransferIntent({", "saveEnrollmentToSupabase("]],
     ] as const) {
       check(`${name}: no consent is a 400 with the page's line, the try given back, before any row, hold, email or Stripe call`, inOrder(src, "consentKept(", refusal, "await ticket.release();", answer400, ...work));
     }
@@ -569,9 +569,9 @@ async function main() {
     const asking = wizard.slice(wizard.indexOf("async function emailAgreement()"), wizard.indexOf("async function sendEtransfer()"));
     const continuing = wizard.slice(wizard.indexOf("async function continueToEtransfer()"), wizard.indexOf("async function emailAgreement()"));
     check("an agreement call that fails holds the step: it never reads as an e-transfer that could not be recorded", asking.includes('if (!res.ok) throw new Error("agreement-held");') && !asking.includes('new Error("etransfer")') && continuing.includes('throw msg.startsWith("refused:") || msg.startsWith("agreement-") ? err : new Error("agreement-held");'));
-    check("held, the step's lead line is the true one; the subtitle stays everywhere else", wizard.includes("{agreementHold && step === ETRANSFER_STEPS - 1 ? AGREEMENT_HELD_LEAD : STEP_SUBTITLES[step]}"));
+    check("held, the step's lead line is the true one; the subtitle stays everywhere else", wizard.includes("{etransferStepSubtitle({ step, agreementReady, subtitles: STEP_SUBTITLES })}"));
     check("a second tab's answer shows that the email is on its way, with \"Try again\"", inOrder(wizard, "body?.agreementHeld === true", 'body.agreementBusy === true ? "agreement-busy" : "agreement-held"') && wizard.includes('setAgreementBusy(msg === "agreement-busy");') && wizard.includes("{agreementHold && <FormAlert>{agreementBusy ? AGREEMENT_BUSY_LINE : AGREEMENT_HELD_LINE}</FormAlert>}"));
-    check("the amount the step shows is the agreement's own", wizard.includes('agreement?.key === signupKey && typeof agreement.creditCents === "number"') && wizard.includes("if (msg.slice(\"refused:\".length) === ETRANSFER_AMOUNT_CHANGED_ERROR) setAgreement(null);"));
+    check("the amount the step shows is the agreement's own", wizard.includes("settled?.key === signupKey ? settled.answer : agreement?.key === signupKey ? agreement.due : null;") && wizard.includes("due: amountFromAnswer(answer, players.length),") && wizard.includes("if (msg.slice(\"refused:\".length) === ETRANSFER_AMOUNT_CHANGED_ERROR) setAgreement(null);"));
     check("a held answer shows the line with \"Try again\", and the next try asks again", inOrder(wizard, "body?.agreementHeld === true", '"agreement-held"') && inOrder(wizard, 'msg === "agreement-held" || msg === "agreement-busy"', "setAgreementHold(true);", "setAgreement(null);") && wizard.includes("AGREEMENT_HELD_LINE}</FormAlert>}") && wizard.includes("ctaLabel = AGREEMENT_RETRY_LABEL;"));
     check("held on the e-transfer step, the button sends the agreement again, never \"I've sent it\"", inOrder(wizard, "else if (step === ETRANSFER_STEPS - 1 && !agreementReady) void continueToEtransfer();", "else if (step === ETRANSFER_STEPS - 1) void sendEtransfer();"));
     check("the step says the agreement was emailed only when one was", wizard.includes("agreementLine={agreement?.emailed ? AGREEMENT_EMAILED_LINE : null}") && wizard.includes('answer?.agreement === "sent" || answer?.agreement === "already"'));

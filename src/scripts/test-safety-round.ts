@@ -558,7 +558,7 @@ sections.push(function point2() {
     const actions = read("src/lib/cohortActions.ts");
     // Backlog #87: the four ask through one helper, inviteCredit, which puts
     // an account's $20 on one of its open invitations and then asks the rule.
-    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 5 && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
+    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await etransferSeatCredit\(/g) ?? []).length === 3 && actions.includes("return inviteCredit(invite, {") && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
     check("…and mark-paid by the same invite", actions.includes("settleEtransferEnrollment(cohortId, invite)") && actions.includes("const credit = await inviteCredit(invite);"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
@@ -904,11 +904,11 @@ sections.push(async function point4() {
     check("a household of twelve gets its e-transfer through on the first try", (await attempt(big.store, "etransfer", "198.51.100.2", "big@example.com", 12)).allowed);
     const evening = limitTable(() => now);
     const families = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 19; i++) {
       tick(3 * 60 * 1000 - 1000);
       families.push((await attempt(evening.store, "etransfer", "192.0.2.50", `family${i}@example.com`, 1)).allowed);
     }
-    check("twenty one-player families on the club's Wi-Fi inside an hour: all through", families.every(Boolean));
+    check("nineteen one-player families on the club's Wi-Fi inside an hour: all through", families.every(Boolean) && families.length === 19);
   }
 
   console.log("4. Scenario — a script cannot spend the day's emails through e-transfers");
@@ -926,8 +926,8 @@ sections.push(async function point4() {
       emails += 2 * players + 1; // the instructions and the coach's notice for each player, one account email
     }
     check("tries that got through", through, LIMITS.mail.addressDay);
-    check("the emails they caused are the bound the module states", emails, maxDailyEmailsPerAddress());
-    check("…82, under the day's 100", [maxDailyEmailsPerAddress(), maxDailyEmailsPerAddress() < 100], [82, true]);
+    check("the emails they caused, with the day's written agreements, are the bound the module states", emails + LIMITS.agreement.addressDay, maxDailyEmailsPerAddress());
+    check("…79 through the forms and 19 agreements: 98, under the day's 100", [emails, maxDailyEmailsPerAddress(), maxDailyEmailsPerAddress() < 100], [79, 98, true]);
 
     // Before the fix a try counted one whatever it carried: twenty tries of
     // twelve players each got through.
@@ -938,7 +938,7 @@ sections.push(async function point4() {
       const ticket = await takeTicket(old.store, { secret: SECRET, scope: "etransfer", address: "203.0.113.98", email: `fresh${i}@example.com`, now });
       if (ticket !== "missing" && ticket.allowed) oldEmails += 2 * 12 + 1;
     }
-    check("for contrast, counted per request the same script sent five times the day's emails", oldEmails, 500);
+    check("for contrast, counted per request the same script sent nearly five times the day's emails", oldEmails, 475);
   }
 
   console.log("4. Source — the three sign-up routes cap the body and the players; the comment says what is true");
@@ -958,11 +958,11 @@ sections.push(async function point4() {
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
     check("the e-transfer try is weighed by its players", /checkSubmissionLimit\(\s*req,\s*"etransfer",\s*String\(enrollmentMeta\.contactEmail\),\s*sent\.length\s*\)/.test(etransfer));
     const db = read("src/lib/submissionLimitsDb.ts");
-    check("the weight reaches the count", db.includes("weight = 1") && /takeTicket\(store, \{[\s\S]*?weight,\s*mailOnly: options\.mailOnly === true,\s*\}\)/.test(db));
+    check("the weight reaches the count", db.includes("weight = 1") && /takeTicket\(store, \{[\s\S]*?weight,\s*\}\)/.test(db));
     const limits = read("src/lib/submissionLimits.ts");
     const header = limits.slice(0, limits.indexOf("import "));
     check("the comment says an e-transfer counts once for each player", header.includes("an e-transfer\n// try counts once for each player on it"));
-    check("…and states the bound the code computes", header.includes(`31 players, ${maxDailyEmailsPerAddress()} emails`) && header.includes("at most 12 players"));
+    check("…and states the bound the code computes", header.includes("30 players, 79 emails") && header.includes(`is ${maxDailyEmailsPerAddress()} a day for one address, under the 100`) && header.includes("at most 12 players"));
     check("…and no longer claims three emails a submission", header.includes("at most 3 emails each: 60"), false);
   }
 });

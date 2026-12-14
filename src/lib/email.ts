@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { Resend } from "resend";
 import type { Recommendation } from "@/lib/recommend";
 import { formatResendError } from "@/lib/emailResult";
@@ -77,14 +78,18 @@ async function deliver(params: {
   text: string;
   /** Where a reply lands; FROM is a no-reply address. */
   replyTo?: string;
-}): Promise<void> {
+}, options?: { idempotencyKey: string }): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     // Callers stub out before reaching here; this is the safety net.
     throw new EmailSendError(params.to, "RESEND_API_KEY is not set");
   }
   const resend = new Resend(key);
-  const { error } = await resend.emails.send({ from: FROM, ...params });
+  // `options` is the written agreement's alone (its idempotency key); every
+  // other email is sent as it always was.
+  const { error } = options
+    ? await resend.emails.send({ from: FROM, ...params }, options)
+    : await resend.emails.send({ from: FROM, ...params });
   if (error) throw new EmailSendError(params.to, formatResendError(error));
 }
 
@@ -404,8 +409,27 @@ export async function sendEnrollmentAgreementEmail(params: {
     console.log("[STUB EMAIL — set RESEND_API_KEY] An agreement email was skipped.");
     return "skipped";
   }
-  await deliver({ to: params.to, ...email, replyTo: CONTACT_EMAIL });
+  // The mail service is told this exact message once (backlog #2b): a send
+  // that timed out here and is tried again does not reach the family twice.
+  await deliver(
+    { to: params.to, ...email, replyTo: CONTACT_EMAIL },
+    { idempotencyKey: agreementIdempotencyKey({ to: params.to, ...email }) }
+  );
   return "sent";
+}
+
+/**
+ * The key the mail service is given with an agreement: a hash of the exact
+ * message (the address, the subject, the HTML and the text), so the same
+ * agreement to the same address is one email however often it is sent, and
+ * a corrected one is another. The key itself holds no address and no name.
+ */
+export function agreementIdempotencyKey(message: { to: string; subject: string; html: string; text: string }): string {
+  const hash = createHash("sha256");
+  for (const part of [message.to.trim().toLowerCase(), message.subject, message.html, message.text]) {
+    hash.update(String(part.length)).update(":").update(part);
+  }
+  return `agreement-${hash.digest("hex")}`;
 }
 
 /** Inbox notification: a player says their e-transfer is on its way. */
