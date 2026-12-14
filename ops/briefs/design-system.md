@@ -22,6 +22,7 @@ Concrete tokens and patterns. Apply these before inventing new styles.
 | Yellow warn chip (a real warning, e.g. "2 spots left") | `bg-yellow-400/10 border-yellow-400/30 text-yellow-200` |
 | Error text | `text-red-400` |
 | Control border (inputs, selects, unselected cells) | `border-white/35` (about 3.1:1 on the navy) |
+| Selected text | lime with navy letters: `selection:bg-[#B4E655] selection:text-[#061427]`, once, on `<body>` |
 | Page gradient overlay | `tb-gradient` (lime and navy glow, fades out at the bottom; `globals.css`) |
 
 ### Contrast floor (audit M23)
@@ -93,6 +94,8 @@ Use the `Heading` primitive (`src/components/ui/Heading.tsx`, audit L1): the tag
 | Form labels | `text-sm text-white/70` |
 | Captions / micro | `text-xs text-white/50` |
 
+Headings wrap balanced (backlog #80): `<body>` sets `text-balance` on every `h1`, `h2` and `h3`, so a heading on two lines or more never ends on one stranded word. Balancing turns wrapping on, so a heading never carries `truncate` or `whitespace-nowrap`; a length inside one ("Book your 20-minute assessment") sits in a `whitespace-nowrap` span, or the balance splits it at its hyphen. "2-minute" never breaks after its hyphen in a button: the quiz's buttons (`TrackedButton track="quiz"`) and the side line's link keep their words on one line, and no heading says it.
+
 ## Component patterns
 
 ### Buttons
@@ -140,16 +143,19 @@ md:text-sm
 ```
 Note: use `text-base` on mobile to prevent iOS auto-zoom; `md:text-sm` for desktop.
 
+A dropdown on a public page is `Select` (`src/components/ui/Select.tsx`, backlog #80): the text field's own box, so the two match side by side, with the arrow drawn 16px from the edge and an answer too long for the box ending in an ellipsis. The quiz, the booking form, the sign-up page's player fields and the filters on `/programs` all draw it; `tight` is for two that share a phone's row (`/programs`). The account's player editor and the admin pages keep the browser's own arrow.
+
 ### Forms: validation and announcements (audit M18, M19)
 - Every field has a real `<label htmlFor>`. A group of fields about one player is a `<fieldset>` with a `<legend>` naming them; a Remove button names who it removes ("Remove Player 2").
 - The primary button stays enabled. Pressing it checks the form: each problem shows under its field (`FieldError`, wired with `fieldA11y(id, { error })` for `aria-invalid` and `aria-describedby`), focus moves to the first problem, and a wizard lists what is missing under its button. A filled field is also checked when it loses focus; nothing turns red while a person types.
+- In a form that checks itself a required field carries `aria-required="true"`, never the native `required` (backlog #80: the quiz and the booking form): a browser calls an empty one invalid before anyone has touched it. `aria-invalid` comes only with a problem the page shows.
 - The words come from `src/lib/formValidation.ts`: what is wrong and the one way out. A submit failure is a `FormAlert` (`role="alert"`) and always ends with info@tennisbootcamp.ca (`withHumanFallback`).
 - Loading, saved and copied states are announced through `LiveStatus` (`role="status"`); a success that replaces the form takes focus.
 - A multi-step wizard moves focus to the new step's `h1` (`tabIndex={-1}`, `useFocusOnChange`), and its progress bar is a `role="progressbar"`.
 - A radio choice that is not a native radio (the booking slot picker) is `role="radiogroup"`/`role="radio"` with `aria-checked`, arrow keys and a ✓ as well as colour.
 
 ### Standalone links
-Use `TextLink` or `TEXT_LINK_MUTED` / `TEXT_LINK_LIME` (`src/components/ui/TextLink.tsx`, audit L4): `inline-flex min-h-[44px] items-center` with the focus ring. Links inside running text stay inline. A link that keeps its line's look, a title with its arrow (the program titles on `/programs` and `/locations`) or the quiz side line's (and the Private Lessons closing's email link, which wears it), takes `PADDED_INLINE_LINK` (`src/components/ui/MainAction.tsx`) instead: 13px of inline padding above and below makes the tap area 44px or more and moves nothing around it, and its focus ring hugs the words.
+Use `TextLink` or `TEXT_LINK_MUTED` / `TEXT_LINK_LIME` (`src/components/ui/TextLink.tsx`, audit L4): `inline-flex min-h-[44px] items-center` with the focus ring. Links inside running text stay inline. A link that keeps its line's look, a title with its arrow (the program titles on `/programs` and `/locations`) or the quiz side line's (and the Private Lessons closing's email link and the two links inside a sentence on `/login`, which wear it), takes `PADDED_INLINE_LINK` (`src/components/ui/MainAction.tsx`) instead: 13px of inline padding above and below makes the tap area 44px or more and moves nothing around it, and its focus ring hugs the words.
 
 ### Focus states (all interactive elements)
 `FOCUS_RING` from `src/components/ui/focus.ts` (audit L7):
@@ -159,6 +165,8 @@ focus-visible:ring-2 focus-visible:ring-[#B4E655]/50
 focus-visible:ring-offset-2 focus-visible:ring-offset-[#061427]
 ```
 Never `focus:outline-none` without the ring, a read-only field included.
+
+The sticky header never covers a focused control (backlog #80): `<html>` carries `scroll-pt-20`, which keeps 80px clear under a header 73px at its tallest, so tabbing backwards stops below it. An anchor still asks for `scroll-mt-24` and no other margin: the root counts it as the 16px left over, and an in-page link lands 96px from the top.
 
 ### Section accent rule (profile style)
 ```
@@ -275,12 +283,12 @@ Every program card is one component, `ProgramCard` (`src/components/sections/Pro
 - The filter lives in the URL (`?location=newtonbrook&age=14&level=intermediate`, keys in that order; `?location=` only while a club is chosen, and a link to a club no open block names lists every group) so a list can be shared and the quiz result links to one (`quizCatalogHref()`). The selects read it through `useSearchParams` inside a Suspense boundary whose fallback is the unfiltered catalog (so the static page and a crawler see every group) and write it with `window.history.replaceState`, so a change never fetches.
 - A results line (`role="status"`, `aria-live="polite"`, visually hidden: "7 groups", "3 groups for age 14 at Intermediate") announces each change to a screen reader. A section with no matching group disappears; private lessons, which takes every age and level, stays. When no group with a fixed class matches and none is near, a dashed box says what is true and what happens next: "No group matches that age and level." then the quiz link and "our coaches place you.", and one "Clear filters" text button (it keeps the location).
 - **Good to know** (`GoodToKnow`, `src/components/sections/GoodToKnow.tsx`) follows the groups, and follows the groups on every program page with fixed classes: the `h2` on the left and the list on the right from md (`1fr / 1.7fr`), four rows on hairlines, each with a 22px lime icon, an `h3`, one short paragraph and, where it has one, a lime text link: "Week one, on court" (the right-group promise) · "The High Performance Youth Bootcamp is by approval" (only where that group is listed; the group named in full, never the tier) · "Want certainty first?" (the $20 mechanic, "Book Your Assessment →") · "Cancellations and make-ups" ("Program Policies →"). Two links, both text links.
-- **Tokens:** card surface `rounded-2xl border border-white/10 bg-white/[0.03]`; eyebrow `text-xs font-semibold uppercase tracking-[0.12em] text-[#B4E655]`; spec label (`dt`) the same in `text-white/60`; spec value (`dd`) `text-sm text-white/90 tabular-nums`; hairline `border-t border-white/10`; selects `min-h-[44px] rounded-full border border-white/35 bg-[#061427]` with the focus ring; chips as in the colour table. Never on a card: "Book Your Assessment", an exclamation mark, "experience", "journey", a second button, or a hover-only strip.
+- **Tokens:** card surface `rounded-2xl border border-white/10 bg-white/[0.03]`; eyebrow `text-xs font-semibold uppercase tracking-[0.12em] text-[#B4E655]`; spec label (`dt`) the same in `text-white/60`; spec value (`dd`) `text-sm text-white/90 tabular-nums`; hairline `border-t border-white/10`; dropdowns as in Form inputs (`Select`, `tight`); chips as in the colour table. Never on a card: "Book Your Assessment", an exclamation mark, "experience", "journey", a second button, or a hover-only strip.
 - **Pinned by `npm test`** (`test-program-catalog.ts`, `test-program-groups.ts`, `test-five-levels.ts`, `test-joining-flow.ts`): the lineup, the helpers, the filter rules and URL (exact tag match, Closest fit), one interactive element per card and its four states, the seat rules, the level tags, the quiz's group lines, the redirects and the photographs.
 
 ### Footer
 
-`Footer` (`src/components/layout/Footer.tsx`; owner, 2026-11-17). On top, the one newsletter line every page shares: "Be first to know when a new cohort opens.", the email field and the outline "Notify me" button on one row (`EmailCapture variant="line"`, its own `source`, the same bot check), with the id `notify` for a "Notify me" button to point at. Never two newsletter forms on one page: a page that renders its own (`EmailCapture`'s band, marked `data-page-newsletter`: a program with no public cohort, Events, Video Lessons) hides the line through a `:has()` variant. Then the columns: the logo and tagline · Site (Programs, Locations, About, Assessment) · Policies · Contact. Then the copyright and the credit line. Every row is a 44px target. The header carries Programs and About only; Locations and Assessment live here.
+`Footer` (`src/components/layout/Footer.tsx`; owner, 2026-11-17). On top, the one newsletter line the public pages share: "Be first to know when a new cohort opens.", the email field and the outline "Notify me" button on one row (`EmailCapture variant="line"`, its own `source`, the same bot check), with the id `notify` for a "Notify me" button to point at. Never two newsletter forms on one page: a page that renders its own (`EmailCapture`'s band, marked `data-page-newsletter`: a program with no public cohort, Events, Video Lessons) hides the line through a `:has()` variant. Never under a form that asks for an email itself: the quiz and the booking form draw no line (`isEmailFormPath`, `src/lib/mainAction.ts`; backlog #80), and a full group's "Notify me" on the quiz's already-taken screen opens the one on `/programs`. Then the columns: the logo and tagline · Site (Programs, Locations, About, Assessment) · Policies · Contact. Then the copyright and the credit line. Every row is a 44px target. The header carries Programs and About only; Locations and Assessment live here.
 
 ## Locations (owner, 2026-10-12; the place only from a block the coach opens, owner 2026-11-30)
 

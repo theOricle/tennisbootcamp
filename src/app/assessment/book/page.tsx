@@ -724,7 +724,7 @@ export default function BookAssessmentPage() {
             <div className="mb-8">
               <TextLink href="/assessment">← The assessment</TextLink>
               <h1 className="mt-2 text-2xl font-semibold text-white sm:text-3xl">
-                Book your 20-minute assessment
+                Book your <span className="whitespace-nowrap">20-minute</span> assessment
               </h1>
               <p className="mt-2 text-sm text-white/70">
                 The assessment is $20 — enroll in a program afterward and that $20

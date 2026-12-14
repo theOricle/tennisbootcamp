@@ -12,7 +12,13 @@
 //  5. The quiz and the booking form: no field is called invalid before it is
 //     touched. The forms check themselves, so a field is aria-required.
 //  6. The quiz's step 1 fits its first screen: nothing empty above the fields.
+//  7. No second email box under a form: the footer's newsletter line does not
+//     show under the quiz or the booking form.
+//  8. A control reached by tabbing backwards stops below the sticky header,
+//     and every in-page link still lands 96px from the top.
 //  9. One dropdown on the public pages, in the text field's own box.
+// 10. Selected text is lime with navy letters.
+// 11. A heading's lines are balanced, and "2-minute" never breaks in a button.
 //
 // Pages render where a render can show it; a rule that only a browser can
 // draw is held by the class that makes it. Exits non-zero on any failure.
@@ -27,6 +33,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import ForgotPasswordPage from "../app/auth/forgot-password/page";
 import LoginPage from "../app/login/page";
+import { FooterNewsletter } from "../components/layout/FooterNewsletter";
 import { Navbar } from "../components/layout/Navbar";
 import {
   EMPTY_HOUSEHOLD,
@@ -37,15 +44,21 @@ import {
   type Household,
   type HouseholdValue,
 } from "../components/participants/WhoIsThisFor";
+import { AlreadyTakenPanel } from "../components/quiz/AlreadyTakenPanel";
 import { ProgramCatalogView } from "../components/sections/ProgramCatalog";
 import { INPUT_CLASS } from "../components/ui/Input";
 import { SIDE_LINE_LINK } from "../components/ui/MainAction";
 import { SELECT_CLASS } from "../components/ui/Select";
+import { TrackedButton } from "../components/ui/TrackedButton";
 import { listedPrograms, programGroups } from "../content/programs";
+import { NEWSLETTER_ANCHOR } from "../content/site";
 import { LOGIN_ERROR_COPY } from "../lib/authFlow";
 import { HONEYPOT_FIELD } from "../lib/botCheck";
 import { issuesById } from "../lib/formValidation";
+import { groupCards, openBlockCards } from "../lib/groupBlocks";
+import { QUIZ_CTA_LABEL, isEmailFormPath, isPrivateAreaPath } from "../lib/mainAction";
 import { EMPTY_QUERY } from "../lib/programFilters";
+import type { Cohort } from "../types/cohort";
 
 let failed = 0;
 function check(name: string, test: () => boolean, detail: () => string = () => "") {
@@ -104,6 +117,11 @@ function tags(html: string, name: string): Tag[] {
 /** The opening tag of the element with this id. */
 const byId = (html: string, id: string) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(html)?.[0] ?? "";
 const tokens = (classes: string) => classes.split(/\s+/).filter(Boolean);
+/** Every page and component of the site, as repo paths. */
+const SITE_FILES = ["src/app", "src/components"]
+  .flatMap((dir) => readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f.replace(/\\/g, "/")}`))
+  .filter((f) => f.endsWith(".tsx"))
+  .sort();
 
 // ─── 1. The sign-in page ─────────────────────────────────────────────────────
 console.log("1. /login: nothing looks filled in, and a link reads as part of its sentence");
@@ -278,6 +296,57 @@ console.log("6. The quiz's step 1 starts close under the header, with no empty g
     /<div aria-live="polite" class="min-w-0 empty:absolute"><\/div>/.test(html));
 }
 
+// ─── 7. One email box on a form page ─────────────────────────────────────────
+console.log("7. The footer's newsletter line does not show under the quiz or the booking form");
+{
+  const line = (pathname: string | null) =>
+    renderToStaticMarkup(
+      createElement(PathnameContext.Provider, { value: pathname }, createElement(FooterNewsletter, { id: NEWSLETTER_ANCHOR, className: "line" }))
+    );
+  const FORMS = ["/intake", "/intake/", "/intake?add=1", "/assessment/book", "/assessment/book/", "/assessment/book?slot=abc"];
+  const OTHERS = ["/", "/programs", "/programs/bootcamps", "/assessment", "/assessment/booked", "/assessment/bookings", "/intake-guide", "/about", "/login", "/auth/forgot-password"];
+  check("the two forms: no line, no email box, no empty band", () => FORMS.every((p) => isEmailFormPath(p) && line(p) === ""), () => FORMS.filter((p) => line(p) !== "").join());
+  check("every other public page keeps it, the page after a booking and a look-alike included", () =>
+    OTHERS.every((p) => !isEmailFormPath(p) && count(line(p), 'type="email"') === 1), () => OTHERS.filter((p) => !line(p).includes('type="email"')).join());
+  check("an unknown path keeps it: the rule hides the line only where it knows the form", () => !isEmailFormPath(null) && !isEmailFormPath("") && line(null).includes('type="email"'));
+  check("the two are public all the same: no private area", () => FORMS.every((p) => !isPrivateAreaPath(p)));
+  // The quiz-taker's screen is at /intake too, and a full group's card on it
+  // reads "Notify me": with no line there, it opens the one on /programs.
+  const cohort = (id: string, level: number): Cohort => ({
+    id, programId: "bootcamps", locationId: "", label: id, startDate: "2027-01-10", endDate: "", weeks: 6,
+    sessions: [{ day: "Sun", start: "16:00", end: "17:00" }], capacityMin: 3, capacityMax: 8, priceCents: 21000, currency: "CAD",
+    status: "open", levelMin: level, levelMax: level + 0.5, visibility: "public", dbStatus: "inviting",
+  });
+  const taken = renderAt("/intake", createElement(AlreadyTakenPanel, {
+    playerCount: 1,
+    cards: openBlockCards(groupCards(programGroups, [cohort("full", 1), cohort("open", 3)], { full: 0, open: 5 })),
+    onAdd: () => undefined,
+    onRetake: () => undefined,
+  }));
+  check("on the quiz-taker's screen a full group's Notify me opens the line on /programs", () => {
+    const notify = tags(taken, "a").filter((a) => a.text.startsWith("Notify me"));
+    return notify.length === 1 && notify[0].open.includes(`href="/programs#${NEWSLETTER_ANCHOR}"`) && line("/programs").startsWith(`<div id="${NEWSLETTER_ANCHOR}"`);
+  }, () => tags(taken, "a").map((a) => a.open).join("\n"));
+}
+
+// ─── 8. The page root ────────────────────────────────────────────────────────
+const layout = read("src/app/layout.tsx");
+const htmlClass = tokens(/<html lang="en" className=\{`([^`]*)`\}>/.exec(layout)?.[1] ?? "");
+const bodyClass = tokens(/<body className="([^"]*)">/.exec(layout)?.[1] ?? "");
+
+// Where each one lands, and what focus does, is measured in a browser; here
+// is the sum: 80px kept clear, the header 73px at its tallest, and 80 + 16 =
+// the 96px every anchor asks for.
+console.log("8. The sticky header never covers what the keyboard reaches, and in-page links land where they did");
+{
+  check("the page root keeps 80px clear at the top, as a Tailwind utility on <html>", () => htmlClass.includes("scroll-pt-20"), () => htmlClass.join(" "));
+  check("an anchor's scroll-mt-24 counts as the 16px left over, so it still lands at 96px", () => htmlClass.includes("[&_.scroll-mt-24]:scroll-mt-4"));
+  check("every anchor on the site asks for that one margin, so the sum holds for all of them", () => {
+    const margins = SITE_FILES.filter((f) => f !== "src/app/layout.tsx").flatMap((f) => read(f).match(/(?<![\w-])scroll-m[ty]?-[\w[\].-]+/g) ?? []);
+    return margins.length > 0 && margins.every((m) => m === "scroll-mt-24");
+  });
+}
+
 // ─── 9. One dropdown ─────────────────────────────────────────────────────────
 console.log("9. One dropdown on the public pages: the text field's box, with a drawn arrow");
 {
@@ -298,12 +367,39 @@ console.log("9. One dropdown on the public pages: the text field's box, with a d
     const html = chooser(false, signedOut, true) + chooser(false, signedOut, false) + catalog;
     return (html.match(/<\/select><svg aria-hidden="true" [^>]*class="pointer-events-none absolute [^"]*"/g) ?? []).length === 8;
   });
-  const outside = ["src/app", "src/components"]
-    .flatMap((dir) => readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f.replace(/\\/g, "/")}`))
-    .filter((f) => f.endsWith(".tsx") && /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/"))
-    .sort();
+  const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/"));
   check("no public page draws one of its own (the account's player editor and the coach's pages keep theirs)", () =>
     outside.join() === "src/app/profile/PlayerEditor.tsx,src/components/ui/Select.tsx", () => outside.join(", "));
+}
+
+// ─── 10, 11. The page root again ─────────────────────────────────────────────
+console.log("10. Selected text is lime with navy letters");
+check("a Tailwind selection utility on the body", () => bodyClass.includes("selection:bg-[#B4E655]") && bodyClass.includes("selection:text-[#061427]"), () => bodyClass.join(" "));
+
+console.log('11. Headings wrap balanced, and "2-minute" never breaks in a button');
+{
+  // Written out in full: Tailwind reads this file for class names too, and a
+  // class built from parts here would reach the site's stylesheet broken.
+  const BALANCED = ["[&_h1]:text-balance", "[&_h2]:text-balance", "[&_h3]:text-balance"];
+  check("every h1, h2 and h3 is balanced, from the body", () => BALANCED.every((c) => bodyClass.includes(c)), () => bodyClass.join(" "));
+  const headings = SITE_FILES.flatMap((f) => [...read(f).matchAll(/<(h[1-3]|Heading)\b(?:[^>"{]|"[^"]*"|\{[^}]*\})*>([\s\S]*?)<\/\1>/g)].map(([tag, , inner]) => ({ f, tag: tag.slice(0, tag.length - inner.length), inner })));
+  check("no heading asks to stay on one line: balancing would turn its wrapping back on", () => headings.length > 20 && headings.every((h) => !/truncate|whitespace-nowrap|text-nowrap/.test(h.tag)), () => headings.filter((h) => /truncate|nowrap/.test(h.tag)).map((h) => h.f).join());
+  check('no heading says "2-minute", so none can break it', () => headings.every((h) => !h.inner.includes("2-minute") && !h.inner.includes("QUIZ_CTA_LABEL")), () => headings.filter((h) => h.inner.includes("2-minute")).map((h) => h.f).join());
+  check('a heading that names a length ("Book your 20-minute assessment") keeps it whole: balancing would split it at the hyphen', () => {
+    const timed = headings.filter((h) => /\d-minute/.test(h.inner));
+    return timed.length > 0 && timed.every((h) => count(h.inner, "-minute") === count(h.inner, '<span className="whitespace-nowrap">20-minute</span>'));
+  }, () => headings.filter((h) => /\d-minute/.test(h.inner)).map((h) => `${h.f}: ${h.inner}`).join("\n"));
+  const button = (track: "quiz" | "assessment", className?: string) =>
+    tags(renderAt("/", createElement(TrackedButton, { track, source: "test", href: "/intake", className }, track === "quiz" ? QUIZ_CTA_LABEL : "Book Your Assessment")), "a")[0];
+  check("a quiz button keeps its words on one line, and the classes it was given", () => {
+    const a = button("quiz", "mt-4");
+    return a.text === "Take the 2-minute quiz" && a.classes.includes("whitespace-nowrap") && a.classes.includes("mt-4") && a.classes.includes("min-h-[44px]");
+  });
+  check("no other button changes", () => !button("assessment").classes.includes("whitespace-nowrap"));
+  check('every button that says "2-minute" is one of those, or the side line\'s link, which never breaks either', () => {
+    const said = SITE_FILES.flatMap((f) => [...read(f).matchAll(/<(TrackedButton|Button|button)\b(?:[^>"{]|"[^"]*"|\{(?:[^{}]|\{[^}]*\})*\})*>([\s\S]*?)<\/\1>/g)].filter(([, , inner]) => inner.includes("2-minute")).map((m) => ({ f, name: m[1], tag: m[0] })));
+    return said.length > 0 && said.every((b) => b.name === "TrackedButton" && b.tag.includes('track="quiz"')) && SIDE_LINE_LINK.includes("whitespace-nowrap");
+  }, () => SITE_FILES.filter((f) => read(f).includes("2-minute quiz")).join());
 }
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────

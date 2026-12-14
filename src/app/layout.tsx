@@ -40,8 +40,16 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={geist.variable}>
-      <body>
+    // The sticky header is 65px tall on phones and 73px from md. scroll-pt-20
+    // keeps 80px clear at the top of every scroll the browser makes itself, so
+    // a control reached by tabbing backwards stops below the header, never
+    // under it. The browser adds that to an anchor's own scroll margin, so an
+    // anchor's scroll-mt-24 counts as the 16px left over here: an in-page link
+    // still lands 96px from the top.
+    <html lang="en" className={`${geist.variable} scroll-pt-20 [&_.scroll-mt-24]:scroll-mt-4`}>
+      {/* Selected text is lime with navy letters. A heading on two lines or
+          more splits them evenly, so none ends on one stranded word. */}
+      <body className="selection:bg-[#B4E655] selection:text-[#061427] [&_h1]:text-balance [&_h2]:text-balance [&_h3]:text-balance">
         <a
           href="#main-content"
           className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:left-4 focus-visible:top-4 focus-visible:z-[200] focus-visible:rounded-lg focus-visible:bg-[#B4E655] focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-semibold focus-visible:text-[#061427] focus-visible:outline-none"
