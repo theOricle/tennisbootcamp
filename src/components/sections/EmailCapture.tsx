@@ -97,7 +97,7 @@ export function EmailCapture({ source, variant = "band" }: EmailCaptureProps) {
       ref={doneRef}
       role="status"
       tabIndex={-1}
-      className={`text-sm font-semibold text-[#B4E655] focus:outline-none ${line ? "" : "mt-4 md:mt-0 md:shrink-0"}`.trim()}
+      className={`font-semibold text-[#B4E655] focus:outline-none ${line ? "text-sm" : "mt-4 text-base md:mt-0 md:shrink-0 md:text-sm"}`}
     >
       Got it — we&apos;ll be in touch.
     </p>
@@ -177,10 +177,12 @@ export function EmailCapture({ source, variant = "band" }: EmailCaptureProps) {
     <section aria-labelledby={titleId} data-page-newsletter>
       <div className={`${CARD_CLASS} p-6 md:flex md:items-center md:justify-between md:gap-8`}>
         <div className="min-w-0">
-          <h2 id={titleId} className="text-lg font-semibold tracking-tight text-white">
+          {/* Balanced, so a phone never leaves "opens" alone on a line
+              (backlog #76). */}
+          <h2 id={titleId} className="text-balance text-lg font-semibold tracking-tight text-white">
             Be first to know when a new cohort opens
           </h2>
-          <p className="mt-1 text-sm text-white/70">
+          <p className="mt-1 text-pretty text-base text-white/70 md:text-sm">
             Leave your email and we&apos;ll tell you when one opens.
           </p>
         </div>

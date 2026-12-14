@@ -262,7 +262,8 @@ check("detail: no 'Or Book Your Assessment' grey link", !detail.includes("Or Boo
 const assessmentPage = read("src/app/assessment/page.tsx");
 check("/assessment: both Book Your Assessment buttons are outline pills", (assessmentPage.match(/<(?:Tracked)?Button\s+variant="secondary"\s+href="\/assessment\/book"[^>]*>\s*Book Your Assessment\s*<\/(?:Tracked)?Button>/g) ?? []).length === 2);
 // Re-pinned for backlog #115: the closing reads whether one of the page's cards is open, and a program booked by arrangement closes on its own ask (test-live-check-fixes.ts).
-check("detail: closes on the main action (M13), to this page's group list and this program's quiz", /<JoinClosing\s+className="mt-12"\s+source="program-closing"\s+open=\{open\}\s+quizHref=\{quizHref\}\s+href=\{groupListHref\}\s*\/>/.test(detail));
+// Re-pinned for backlog #76: the closing's side line is 16px on a phone here, as every sentence on the page is.
+check("detail: closes on the main action (M13), to this page's group list and this program's quiz", /<JoinClosing\s+className="mt-12 max-md:\[&_p\]:text-base"\s+source="program-closing"\s+open=\{open\}\s+quizHref=\{quizHref\}\s+href=\{groupListHref\}\s*\/>/.test(detail));
 check("detail: the panel's lime button is the main button, to the page's own group list, marked for the bar", /<Button variant="primary" href=\{groupListHref\}[^>]*data-main-cta>\s*\{JOIN_CTA_LABEL\}/.test(detail) && detail.includes("const groupListHref = scheduledGroups.length > 0 ? `#${GROUPS_ANCHOR}` : undefined;") && detail.includes("<h2 id={GROUPS_ANCHOR}"));
 check("detail: the quiz side line sits under it, for this program", /\{JOIN_CTA_LABEL\}\s*<\/Button>\s*<QuizSideLine source="program-detail" quizHref=\{quizHref\}/.test(detail));
 // Re-pinned for backlog #103: the lime button asks about lessons by email (it opened the quiz for the program until then).

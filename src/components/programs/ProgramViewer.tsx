@@ -3,6 +3,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { TierLine } from "@/components/tiers";
+import { trainingRoster } from "@/lib/householdView";
+import { playerTookQuiz } from "@/lib/quizStatus";
 import { cohortAdmitsLevel, formatTierLevel, formatTierSpan, levelNumber } from "@/lib/tiers";
 
 // The signed-in state of a program page (audit M32). The page itself is
@@ -19,6 +21,9 @@ type ViewerPlayer = {
   name: string | null;
   relationship: string;
   level: number | null;
+  /** The quiz answers on file, null when never asked ("" is "Prefer not to say"). */
+  ageBand: string | null;
+  selfLevel: string | null;
 };
 
 type Viewer = { state: "loading" | "guest" } | { state: "member"; players: ViewerPlayer[] };
@@ -74,19 +79,49 @@ function firstName(full: string | null): string {
 }
 
 /**
+ * Whether every player on the account is placed or has taken the quiz: only
+ * then is there "nothing else" for the family to do (backlog #76), and never
+ * while the page still offers them the quiz. Who trains and who took it are
+ * the site's own two rules (src/lib/householdView.ts, src/lib/quizStatus.ts),
+ * so a parent whose own row holds nothing is not counted beside their
+ * children.
+ */
+export function everyPlayerPastQuiz(players: readonly ViewerPlayer[]): boolean {
+  const roster = trainingRoster(
+    players.map((p) => ({
+      id: p.id,
+      relationship: p.relationship,
+      full_name: p.name,
+      level: p.level,
+      age_band: p.ageBand,
+      self_level: p.selfLevel,
+    }))
+  );
+  return roster.length > 0 && roster.every((p) => playerTookQuiz(p));
+}
+
+/**
  * The timetable card's call to action for a signed-in holder: each ranked
  * player's tier against the program's span ("Maya: Intermediate · 3.0, inside this
  * program's levels"), the span rail with the first ranked player's marker,
  * and "Update my availability". Guests get `children` — the quiz and the
  * optional assessment, unchanged.
+ *
+ * A program page with group cards draws it twice, in the price box from md
+ * and under the cards on a phone (backlog #76), each hidden with
+ * `display: none` where the other shows, so a screen reader meets one at any
+ * width. Both read the one request.
  */
 export function ProgramViewerPanel({
   span,
-  children,
+  ruled = true,
+  children = null,
 }: {
   /** The program's level span (owner D2), or null when unset. */
   span: { min: number; max: number } | null;
-  children: ReactNode;
+  /** The hairline that parts it from the price lines over it; false where nothing is over it. */
+  ruled?: boolean;
+  children?: ReactNode;
 }) {
   const viewer = useViewer();
   if (viewer.state !== "member") return <>{children}</>;
@@ -98,18 +133,21 @@ export function ProgramViewerPanel({
   const label = (p: ViewerPlayer) => (p.relationship === "self" ? "You" : firstName(p.name) || "Your player");
 
   return (
-    <div className="mt-4 border-t border-[#B4E655]/20 pt-4">
-      <p className="text-sm font-semibold text-white">
+    // Marked, so a program photo's crop can follow the taller price box
+    // (ProgramPhoto.crop, src/types/program.ts).
+    <div data-viewer-panel className={ruled ? "mt-4 border-t border-[#B4E655]/20 pt-4" : undefined}>
+      <p className="text-base font-semibold text-white md:text-sm">
         {several
           ? "Your players are on our list — keep their availability current."
           : "You're on our list — keep your availability current."}
       </p>
-      <p className="mt-1 text-sm text-white/70">
-        Our coaches place every player by level and schedule. There is nothing else you need to do.
+      <p className="mt-1 text-pretty text-base text-white/70 md:text-sm">
+        Our coaches place every player by level and schedule.
+        {everyPlayerPastQuiz(viewer.players) && " There is nothing else you need to do."}
       </p>
       {span && ranked.length > 0 && (
         <>
-          <ul className="mt-3 space-y-1 text-sm text-white/85">
+          <ul className="mt-3 space-y-1 text-pretty text-base text-white/85 md:text-sm">
             {ranked.map((p) => {
               const inside = cohortAdmitsLevel(p.level, span.min, span.max);
               return (

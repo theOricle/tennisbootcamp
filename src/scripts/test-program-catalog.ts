@@ -418,7 +418,8 @@ check("/programs: no lime button in the header band; the quiz is the side line",
 // Re-pinned for backlog #85: one card per open block, built once on the server.
 check("/programs: the open blocks are read once on the server, and every card is built from them", programsPage.includes("groupCards(programGroups, publicCohorts, seats)") && count(programsPage, "getPublicCohorts()") === 1 && programsPage.includes("cards={cards}"));
 const detail = read("src/app/programs/[slug]/page.tsx");
-check("detail: the photo hero with its alt, 16:10, priority", /<Image[\s\S]*?src=\{program\.photo\.src\}[\s\S]*?alt=\{program\.photo\.alt\}[\s\S]*?priority/.test(detail) && detail.includes("aspect-[16/10]") && !detail.includes("ProgramPlate"));
+// Re-pinned for backlog #76: 2:1 on a phone, as tall as the text beside it from md (it was 16:10), cropped where the photo's own class says.
+check("detail: the photo hero with its alt and its own crop, 2:1 on a phone, priority", /<Image[\s\S]*?src=\{program\.photo\.src\}[\s\S]*?alt=\{program\.photo\.alt\}[\s\S]*?priority[\s\S]*?\$\{program\.photo\.crop\}/.test(detail) && detail.includes("aspect-[2/1]") && !detail.includes("ProgramPlate"));
 check("detail: the ages chip and one level tag per group level under the description (L8; owner 2026-10-13)", detail.includes("{agesChipLabel(groups)}") && detail.includes("<LevelTag key={id} level={id} />") && !detail.includes("<TierRangeBadges levelMin={range.min}"));
 // Re-pinned for backlog #85: a card per open block of the program, with its seats.
 check("detail: the groups as cards, one per open block, with its seats", detail.includes("<ProgramGroupCard") && detail.includes("groupCards(groups, openCohorts, seatCounts)") && detail.includes("block={block}"));
@@ -427,7 +428,8 @@ check("detail: Levels in this program lights the groups' tags on the ladder", de
 check("detail: the ladder link reads How levels work, like the strip's", /<Link href="\/assessment#ladder" className=\{`mt-2 \$\{TEXT_LINK_LIME\}`\}>\s*How levels work →\s*<\/Link>/.test(detail) && !detail.includes("How tiers work"));
 // The closing one block below read "Groups are open to join.", so the empty state no longer opens on "Groups are forming."
 // Backlog #115: the closing now says that only while a block is open; with none, as here, that dates for new cohorts are coming.
-check("detail: with no public cohort, the line says the dates are not public yet, and no longer that groups are forming", detail.includes("Cohort dates aren&apos;t public yet.{\" \"}") && !/>\s*Groups are forming\./.test(detail) && !detail.includes("Groups are forming. Cohort dates"));
+// Re-pinned for backlog #76: the cards above and the closing below both say the dates are coming, so the heading "Upcoming cohorts" and its "Cohort dates aren't public yet." left; the form stands alone under the anchor.
+check("detail: with no public cohort, the email form stands under the anchor with no heading or line of the page's own for a visitor, and nothing says groups are forming", /<div id="cohorts"[^>]*>\s*<ViewerSwap\s+guest=\{null\}[\s\S]*?\/>\s*<EmailCapture /.test(detail) && !detail.includes("Upcoming cohorts") && !detail.includes("public yet") && !/>\s*Groups are forming\./.test(detail) && !detail.includes("Groups are forming. Cohort dates"));
 // Re-pinned for backlog #85 (fix round): the list of cohort cards under the
 // groups repeated the open blocks in older words ("Spots open" on a
 // by-approval group), so it left the page; the group cards carry the blocks.

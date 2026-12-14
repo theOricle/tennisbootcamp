@@ -349,15 +349,17 @@ async function main() {
   // or the rate (it ended " Any age and any level. Times are arranged with you,
   // and rates are on request."): the subtitle, the chips, the levels note and
   // the panel under it say each.
+  // Re-pinned for backlog #76: the panel line names the place too (it ended
+  // "with times and a rate."), since the page says nothing else about where.
   check(
-    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate (the search line and the panel line; the paragraph says what a lesson is, and only that)",
+    "they offer the email instead: tell us what you want to work on, and we come back with times and a rate, and on the page a place (the search line and the panel line; the paragraph says what a lesson is, and only that)",
     () =>
       privateLessons.metaDescription ===
         "Private tennis lessons in Toronto for any age and level. Rates on request. Email us what you want to work on, and we'll come back with times and a rate." &&
       privateLessons.longDescription ===
         "A private lesson is one player and one coach on court, built around your game: the strokes, patterns or match situations you want to work on, at a pace set by you." &&
       !/email|@/i.test(privateLessons.longDescription) &&
-      privateLessons.priceLine === "Rates on request. Email us, and we'll come back to you with times and a rate.",
+      privateLessons.priceLine === "Rates on request. Email us, and we'll come back to you with times, a place and a rate.",
     () => [privateLessons.metaDescription, privateLessons.longDescription, privateLessons.priceLine].join(" | ")
   );
   const paragraphAt = page.indexOf(`>${privateLessons.longDescription}</p>`);

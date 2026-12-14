@@ -371,8 +371,11 @@ async function main() {
     }),
     () => adultLines.filter((line) => /Novice|High Performance/.test(line)).join(" | ")
   );
-  check("…the paragraph says the groups go by level, and the note under the tags is gone", () =>
-    adults.longDescription.includes("The groups go by level. Players 16 and up are welcome.") && adults.levelNote === undefined,
+  // Re-pinned for backlog #76: the paragraph said "The groups go by level.
+  // Players 16 and up are welcome."; the line over the cards, the chips and
+  // each card say both, so it names no level and no age at all.
+  check("…the paragraph leaves the levels and the ages to the cards, and the note under the tags is gone", () =>
+    !/\blevel|\bages?\b|\d/i.test(adults.longDescription) && TIERS.every((t) => !adults.longDescription.includes(t.name)) && adults.levelNote === undefined,
     () => `${adults.longDescription} | ${adults.levelNote}`
   );
   {
@@ -387,14 +390,14 @@ async function main() {
       return from < 0 || to < 0 ? "" : words(page.slice(from, to).replace(/<span class="sr-only">[\s\S]*?<\/span>/g, " "));
     })();
     const paragraph = (() => {
-      const at = page.indexOf("The groups go by level.");
+      const at = page.indexOf("Each cohort is a fixed group");
       return at < 0 ? "" : words(page.slice(page.lastIndexOf("<p", at), page.indexOf("</p>", at)));
     })();
     check("on /programs/bootcamps: the Levels block reads the tags and the week-one line, and nothing names a level outside the tags", () => {
       const absent = TIERS.map((t) => t.name).filter((name) => !tagNames([]).includes(name));
       return (
         levelsColumn === "Levels in this program Beginner, Intermediate and Advanced Every group trains at one level, and your coach confirms yours on court in week one." &&
-        paragraph.includes("The groups go by level. Players 16 and up are welcome.") &&
+        paragraph === adults.longDescription &&
         [levelsColumn, paragraph].every((text) => absent.every((name) => !text.includes(name)))
       );
     }, () => `${levelsColumn} || ${paragraph.slice(0, 200)}`);
