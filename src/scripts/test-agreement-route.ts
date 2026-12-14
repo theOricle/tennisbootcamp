@@ -29,6 +29,7 @@
 //
 // Nothing leaves this process; sample people only (example.com).
 
+import { readFileSync } from "node:fs";
 import "./stub-server-only";
 import { rowsOf, setAfterQuery, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
@@ -37,7 +38,7 @@ import { FIELD_MESSAGES } from "../lib/formValidation";
 import { MAX_PARTICIPANTS_PER_ACCOUNT, PARTICIPANT_NAME_MAX } from "../lib/participantInput";
 import { AGREEMENT_BUSY_LINE, AGREEMENT_HELD_LINE, ETRANSFER_AMOUNT_CHANGED_ERROR } from "../lib/agreementLines";
 import { moneyCAD } from "../lib/emailBodies";
-import { agreementNames, nameTypeRefusal } from "../lib/agreementNames";
+import { agreementNames } from "../lib/agreementNames";
 import { LIMITS, SUBMISSION_LIMIT_ERROR, limitKeyHash, maxDailyEmailsPerAddress } from "../lib/submissionLimits";
 import { seatKeys } from "../lib/seatHolds";
 import { amountFromAnswer } from "../lib/etransferHandoff";
@@ -452,20 +453,23 @@ async function main() {
     const base = adult("typed@example.com");
     const long = "x".repeat(PARTICIPANT_NAME_MAX + 1);
     const cases: [string, Meta, string][] = [
-      ["a player's name over the cap", { ...base, participants: [{ name: long, dob: "1990-05-01" }] }, FIELD_MESSAGES.playerNameMissing],
-      ["a signed name over the cap", { ...base, consentSignedName: long }, FIELD_MESSAGES.signatureMissing],
+      ["a player's name over the cap", { ...base, participants: [{ name: long, dob: "1990-05-01" }] }, FIELD_MESSAGES.nameTooLong],
+      ["a signed name over the cap", { ...base, consentSignedName: long }, FIELD_MESSAGES.nameTooLong],
       ["an empty signed name", { ...base, consentSignedName: "   " }, FIELD_MESSAGES.signatureMissing],
-      ["an account name over the cap", { ...base, accountName: long }, FIELD_MESSAGES.nameMissing],
-      ["a signed name that is a number", { ...base, consentSignedName: 7 }, FIELD_MESSAGES.signatureMissing],
-      ["a signed name that is a list", { ...base, consentSignedName: ["Dana"] }, FIELD_MESSAGES.signatureMissing],
+      ["an account name over the cap", { ...base, accountName: long }, FIELD_MESSAGES.nameTooLong],
+      ["a signed name that is a number", { ...base, consentSignedName: 7 }, FIELD_MESSAGES.nameMissing],
+      ["a signed name that is a list", { ...base, consentSignedName: ["Dana"] }, FIELD_MESSAGES.nameMissing],
       ["an account name that is an object", { ...base, accountName: { a: 1 } }, FIELD_MESSAGES.nameMissing],
       ["a guardian name that is a number", { ...base, guardianName: 5 }, FIELD_MESSAGES.nameMissing],
-      ["a player's name that is a number", { ...base, participants: [{ name: 9, dob: "1990-05-01" }] }, FIELD_MESSAGES.playerNameMissing],
+      // A listed player whose name is not text: the players list's own check answers first (unreadablePlayers).
+      ["a listed player's name that is a number", { ...base, participants: [{ name: 9, dob: "1990-05-01" }] }, FIELD_MESSAGES.playerNameMissing],
+      ["the player's own name that is a number", { ...base, participantName: 9 }, FIELD_MESSAGES.nameMissing],
+      ["a player's name that is a web address", { ...base, participants: [{ name: "www.example.com", dob: "1990-05-01" }] }, FIELD_MESSAGES.nameWebAddress],
     ];
     for (const [what, meta, line] of cases) {
       const step = await agreementStep(meta, "203.0.113.50");
       const sent = await sentIt(meta, "203.0.113.50");
-      check(`${what}: 400 with the page's line on both calls, before any email`, step.status === 400 && sent.status === 400 && step.json.error === line && sent.json.error === line && mail.sent.length === 0, { step, sent });
+      check(`${what}: 400 with the one name rule's line (or the page's, for an empty one) on both calls, before any email`, step.status === 400 && sent.status === 400 && step.json.error === line && sent.json.error === line && mail.sent.length === 0, { step, sent });
     }
     check("…and nothing was written or left counted", rowsOf("cohort_invites").length === 0 && rowsOf("seat_holds").length === 0 && rowsOf("payment_flags").length === 0 && rowsOf("submission_limits").length === 0, rowsOf("submission_limits"));
 
@@ -481,10 +485,11 @@ async function main() {
     check("…before any email, row, hold or counted try", mail.sent.length === 0 && rowsOf("cohort_invites").length === 0 && rowsOf("seat_holds").length === 0 && rowsOf("submission_limits").length === 0);
 
     // The same reading, as the card checkout uses it.
-    check("the names helper refuses a wrong type first", nameTypeRefusal({ consentSignedName: 7 })?.status === 400 && nameTypeRefusal({ participants: [{ name: {} }] })?.error === FIELD_MESSAGES.playerNameMissing && nameTypeRefusal(adult("a@example.com")) === null);
     const read = agreementNames({ players: ["  Ana   Reyes "], accountName: undefined, guardianName: null, signedName: " Dana  Reyes " });
     check("…and cleans what it lets through", read.ok && read.names.players[0] === "Ana Reyes" && read.names.signedName === "Dana Reyes" && read.names.accountName === "" && read.names.guardianName === "");
-    check("…and refuses no players, or one over the cap", !agreementNames({ players: [], accountName: "", guardianName: "", signedName: "Dana" }).ok && !agreementNames({ players: [long], accountName: "", guardianName: "", signedName: "Dana" }).ok);
+    check("…and refuses no players, an empty player name or an empty signature with the page's own lines", agreementNames({ players: [], accountName: "", guardianName: "", signedName: "Dana" }).ok === false && (agreementNames({ players: ["  "], accountName: "", guardianName: "", signedName: "Dana" }) as { error?: string }).error === FIELD_MESSAGES.playerNameMissing && (agreementNames({ players: ["Ana"], accountName: "", guardianName: "", signedName: " " }) as { error?: string }).error === FIELD_MESSAGES.signatureMissing);
+    const NAMES_SRC = readFileSync("src/lib/agreementNames.ts", "utf8");
+    check("…and holds no rule of its own on a name's type or length: the one rule (nameRefusal) is each route's first check on names", !/nameTypeRefusal|wrongType|tooLong/.test(NAMES_SRC) && [readFileSync("src/app/api/enroll/etransfer/route.ts", "utf8"), readFileSync("src/app/api/checkout/route.ts", "utf8")].every((src) => !src.includes("nameTypeRefusal") && src.indexOf("namesRefusal(signupTypedNames(enrollmentMeta))") > 0 && src.indexOf("namesRefusal(signupTypedNames(enrollmentMeta))") < src.indexOf("agreementNames({")));
   }
 
   console.log("\n7. A second tab");

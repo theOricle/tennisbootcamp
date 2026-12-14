@@ -65,7 +65,7 @@ import {
   logBotDrop,
 } from "@/lib/botCheck";
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
-import { FIELD_MESSAGES } from "@/lib/formValidation";
+import { FIELD_MESSAGES, namesRefusal, signupTypedNames } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -78,7 +78,7 @@ import {
   ensureEnrollmentAgreement,
   routeAgreementTerms,
 } from "@/lib/agreementSend";
-import { agreementNames, nameTypeRefusal } from "@/lib/agreementNames";
+import { agreementNames } from "@/lib/agreementNames";
 import { enrollHolderName } from "@/lib/guestAccount";
 
 // Neither type carries an under-18 flag, and the body's program title is
@@ -166,11 +166,10 @@ export async function POST(req: NextRequest) {
     if (unreadablePlayers(enrollmentMeta?.participants)) {
       return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
     }
-    // A name sent as anything but text (backlog #2b) is a plain 400 here,
-    // before anything reads it.
-    const badType = nameTypeRefusal(enrollmentMeta);
-    if (badType) {
-      return NextResponse.json({ error: badType.error }, { status: badType.status });
+    // A web address typed as a name (backlog #83): refused before any row.
+    const nameRefused = namesRefusal(signupTypedNames(enrollmentMeta));
+    if (nameRefused) {
+      return NextResponse.json({ error: nameRefused }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // row, credit or Stripe session. A body with no contact email saves no

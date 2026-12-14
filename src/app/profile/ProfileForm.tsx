@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { phoneError, withHumanFallback } from "@/lib/formValidation";
+import { nameRefusal, phoneError, withHumanFallback } from "@/lib/formValidation";
 import {
   FieldError,
   FormAlert,
@@ -29,14 +29,19 @@ export function ProfileForm({ email, initialFullName, initialPhone }: Props) {
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
   const [phoneProblem, setPhoneProblem] = useState<string | null>(null);
+  // A name that is too long or carries a web address is refused under the
+  // field (backlog #83).
+  const [nameProblem, setNameProblem] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (status === "saving") return;
+    const nameIssue = nameRefusal(fullName);
+    setNameProblem(nameIssue);
     const problem = phoneError(phone, { required: false });
     setPhoneProblem(problem);
-    if (problem) {
-      document.getElementById("profile-phone")?.focus();
+    if (nameIssue || problem) {
+      document.getElementById(nameIssue ? "profile-name" : "profile-phone")?.focus();
       return;
     }
     setStatus("saving");
@@ -86,10 +91,15 @@ export function ProfileForm({ email, initialFullName, initialPhone }: Props) {
           type="text"
           autoComplete="name"
           value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
+          onChange={(e) => {
+            setFullName(e.target.value);
+            if (nameProblem && !nameRefusal(e.target.value)) setNameProblem(null);
+          }}
           placeholder="Your full name"
           className={INPUT_CLASS}
+          {...fieldA11y("profile-name", { error: nameProblem })}
         />
+        <FieldError fieldId="profile-name" message={nameProblem} />
       </div>
 
       <div className="grid gap-1.5">

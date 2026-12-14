@@ -2,7 +2,7 @@
 
 Standing brief for the tennisbootcamp.ca product repo. This file is the only thing a session must read before its first edit, plus `ops/briefs/voice.md` when the task touches any user-facing string, and the active plan only when the task names it. Everything else is in the Key files table: read it when the row says to, not before. History lives in `git log`, not here.
 
-Last updated: 2026-11-30 (the location line, backlog #111; refresh 2026-11-25, backlog #90)
+Last updated: 2026-12-13 (rules 5 and 6: commits, pushes and merges run without asking, backlog #119); 2026-11-30 (the location line, backlog #111; refresh 2026-11-25, backlog #90)
 
 ---
 
@@ -40,8 +40,8 @@ Settled. Do not re-open without explicit owner instruction.
 2. **Migrations are never run by a session.** A build writes the idempotent, additive migration file (`if not exists` / guarded `do $$`) and puts the full SQL in the PR body with a `-- verify:` SELECT block. It is applied by hand in the Supabase SQL editor only on Sina's per-migration word. Code that depends on it degrades sanely until then.
 3. **One branch per backlog item, from fresh `origin/main`** (`claude/NN-slug`, in its own worktree). Never stack on an unmerged branch; never reuse a branch whose PR merged.
 4. **Checks before review:** `npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build` pass locally, GitHub Actions is green and the Vercel preview renders. PRs open as **drafts**.
-5. **Sessions that build never merge.** Merges are done by the operator only on Sina's explicit word or a logged pre-approval. A green PR is not permission.
-6. **No reminders or check-ins.** One scheduled run is approved: a weekly read-only health check on the owner's computer (`tbc-weekly-health`, owner 2026-11-14). No other cron, reminders or self-wakeups. Do the work, open the draft PR, report, end.
+5. **Never ask Sina to approve a commit, push or merge** (owner 2026-12-13). Commit and push to the item's branch as the work goes. The session running the work merges the pull request itself once its cold review passes (both reviews where the table below asks for two), GitHub Actions is green on the reviewed commit (still the latest one) and any changed page has passed its design check (phone and desktop screenshots against `ops/briefs/design-system.md`); then it says what landed. A green PR alone is not enough, and a build agent never merges its own PR. Still Sina's word, for the act and never for the merge: running a migration (rule 2), turning on Stripe live keys, and a session spending money or sending real mail.
+6. **No reminders or check-ins.** One scheduled run is approved: a weekly read-only health check on the owner's computer (`tbc-weekly-health`, owner 2026-11-14). No other cron, reminders or self-wakeups. Do the work through to the merge (a build agent stops at its draft PR), report, end.
 7. **Never read or commit `.env.local`** (or any real env file; `.env.local.example` is fine). Never push to `main`, never force-push.
 8. **Keep the site athletic, premium and clean.** No SaaS visuals, gradients for their own sake, glassmorphism or competing CTAs. Every user-facing string follows `ops/briefs/voice.md`; its locked strings are never rewritten.
 

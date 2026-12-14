@@ -62,7 +62,7 @@ import {
   logBotDrop,
 } from "@/lib/botCheck";
 import { tooManyPlayers, unreadablePlayers } from "@/lib/participantInput";
-import { FIELD_MESSAGES } from "@/lib/formValidation";
+import { FIELD_MESSAGES, namesRefusal, signupTypedNames } from "@/lib/formValidation";
 import { enrollmentOwner } from "@/lib/enrollmentLink";
 import { SUBMISSION_LIMIT_ERROR } from "@/lib/submissionLimits";
 import { checkAgreementLimit, checkSubmissionLimit } from "@/lib/submissionLimitsDb";
@@ -75,7 +75,7 @@ import {
   routeAgreementTerms,
   type AgreementOutcome,
 } from "@/lib/agreementSend";
-import { agreementNames, nameTypeRefusal } from "@/lib/agreementNames";
+import { agreementNames } from "@/lib/agreementNames";
 import { enrollHolderName } from "@/lib/guestAccount";
 
 // "I've sent it" on an e-transfer cohort (backlog #12). Mirrors what the card
@@ -191,12 +191,6 @@ export async function POST(req: NextRequest) {
     if (!cohortId || !enrollmentMeta?.contactEmail) {
       return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
     }
-    // A name sent as anything but text (backlog #2b) is a plain 400 here,
-    // before anything reads it.
-    const badType = nameTypeRefusal(enrollmentMeta);
-    if (badType) {
-      return NextResponse.json({ error: badType.error }, { status: badType.status });
-    }
     // No more players than one household holds, the most the wizard can send:
     // every player here is an invite row and two emails.
     if (tooManyPlayers(enrollmentMeta.participants)) {
@@ -206,6 +200,11 @@ export async function POST(req: NextRequest) {
     // here, before anything reads it.
     if (unreadablePlayers(enrollmentMeta.participants)) {
       return NextResponse.json({ error: FIELD_MESSAGES.playerNameMissing }, { status: 400 });
+    }
+    // A web address typed as a name (backlog #83): refused before any row.
+    const nameRefused = namesRefusal(signupTypedNames(enrollmentMeta));
+    if (nameRefused) {
+      return NextResponse.json({ error: nameRefused }, { status: 400 });
     }
     // The same format check as every other form (backlog #84), before any
     // invite row or Sheet write.

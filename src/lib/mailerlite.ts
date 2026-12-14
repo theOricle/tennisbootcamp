@@ -19,8 +19,8 @@ export async function subscribeToMailerLite(
     });
 
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      console.error(`MailerLite subscribe failed (${res.status}):`, text);
+      // The status alone: the service's answer can repeat the address and the name.
+      console.error(`MailerLite subscribe failed (${res.status})`);
     }
   } catch (err) {
     console.error("MailerLite subscribe error:", err);

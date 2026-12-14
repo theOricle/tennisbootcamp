@@ -533,7 +533,7 @@ async function main() {
     );
     const coHeld = CO.slice(CO.indexOf(held), CO.indexOf("enrollReturnUrls("));
     check("card: held gives the seats and the try back, as any failure before payment does", inOrder(coHeld, "heldSeatIds = [];", "await giveBackSeatHolds(taken, priorHolds);", "await ticket.release();", "return agreementHeldResponse(agreement.reason);"));
-    check("card: the names the agreement states are cleaned and capped first, and a wrong type is a 400", inOrder(CO, "const badType = nameTypeRefusal(enrollmentMeta);", "checkSubmissionLimit(", "const named = agreementNames({", "if (!named.ok) {", "await ticket.release();", "holdSeatsForPayment(", "players: names.players,", "signedName: names.signedName,"));
+    check("card: the one name rule runs first, then the names the agreement states are cleaned", inOrder(CO, "const nameRefused = namesRefusal(signupTypedNames(enrollmentMeta));", "checkSubmissionLimit(", "const named = agreementNames({", "if (!named.ok) {", "await ticket.release();", "holdSeatsForPayment(", "players: names.players,", "signedName: names.signedName,"));
     check("card: the total in the agreement is the price less this checkout's own $20s", /creditCents: credits\.reduce\(\(sum, c\) => sum \+ Math\.min\(c\.cents, seatCents\), 0\)/.test(CO));
 
     for (const [name, src, work] of [

@@ -1000,6 +1000,18 @@ export async function createBlock(input: {
   return { ok: true };
 }
 
+/** A block's stored start and end, or null when there is no such block. */
+export async function getBlockTimes(id: string): Promise<{ start_time: string; end_time: string } | null> {
+  const supabase = createServiceClient();
+  const { data, error } = await supabase
+    .from("assessment_blocks")
+    .select("start_time, end_time")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error("The block's times could not be read.");
+  return (data as { start_time: string; end_time: string } | null) ?? null;
+}
+
 export async function updateBlock(
   id: string,
   input: {
