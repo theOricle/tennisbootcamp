@@ -1,11 +1,19 @@
 import "server-only";
 
-// The error log's one sender (backlog #117).
+// The error log (backlog #117), in two halves: the one sender to Sentry, and
+// what the site's own log prints of an error.
 //
-// Switched on by one setting, SENTRY_DSN: the key Sentry gives a project
+// Sending waits for one setting, SENTRY_DSN: the key Sentry gives a project
 // (https://<public key>@<host>/<project id>), set in Vercel for Production
 // only. Until it is set, nothing here sends anything: no request leaves the
 // site.
+//
+// Printing does not wait. From every production start, console.error and
+// console.warn print an error, or any other object, as text made from the
+// same facts (its type, code and status, its scrubbed message, its frames),
+// never the object itself: a failed Google Sheets write carries its request,
+// with the player's whole row in it. Text and numbers print as the code
+// wrote them, ids included, and in development nothing changes.
 //
 // The event is built here, field by field, from an allowlist, and every
 // string in it has passed src/lib/errorScrub.ts first. Only these leave:
@@ -27,7 +35,7 @@ import "server-only";
 //
 // Three ways in:
 //   - reportRequestError: Next.js's onRequestError (src/instrumentation.ts)
-//   - installConsoleReporter: every Error object passed to console.error on
+//   - installConsoleWrapper: every Error object passed to console.error on
 //     the server, and every error Supabase hands back as a plain object, with
 //     its message and code and never its details or hint
 //     (src/instrumentation.ts)
@@ -399,11 +407,51 @@ export function reportRequestError(error: unknown, routePath: unknown): void {
   }
 }
 
+// ─── What production prints ───────────────────────────────────────────────────
+
+const NOTHING_USABLE = "[object]";
+
+/** One frame as V8 writes it: at saveRow (src/lib/sheets.ts:12:3). */
+function frameLine({ filename, lineno, colno, function: fn }: SentryFrame): string {
+  const place = [filename, lineno, colno].filter((part) => part !== undefined).join(":");
+  return fn ? `    at ${fn} (${place})` : `    at ${place}`;
+}
+
+/**
+ * What is printed in an object's place: its type, its code and status, its
+ * scrubbed message, then its frames. No other field is printed, and an
+ * object that cannot be read (a getter that throws) is [object].
+ */
+function printed(value: unknown): string {
+  try {
+    if (typeof value === "function") return NOTHING_USABLE;
+    const { type, code, status, message, frames } = factsFromError(value);
+    const numbers = [code && `code ${code}`, status && `status ${status}`].filter(Boolean).join(", ");
+    if (type === "Object" && !numbers && !message) return NOTHING_USABLE;
+    const first = `${type}${numbers && ` (${numbers})`}${message && `: ${message}`}`;
+    return [first, ...frames.map(frameLine)].join("\n");
+  } catch {
+    return NOTHING_USABLE;
+  }
+}
+
+const isObject = (value: unknown): boolean => (typeof value === "object" && value !== null) || typeof value === "function";
+
+/** A log line's arguments as production prints them: every object as its facts, the rest untouched. Elsewhere, as they are. */
+function forPrinting(args: unknown[]): unknown[] {
+  if (process.env.NODE_ENV !== "production" || !args.some(isObject)) return args;
+  const texts = args.map((arg) => (isObject(arg) ? printed(arg) : arg));
+  // With an object's text first, "%s" keeps a % in its message from being read as a format.
+  return isObject(args[0]) ? ["%s", ...texts] : texts;
+}
+
 // ─── Way in 2: console.error ──────────────────────────────────────────────────
 
-const WRAPPED = Symbol.for("tennisbootcamp.errorReport.consoleError");
+const WRAPPED = Symbol.for("tennisbootcamp.errorReport.console");
 
-type ErrorLog = { error: (...args: unknown[]) => void };
+type LogMethod = (...args: unknown[]) => void;
+/** The console, or npm test's stand-in for it. */
+type Log = { error: LogMethod; warn?: LogMethod };
 
 /**
  * The report for an error console.error was given, a moment later: if
@@ -428,26 +476,32 @@ function reportLater(error: object): void {
   );
 }
 
-/**
- * Wraps console.error (once): the original runs first, with the same
- * arguments; then each Error object and each database error among them is
- * reported. Strings and other values are never sent.
- */
-export function installConsoleReporter(target: ErrorLog = console): void {
-  const original = target.error as ErrorLog["error"] & { [WRAPPED]?: true };
-  if (original[WRAPPED]) return;
-  const reporting = function (this: unknown, ...args: unknown[]): void {
-    original.apply(this === undefined ? target : this, args);
-    for (const arg of args) {
-      try {
-        if (isErrorObject(arg) || isDatabaseError(arg)) reportLater(arg);
-      } catch {
-        // Reporting never changes what console.error does.
-      }
-    }
+/** Wraps one method, once: the original runs first, with what it may print; then `afterwards` reads the arguments. */
+function wrapMethod(target: Log, name: "error" | "warn", afterwards?: (arg: unknown) => void): void {
+  const original = target[name] as (LogMethod & { [WRAPPED]?: true }) | undefined;
+  if (!original || original[WRAPPED]) return;
+  const wrapper = function (this: unknown, ...args: unknown[]): void {
+    original.apply(this === undefined ? target : this, forPrinting(args));
+    if (afterwards) args.forEach(afterwards);
   };
-  Object.defineProperty(reporting, WRAPPED, { value: true });
-  target.error = reporting;
+  Object.defineProperty(wrapper, WRAPPED, { value: true });
+  target[name] = wrapper;
+}
+
+/**
+ * Wraps console.error and console.warn (once). Both print what forPrinting
+ * allows. With the key set, each Error object and each database error given to
+ * console.error is also reported; text and other values are never sent.
+ */
+export function installConsoleWrapper(target: Log = console): void {
+  wrapMethod(target, "error", (arg) => {
+    try {
+      if (isErrorObject(arg) || isDatabaseError(arg)) reportLater(arg);
+    } catch {
+      // Reporting never changes what console.error does.
+    }
+  });
+  wrapMethod(target, "warn");
 }
 
 // ─── Way in 3: the error screens (/api/error-report) ─────────────────────────

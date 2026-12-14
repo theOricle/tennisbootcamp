@@ -1,11 +1,12 @@
 // The error log's one scrubber (backlog #117).
 //
-// Every string that can reach Sentry passes through here, on our server: an
-// error's type and message, each stack frame's file and function, the route
-// pattern, and the page path the browser sends. Each rule below replaces what
-// it finds with a fixed placeholder, and the result is capped at 500
-// characters. A name cannot be found in free text, which is why the message
-// is the only free text the error log sends at all.
+// Every string that can reach Sentry, and everything production prints of an
+// error in the site's own log, passes through here, on our server: an error's
+// type and message, each stack frame's file and function, the route pattern,
+// and the page path the browser sends. Each rule below replaces what it finds
+// with a fixed placeholder, and the result is capped at 500 characters. A
+// name cannot be found in free text, which is why the message is the only
+// free text of an error that is sent or printed at all.
 //
 // No "server-only" import, so npm test loads it directly
 // (src/scripts/test-error-report.ts pins every rule). Nothing in a visitor's

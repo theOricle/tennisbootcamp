@@ -1,19 +1,26 @@
-// Next.js runs register() once when a server starts, and onRequestError()
-// for each error a request throws on the server. Both feed the error log in
-// src/lib/errorReport.ts (backlog #117), and both do nothing at all until
-// SENTRY_DSN is set. Node.js runtime only: on the Edge runtime (the
-// middleware) neither does anything, and the error log is never loaded.
+// Next.js runs register() once when a server starts, before its first
+// request, and onRequestError() for each error a request throws on the
+// server. Both use the error log in src/lib/errorReport.ts (backlog #117).
+// On every production start, console.error and console.warn print an error as
+// its scrubbed facts, never the object itself, so the site's own log names
+// nobody. Nothing is sent to Sentry until SENTRY_DSN is set. Node.js runtime
+// only: on the Edge runtime (the middleware) neither hook does anything, and
+// the error log is never loaded.
 
 import type { Instrumentation } from "next";
 
 let errorReport: typeof import("@/lib/errorReport") | undefined;
 
-/** With the key set: console.error also reports each Error object and each database error it is given. */
+/**
+ * In production, key or no key: console.error and console.warn print an error
+ * as its scrubbed facts. With the key set: console.error also reports each
+ * Error object and each database error it is given.
+ */
 export async function register(): Promise<void> {
-  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN) {
+  if (process.env.NEXT_RUNTIME === "nodejs" && (process.env.NODE_ENV === "production" || process.env.SENTRY_DSN)) {
     try {
       errorReport = await import("@/lib/errorReport");
-      errorReport.installConsoleReporter();
+      errorReport.installConsoleWrapper();
     } catch {
       // The site starts whatever happens to the error log.
     }

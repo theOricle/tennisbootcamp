@@ -16,23 +16,34 @@
 //  5. The route (/api/error-report): our own pages only, 405, 413, 400 and
 //     204, unknown fields and links dropped, 10 a minute from one address,
 //     the address kept only as a keyed hash.
-//  6. The console.error wrapper: the original first and unchanged, Error
-//     objects and database errors only, the same error once in 10 minutes;
-//     the route's report wins over console.error's for one error.
+//  6. What console.error reports: Error objects and database errors only,
+//     the same error once in 10 minutes; the route's report wins over
+//     console.error's for one error.
 //  7. Two budgets: 20 a minute and 150 a day for the server, 5 and 40 for the
 //     browser, never shared; a malformed request is one event.
-//  8. src/instrumentation.ts: off without the key and outside Node.js; with
-//     it, onRequestError sends the route pattern, never the path or headers.
-//  9. The error screens' report: one body under 2 KB, by beacon else fetch.
+//  8. What the site's own log prints, key or no key: in production an error
+//     or any other object only as its scrubbed facts, on the Google client's
+//     own failed writes, in the routes' own log calls and on objects that
+//     cannot be read; text, numbers and ids as they are; in development
+//     everything as it is.
+//  9. src/instrumentation.ts: the wrapper on every production start, nothing
+//     sent without the key, nothing at all outside Node.js; onRequestError
+//     sends the route pattern, never the path or headers.
+// 10. The error screens' report: one body under 2 KB, by beacon else fetch.
 //
 // Sample values only (example.com, 416-555-0100). Nothing leaves: fetch is a
-// stand-in from the first line. Exits non-zero on any failure.
+// stand-in from the first line, and the Google client writes to a server this
+// script starts on this computer. Exits non-zero on any failure.
 
 // First: errorReport.ts imports "server-only".
 import "./stub-server-only";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { format } from "node:util";
+import { google } from "googleapis";
 import { NextRequest } from "next/server";
 import {
   PLACEHOLDER,
@@ -54,7 +65,7 @@ import {
   browserReportFrom,
   buildEvent,
   factsFromError,
-  installConsoleReporter,
+  installConsoleWrapper,
   reportClock,
   reportRequestError,
   resetErrorReportState,
@@ -63,6 +74,7 @@ import {
   type SentryEvent,
 } from "../lib/errorReport";
 import * as route from "../app/api/error-report/route";
+import { POST as intakePost } from "../app/api/intake/route";
 import { POST as newsletterPost } from "../app/api/newsletter/route";
 import { onRequestError, register } from "../instrumentation";
 import { ERROR_REPORT_PATH, errorReportBody, sendErrorReport } from "../lib/browserErrorReport";
@@ -115,6 +127,19 @@ function keyOn() {
 }
 function keyOff() {
   delete process.env.SENTRY_DSN;
+}
+
+/** Runs `fn` with NODE_ENV set to this, then puts back what was there. */
+async function withNodeEnv(value: "production" | "development", fn: () => void | Promise<void>): Promise<void> {
+  const env = process.env as Record<string, string | undefined>;
+  const before = env.NODE_ENV;
+  env.NODE_ENV = value;
+  try {
+    await fn();
+  } finally {
+    if (before === undefined) delete env.NODE_ENV;
+    else env.NODE_ENV = before;
+  }
 }
 
 /** Waits for every report on its way, then starts the next part from nothing sent. */
@@ -522,17 +547,14 @@ async function noKeyChecks() {
   );
   reportRequestError(new Error("a server error"), "/enroll/[cohortId]/page");
   const log: { error: (...args: unknown[]) => void } = { error: () => undefined };
-  installConsoleReporter(log);
+  installConsoleWrapper(log);
   log.error(new Error("a logged error"));
   const answers = [
     (await route.POST(post(JSON.stringify({ screen: "page", message: "a browser error" })))).status,
     (await route.POST(post("not json"))).status,
     (await route.POST(post("x".repeat(BROWSER_BODY_LIMIT + 10)))).status,
   ];
-  const consoleBefore = console.error;
   process.env.NEXT_RUNTIME = "nodejs";
-  await register();
-  const wrappedWithoutKey = console.error !== consoleBefore;
   await onRequestError(new Error("a render error"), { path: "/enroll/abc", method: "GET", headers: {} }, {
     routerKind: "App Router",
     routePath: "/enroll/[cohortId]",
@@ -543,7 +565,6 @@ async function noKeyChecks() {
   await settleErrorReports();
   check("onRequestError, console.error and the route send nothing at all (fetch never called)", sent.length === 0, `${sent.length} sent`);
   check("the route answers 204 to anything, and reads nothing", answers.every((status) => status === 204), answers.join(","));
-  check("register() leaves console.error as it is", !wrappedWithoutKey);
 }
 
 // ─── 4. The send ──────────────────────────────────────────────────────────────
@@ -767,10 +788,10 @@ async function plantedLinkChecks() {
   );
 }
 
-// ─── 6. The console.error wrapper ─────────────────────────────────────────────
+// ─── 6. What console.error reports ────────────────────────────────────────────
 
 async function consoleChecks() {
-  console.log("The console.error wrapper");
+  console.log("What console.error reports");
   await fresh();
   keyOn();
   const calls: unknown[][] = [];
@@ -780,8 +801,7 @@ async function consoleChecks() {
       order.push("original");
     },
   };
-  installConsoleReporter(log);
-  installConsoleReporter(log);
+  installConsoleWrapper(log);
   const error = new Error("saving failed for jane@example.com");
   const extra = { email: "jane@example.com" };
   log.error("Saving the participant for jane@example.com failed:", error, extra);
@@ -789,8 +809,8 @@ async function consoleChecks() {
   await settleErrorReports();
   const event = eventIn(sent[0]);
   check(
-    "the original runs first, once, with the same arguments, the same objects",
-    calls.length === 1 && calls[0]?.[0] === "Saving the participant for jane@example.com failed:" && calls[0]?.[1] === error && calls[0]?.[2] === extra && order.join(",") === "original,send",
+    "the original runs first, once",
+    calls.length === 1 && order.join(",") === "original,send",
     order.join(","),
   );
   check("nothing is sent while console.error runs; the report follows", sentAtOnce === 0 && sent.length === 1);
@@ -958,24 +978,24 @@ async function budgetChecks() {
   check("a browser report never counts as the server's same error", sources() === "browser,server", sources());
 }
 
-/** Posts `body` to the real newsletter route, from one address. It logs the error it catches and answers 500. */
-const malformedPost = (body: string) =>
-  newsletterPost(new NextRequest(`${OWN_ORIGIN}/api/newsletter`, { method: "POST", body, headers: { "x-forwarded-for": "203.0.113.7" } }));
+/** Posts `body` to one of the site's own routes, from one address. Each logs the error it catches and answers 500. */
+const postTo = (handler: (request: NextRequest) => Promise<Response>, path: string, body: string) =>
+  handler(new NextRequest(`${OWN_ORIGIN}${path}`, { method: "POST", body, headers: { "x-forwarded-for": "203.0.113.7" } }));
 
 async function malformedChecks() {
   console.log("A malformed request is one event");
   await fresh();
   keyOn();
-  const saved = console.error;
+  const saved = { error: console.error, warn: console.warn };
   const logged: unknown[] = [];
   console.error = (...args: unknown[]) => void logged.push(args[1]);
   const statuses: number[] = [];
   try {
-    installConsoleReporter();
-    for (let i = 0; i < 20; i++) statuses.push((await malformedPost(`${String.fromCharCode(97 + i)}=1`)).status);
+    installConsoleWrapper();
+    for (let i = 0; i < 20; i++) statuses.push((await postTo(newsletterPost, "/api/newsletter", `${String.fromCharCode(97 + i)}=1`)).status);
     await settleErrorReports();
   } finally {
-    console.error = saved;
+    Object.assign(console, saved);
   }
   const messages = new Set(logged.map((error) => scrubText((error as Error).message)));
   const afterPosts = sent.length;
@@ -1002,22 +1022,237 @@ async function malformedChecks() {
   );
 }
 
-// ─── 8. src/instrumentation.ts ────────────────────────────────────────────────
+// ─── 8. What the site's own log prints ────────────────────────────────────────
+
+/** One sample player as a Sheet row holds one: name, birth date, parent's email, phone, guardian. */
+const ROW = ["Jane Doe", "2010-05-04", "jane@example.com", "416-555-0100", "Amy Roy"];
+
+/** Which of these the text holds, ROW's values unless told otherwise. */
+const heldIn = (text: string, pieces = ROW) => pieces.filter((piece) => text.includes(piece));
+
+/**
+ * The errors of the real Google client adding ROW to a Sheet. The server it
+ * writes to runs on this computer and answers 403, then 500, the second
+ * quoting the row in its own words as Google does.
+ */
+async function failedAppends(): Promise<[Error, Error]> {
+  const answers = [
+    { code: 403, message: "The caller does not have permission", status: "PERMISSION_DENIED" },
+    { code: 500, message: 'Internal error on string_value: "Jane Doe"', status: "INTERNAL" },
+  ];
+  const server = createServer((request, response) => {
+    const error = answers.shift() ?? { code: 400, message: "one request too many", status: "INVALID_ARGUMENT" };
+    request.resume().on("end", () => response.writeHead(error.code, { "Content-Type": "application/json" }).end(JSON.stringify({ error })));
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const auth = new google.auth.OAuth2();
+  auth.setCredentials({ access_token: "stand-in-access-token" });
+  const sheets = google.sheets({ version: "v4", auth, rootUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+  const append = () =>
+    sheets.spreadsheets.values
+      .append({ spreadsheetId: "sample-sheet", range: "Sheet1!A1", valueInputOption: "USER_ENTERED", requestBody: { values: [ROW] } })
+      .then(() => new Error("the append did not fail"), (error: Error) => error);
+  try {
+    return [await append(), await append()];
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+/** A log with the wrapper on, everything it was handed, and the line its last call writes. */
+function wrappedLog() {
+  const calls: { method: "error" | "warn"; args: unknown[] }[] = [];
+  const log = {
+    error: (...args: unknown[]) => void calls.push({ method: "error", args }),
+    warn: (...args: unknown[]) => void calls.push({ method: "warn", args }),
+  };
+  installConsoleWrapper(log);
+  return { log, calls, line: () => format(...(calls.at(-1)?.args ?? [])) };
+}
+
+/** A Postgres error as Supabase hands it back: a plain object whose details quote the row. */
+const DATABASE_ERROR = {
+  code: "23505",
+  message: 'duplicate key value violates unique constraint "participants_email_key"',
+  details: "Key (email)=(jane@example.com) already exists.",
+  hint: "call Amy Roy on 416-555-0100",
+};
+
+async function printingChecks() {
+  console.log("What the site's own log prints");
+  await fresh();
+  keyOff();
+  const [denied, broken] = await failedAppends();
+  const whole = format("Enroll API error:", denied);
+  check("as it is, the Google client's error prints the whole row it could not write", heldIn(whole).length === ROW.length && whole.includes("sample-sheet"), heldIn(whole).join(", "));
+
+  await withNodeEnv("production", async () => {
+    const { log, calls, line } = wrappedLog();
+    const lines = [denied, broken].map((error) => {
+      log.error("Enroll API error:", error);
+      return line();
+    });
+    check(
+      "in production it prints as its type, its code and status, its scrubbed message and its frames",
+      lines[0]?.startsWith("Enroll API error: Error (code 403, status 403): The caller does not have permission\n    at ") === true &&
+        lines[1]?.startsWith('Enroll API error: Error (code 500, status 500): Internal error on string_value: "[value]"\n    at ') === true &&
+        lines.every((text) => text.split("\n").slice(1).every((frame) => /^ {4}at .+/.test(frame))),
+      lines.map((text) => text.split("\n", 2).join(" / ")).join(" | "),
+    );
+    const none = [...ROW, "sample-sheet", "stand-in-access-token", "127.0.0.1", "config", "headers", "response", "PERMISSION_DENIED"];
+    check("with nothing of the row, the request or the answer in it", lines.every((text) => heldIn(text, none).length === 0), lines.flatMap((text) => heldIn(text, none)).join(", "));
+
+    log.error("Saving the sign-up failed:", new Error("Saving the sign-up failed", { cause: denied }), new AggregateError([denied, broken], "two writes failed"));
+    check(
+      "nor as another error's cause, or inside one that gathers several",
+      heldIn(line(), [...none, "cause", "403"]).length === 0 && line().startsWith("Saving the sign-up failed: Error: Saving the sign-up failed\n    at ") && line().includes(" AggregateError: two writes failed\n    at "),
+      line().slice(0, 300),
+    );
+
+    log.warn("Saving the participant failed:", DATABASE_ERROR);
+    const database = line();
+    log.error(DATABASE_ERROR);
+    check(
+      "a database error prints as its code and message, from console.warn too, never its details or hint",
+      database === 'Saving the participant failed: DatabaseError (code 23505): duplicate key value violates unique constraint "participants_email_key"' && `Saving the participant failed: ${line()}` === database && calls.at(-2)?.method === "warn",
+      database,
+    );
+
+    const own: unknown[] = ["Booking 0b8c2f1e-1111-4222-8333-944455556666 for cohort 12, event evt_1PqRsT2eZvKYlo2CabcdEFGH: refund of", 210, true, null, undefined];
+    log.error(...own);
+    const ownCall = calls.at(-1)?.args ?? [];
+    check("our own lines stay as they are, ids and numbers too", ownCall.length === own.length && ownCall.every((arg, at) => arg === own[at]), line());
+
+    const empty = [{ name: "Jane Doe", email: "jane@example.com" }, ["Jane Doe", "2010-05-04"], new Map([["jane@example.com", 1]]), new Date(2010, 4, 4), Object.assign(() => undefined, { email: "jane@example.com" }), Object.create(null) as object, { data: null, error: DATABASE_ERROR }];
+    log.error("Sample:", ...empty);
+    check("an object with nothing usable prints as [object]", line() === `Sample: ${empty.map(() => "[object]").join(" ")}`, line());
+    log.error({ message: "for jane@example.com", name: "Jane Doe" });
+    check("one with a message and no code prints its scrubbed message", line() === "Object: for [email]", line());
+    log.error(new TypeError("100%s of jane@example.com, 5%d"), "and more");
+    check("a % in an error's message is no format", line().startsWith("TypeError: 100%s of [email], 5%d\n    at ") && line().endsWith(" and more"), line().split("\n", 1)[0]);
+
+    const unreadable = new Error("for jane@example.com");
+    Object.defineProperty(unreadable, "stack", { get: () => { throw new Error("no stack today"); } });
+    const pointsAtItself: Record<string, unknown> = { message: "round and round", name: "Jane Doe" };
+    pointsAtItself.self = pointsAtItself;
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const refusesAll = new Proxy({}, { get: () => { throw new Error("no"); }, getPrototypeOf: () => { throw new Error("no"); }, has: () => { throw new Error("no"); }, ownKeys: () => { throw new Error("no"); } });
+    const hostile: [string, unknown, string][] = [
+      ["a getter that throws", unreadable, "[object]"],
+      ["a proxy that refuses everything", refusesAll, "[object]"],
+      ["a proxy that is switched off", revoked.proxy, "[object]"],
+      ["a proxy in front of an error", new Proxy(new RangeError("for jane@example.com"), {}), "RangeError: for [email]"],
+      ["a frozen error", Object.freeze(new Error("for jane@example.com")), "Error: for [email]"],
+      ["a frozen object", Object.freeze({ ...DATABASE_ERROR, message: "frozen" }), "DatabaseError (code 23505): frozen"],
+      ["an object that points at itself", pointsAtItself, "Object: round and round"],
+      ["an error that is its own cause", (() => { const loop = new Error("a loop"); loop.cause = loop; return loop; })(), "Error: a loop"],
+    ];
+    const wrong: string[] = [];
+    for (const [what, value, start] of hostile) {
+      try {
+        log.error("Odd:", value);
+        if (line().split("\n", 1)[0] !== `Odd: ${start}`) wrong.push(`${what}: ${line().split("\n", 1)[0]}`);
+      } catch (error) {
+        wrong.push(`${what} threw ${error instanceof Error ? error.message : "something"}`);
+      }
+    }
+    check(`it never throws, whatever it is handed: ${hostile.map(([what]) => what).join(", ")}`, wrong.length === 0, wrong.join("; "));
+
+    const once = { error: log.error, warn: log.warn };
+    const before = calls.length;
+    installConsoleWrapper(log);
+    log.error(denied);
+    log.warn(denied);
+    check("installed twice, it wraps each method once", log.error === once.error && log.warn === once.warn && calls.length === before + 2);
+    await settleErrorReports();
+    check("with no key, nothing of all this is sent", sent.length === 0, `${sent.length} sent`);
+
+    keyOn();
+    log.warn("Saving the participant failed:", denied, DATABASE_ERROR);
+    await settleErrorReports();
+    const fromWarn = sent.length;
+    log.error("Saving the participant failed:", denied, DATABASE_ERROR);
+    await settleErrorReports();
+    check(
+      "with the key, console.error's errors are sent from the objects themselves, code and status included; console.warn's are printed only",
+      fromWarn === 0 && sent.length === 2 && sent.map((one) => eventIn(one)?.tags.code).sort().join(",") === "23505,403" && heldIn(sent.map((one) => one.body).join("\n")).length === 0,
+      `${fromWarn} then ${sent.length}`,
+    );
+    keyOff();
+  });
+
+  await withNodeEnv("development", () => {
+    const { log, calls } = wrappedLog();
+    const args = ["Enroll API error:", denied, DATABASE_ERROR, 3];
+    log.error(...args);
+    log.warn(...args);
+    check("in development nothing changes: the same objects, whole", calls.length === 2 && calls.every((call) => call.args.length === 4 && call.args.every((arg, at) => arg === args[at])));
+  });
+
+  // The routes' own log calls, untouched, on the real console as register() leaves it.
+  await fresh();
+  const saved = { error: console.error, warn: console.warn };
+  const printedLines: string[] = [];
+  const answers: number[] = [];
+  console.error = console.warn = (...args: unknown[]) => void printedLines.push(format(...args));
+  process.env.NEXT_RUNTIME = "nodejs";
+  try {
+    await withNodeEnv("production", async () => {
+      await register();
+      for (const [handler, path] of [[intakePost, "/api/intake"], [newsletterPost, "/api/newsletter"]] as const) answers.push((await postTo(handler, path, "fullName=Jane Doe&email=jane@example.com")).status);
+    });
+  } finally {
+    delete process.env.NEXT_RUNTIME;
+    Object.assign(console, saved);
+  }
+  await settleErrorReports();
+  const short = "SyntaxError: Unexpected token 'u', \"[value]\"... is not valid JSON\n    at JSON.parse (<anonymous>)\n    at ";
+  check(
+    "the quiz's and the newsletter's own log calls print the short form, and answer as before",
+    answers.join(",") === "500,500" && printedLines.length === 2 && printedLines[0]?.startsWith(`Intake API error: ${short}`) === true && printedLines[1]?.startsWith(`Newsletter API error: ${short}`) === true && heldIn(printedLines.join("\n"), ["fullName", "Jane", "example.com"]).length === 0 && sent.length === 0,
+    printedLines.map((text) => text.split("\n", 3).join(" / ")).join(" | "),
+  );
+}
+
+// ─── 9. src/instrumentation.ts ────────────────────────────────────────────────
+
+/** Which of console.error and console.warn one register() wraps. */
+async function wrappedByRegister(): Promise<string> {
+  const before = { error: console.error, warn: console.warn };
+  try {
+    await register();
+    return (["error", "warn"] as const).filter((name) => console[name] !== before[name]).join(",");
+  } finally {
+    Object.assign(console, before);
+  }
+}
 
 async function instrumentationChecks() {
   console.log("src/instrumentation.ts");
   await fresh();
-  keyOn();
-  const before = console.error;
-  await register();
-  check("outside the Node.js runtime, register() does nothing, even with the key", console.error === before);
-  process.env.NEXT_RUNTIME = "nodejs";
-  try {
-    await register();
-    check("in Node.js with the key, register() wraps console.error", console.error !== before);
-  } finally {
-    console.error = before;
+  const starts: Record<string, string> = {};
+  const note = async (name: string) => void (starts[name] = await wrappedByRegister());
+  for (const env of ["production", "development"] as const) {
+    await withNodeEnv(env, async () => {
+      for (const runtime of ["nodejs", "edge", undefined]) {
+        if (runtime) process.env.NEXT_RUNTIME = runtime;
+        else delete process.env.NEXT_RUNTIME;
+        keyOff();
+        await note(`${env}, ${runtime ?? "no runtime"}, no key`);
+        keyOn();
+        await note(`${env}, ${runtime ?? "no runtime"}, the key`);
+      }
+    });
   }
+  const wrapping = Object.keys(starts).filter((name) => starts[name] === "error,warn");
+  check(
+    "register() wraps the log on every production start in Node.js, key or no key, and in development only with the key",
+    wrapping.join("; ") === "production, nodejs, no key; production, nodejs, the key; development, nodejs, the key" && Object.values(starts).every((names) => names === "" || names === "error,warn"),
+    JSON.stringify(starts),
+  );
+  process.env.NEXT_RUNTIME = "nodejs";
   await onRequestError(
     new Error("render failed for jane@example.com"),
     { path: "/enroll/abc?email=jane@example.com", method: "GET", headers: { cookie: "sb-access-token=stand-in", "x-forwarded-for": "203.0.113.7" } },
@@ -1033,14 +1268,17 @@ async function instrumentationChecks() {
   delete process.env.NEXT_RUNTIME;
   const src = read("src/instrumentation.ts");
   check(
-    "both hooks load the error log only behind NEXT_RUNTIME === \"nodejs\" and SENTRY_DSN",
-    count(src, 'if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN) {') === 2 && count(src, 'await import("@/lib/errorReport")') === 2 && !/^import [^t].*errorReport/m.test(src),
+    "both hooks load the error log only in Node.js: one in production or with the key, the other only with the key",
+    count(src, 'if (process.env.NEXT_RUNTIME === "nodejs" && (process.env.NODE_ENV === "production" || process.env.SENTRY_DSN)) {') === 1 &&
+      count(src, 'if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN) {') === 1 &&
+      count(src, 'await import("@/lib/errorReport")') === 2 &&
+      !/^import [^t].*errorReport/m.test(src),
   );
   const reportSrc = read("src/lib/errorReport.ts");
   check("the sender is server-only and names SENTRY_DSN in its header", reportSrc.startsWith('import "server-only";') && reportSrc.slice(0, 600).includes("SENTRY_DSN"));
 }
 
-// ─── 9. The error screens' report ─────────────────────────────────────────────
+// ─── 10. The error screens' report ────────────────────────────────────────────
 
 /** Runs `fn` with stand-in window, navigator and fetch, then puts back what was there. */
 function withBrowser(stand: { beacon?: (url: string, body: string) => boolean; pathname: string }, fn: () => void): { beacons: [string, string][]; fetches: [string, RequestInit][] } {
@@ -1143,6 +1381,7 @@ async function main() {
   await consoleChecks();
   await budgetChecks();
   await malformedChecks();
+  await printingChecks();
   await instrumentationChecks();
   screenChecks();
   wiringChecks();
