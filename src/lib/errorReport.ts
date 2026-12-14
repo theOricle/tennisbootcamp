@@ -1,6 +1,6 @@
 import "server-only";
 
-// The error log (backlog #117), in two halves: the one sender to Sentry, and
+// The error log (backlog #117), in two parts: the one sender to Sentry, and
 // what the site's own log prints of an error.
 //
 // Sending waits for one setting, SENTRY_DSN: the key Sentry gives a project

@@ -375,7 +375,7 @@ function scrubberChecks() {
   check("the scrubber imports nothing (no server-only), so this test loads it as it is", !/^import\b/m.test(read("src/lib/errorScrub.ts")));
 }
 
-/** Each rule's slowest inputs: what a pattern that starts over from each character would take minutes on. */
+/** Each rule's own slowest inputs, repeated to 200,000 characters. */
 const WORST: Record<string, string[]> = {
   "JSON.parse errors": ['"a" is not valid JSON', '"'],
   "Postgres details": ["key (a)=(\n", "key (a)=("],
@@ -393,27 +393,35 @@ const WORST: Record<string, string[]> = {
   links: ["a.a/", "aa:"],
 };
 
+/** Long runs of one character, which every rule reads: what a pattern that starts over from each one takes minutes on. */
+const LONG_RUNS = ["a", "1", " ", '"', "/"];
+
 function speedChecks() {
   const LENGTH = 200_000;
+  const long = (piece: string) => piece.repeat(Math.ceil(LENGTH / piece.length)).slice(0, LENGTH);
   const rules = [...SCRUB_RULES, { name: "links", apply: scrubLinks }];
-  const inputs = new Map(Object.entries(WORST).map(([name, pieces]) => [name, pieces.map((piece) => piece.repeat(Math.ceil(LENGTH / piece.length)).slice(0, LENGTH))]));
-  check("every rule has its worst inputs below", rules.every((rule) => inputs.has(rule.name)) && inputs.size === rules.length, rules.map((rule) => rule.name).filter((name) => !inputs.has(name)).join(", "));
+  check("every rule has its worst inputs below", rules.every((rule) => WORST[rule.name]?.length === 2) && Object.keys(WORST).length === rules.length, rules.map((rule) => rule.name).filter((name) => !WORST[name]).join(", "));
   // The best of three runs, so a busy machine does not fail it.
-  let best = Infinity;
-  let slowest = "";
-  for (let run = 0; run < 3 && best >= 1000; run++) {
-    const times = rules.map((rule) => {
-      const start = performance.now();
-      for (const input of inputs.get(rule.name) ?? []) rule.apply(input);
-      return { name: rule.name, ms: performance.now() - start };
-    });
-    const total = times.reduce((sum, { ms }) => sum + ms, 0);
-    if (total < best) {
-      best = total;
-      slowest = [...times].sort((a, b) => b.ms - a.ms).slice(0, 3).map(({ name, ms }) => `${name} ${Math.round(ms)} ms`).join(", ");
+  const timed = (what: string, piecesFor: (name: string) => string[]) => {
+    const inputs = rules.map((rule) => piecesFor(rule.name).map(long));
+    let best = Infinity;
+    let slowest = "";
+    for (let run = 0; run < 3 && best >= 1000; run++) {
+      const times = rules.map((rule, at) => {
+        const from = performance.now();
+        for (const input of inputs[at] ?? []) rule.apply(input);
+        return { name: rule.name, ms: performance.now() - from };
+      });
+      const total = times.reduce((sum, { ms }) => sum + ms, 0);
+      if (total < best) {
+        best = total;
+        slowest = [...times].sort((a, b) => b.ms - a.ms).slice(0, 3).map(({ name, ms }) => `${name} ${Math.round(ms)} ms`).join(", ");
+      }
     }
-  }
-  check("all the rules together read 200,000 characters of their worst inputs, two each, in under a second", best < 1000, `${Math.round(best)} ms: ${slowest}`);
+    check(`all the rules together read 200,000 characters of ${what} in under a second`, best < 1000, `${Math.round(best)} ms: ${slowest}`);
+  };
+  timed("their worst inputs, two each,", (name) => WORST[name] ?? []);
+  timed("a letter, a digit, a space, a quote and a slash, each repeated,", () => LONG_RUNS);
 }
 
 // ─── 2. The event ─────────────────────────────────────────────────────────────
@@ -1106,7 +1114,7 @@ async function printingChecks() {
     log.error("Saving the sign-up failed:", new Error("Saving the sign-up failed", { cause: denied }), new AggregateError([denied, broken], "two writes failed"));
     check(
       "nor as another error's cause, or inside one that gathers several",
-      heldIn(line(), [...none, "cause", "403"]).length === 0 && line().startsWith("Saving the sign-up failed: Error: Saving the sign-up failed\n    at ") && line().includes(" AggregateError: two writes failed\n    at "),
+      heldIn(line(), [...none, "cause", "403", "permission", "Internal error"]).length === 0 && line().startsWith("Saving the sign-up failed: Error: Saving the sign-up failed\n    at ") && line().includes(" AggregateError: two writes failed\n    at "),
       line().slice(0, 300),
     );
 
