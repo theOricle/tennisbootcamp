@@ -434,14 +434,14 @@ async function everyWidthChecks() {
       !/fee|%|guarantee|always|!/i.test(CANCELLATION_LINE),
     CANCELLATION_LINE
   );
-  // Each half is what /legal/refund-policy says. If the policy's words
+  // Each part is what /legal/refund-policy says. If the policy's words
   // change, read the sentence against them again before changing these.
   const policy = words(parse(renderToStaticMarkup(createElement(RefundPolicyPage))));
   const backing = [
     `You can cancel for any reason within ${COOLING_OFF_DAYS} days and get a full refund, with no fee of any kind. The ${COOLING_OFF_DAYS} days run from the later of two dates: the day you receive the written agreement, and the day of your cohort's first session.`,
     "Sessions we cancel are made up inside your cohort's make-up window, which your written agreement states. Any cancelled session the window can't hold becomes a credit on your account",
   ];
-  check("…and the Program Policies say both halves of it", backing.every((s) => policy.includes(s)), backing.filter((s) => !policy.includes(s)).join(" | "));
+  check("…and the Program Policies say both parts of it", backing.every((s) => policy.includes(s)), backing.filter((s) => !policy.includes(s)).join(" | "));
   const rowOf = (page: El) => find(page, (el) => el.tag === "li" && elements(el).some(isHeading("Cancellations and make-ups")));
   const onPrograms = rowOf(parse(renderToStaticMarkup(createElement(GoodToKnow, { source: "programs-good-to-know" }))));
   const onProgram = rowOf(at(await pageFor("bootcamps"), PHONE));

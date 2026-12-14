@@ -245,8 +245,8 @@ async function main() {
     // Re-pinned for backlog #76: each card says its location is to be
     // announced, so the top of the page says it no second time, and Private
     // Lessons, with no card and a place set with the player, not at all. The
-    // phone's line ("Days and times to be announced · $210 for 6 classes")
-    // left too: the cards under it say both.
+    // phone's line of days and times, then the price, left too: the cards
+    // under it say both.
     check(
       fixed
         ? `/programs/${slug} with no open block: the location to be announced on each card and nowhere else, the schedule line says the days and times are, and the heading names no day`

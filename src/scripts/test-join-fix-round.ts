@@ -29,7 +29,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/programs";
+import { COHORT_LENGTH, COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/programs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cardTakesEnrollment, cardsHeading, privateTierMatches, accountOpenCards, blockByApproval, blockFacts, blockHasPrice, groupCards, groupForBlock, openBlockCards, plannedGroupForBlock, signedInOpenCards } from "../lib/groupBlocks";
@@ -260,7 +260,7 @@ console.log("7. Words that are true");
   // Re-pinned for backlog #76: it also said how the groups go and where each
   // one's dates are. The line over the cards and the cards say both, so the
   // paragraph is what happens in a class and the one fixed group, no more.
-  check("…and leaves who each group is for and its dates to the cards: two sentences, the class and the fixed group", youth.longDescription === "In every class, players rotate between tennis drills and fitness drills built for tennis, then finish with point play. Each cohort is a fixed group that trains together for six weeks.", youth.longDescription);
+  check("…and leaves who each group is for and its dates to the cards: two sentences, the class and the fixed group", youth.longDescription === `In every class, players rotate between tennis drills and fitness drills built for tennis, then finish with point play. Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`, youth.longDescription);
 }
 
 // ── 9. The e-transfer amount waits for the chosen player ────────────────────
