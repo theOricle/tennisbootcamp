@@ -48,7 +48,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     // still lands 96px from the top.
     <html lang="en" className={`${geist.variable} scroll-pt-20 [&_.scroll-mt-24]:scroll-mt-4`}>
       {/* Selected text is lime with navy letters. A heading on two lines or
-          more splits them evenly, so none ends on one stranded word. */}
+          more splits them about evenly, so a long one doesn't leave one word
+          alone at its end. */}
       <body className="selection:bg-[#B4E655] selection:text-[#061427] [&_h1]:text-balance [&_h2]:text-balance [&_h3]:text-balance">
         <a
           href="#main-content"

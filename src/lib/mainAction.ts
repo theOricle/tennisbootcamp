@@ -98,11 +98,11 @@ export function joinBarAllowedOn(pathname: string): boolean {
 }
 
 /**
- * The public pages that are one form and ask for the visitor's email in it:
- * the quiz and the assessment booking form. The footer's newsletter line does
- * not show under them (backlog #80), where a second email box reads as part
- * of the form. A list of its own: these pages are public, and the list above
- * also takes the main button off the header.
+ * The quiz and the assessment booking form: long forms that ask for the
+ * visitor's email themselves. The footer's newsletter line does not show under
+ * them (backlog #80), where a second email box reads as part of the form; the
+ * sign-in pages keep it. A list of its own: these pages are public, and the
+ * list above also takes the main button off the header.
  */
 export const EMAIL_FORM_PREFIXES = ["/intake", "/assessment/book"] as const;
 
