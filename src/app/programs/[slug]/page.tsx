@@ -3,7 +3,6 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { ASK_ABOUT_LESSONS_HREF, CONTACT_EMAIL, groupsForProgram, priceLineFor, programs } from "@/content/programs";
-import type { Program } from "@/types/program";
 import { EmailCapture } from "@/components/sections/EmailCapture";
 import { GoodToKnow } from "@/components/sections/GoodToKnow";
 import { JoinClosing } from "@/components/sections/JoinClosing";
@@ -13,14 +12,12 @@ import { CHIP_NEUTRAL } from "@/components/sections/ProgramCard";
 import { Container } from "@/components/layout/Container";
 import { Heading } from "@/components/ui/Heading";
 import { Button } from "@/components/ui/Button";
-import { QuizSideLine } from "@/components/ui/MainAction";
+import { QuizSideLine, QuizSideText } from "@/components/ui/MainAction";
 import { TrackedButton } from "@/components/ui/TrackedButton";
 import { formatStartDate } from "@/lib/cohorts";
 import { getPublicCohorts } from "@/lib/cohortsDb";
 import { readSeatSnapshot } from "@/lib/groupSeats";
 import {
-  cardHasTimes,
-  cardsDaysLabel,
   cardsHeading,
   cardsLevelTags,
   cardsNextStart,
@@ -29,15 +26,13 @@ import {
   cardsScheduleLine,
   anyBlockOpenToJoin,
   groupCards,
-  type GroupCard,
 } from "@/lib/groupBlocks";
 import { seatsFromSnapshot } from "@/lib/seatCount";
 import { readHeldDetail } from "@/lib/seatHoldsDb";
 import { GROUPS_ANCHOR, JOIN_CTA_LABEL } from "@/lib/mainAction";
-import { PLACE_UNSET, placeKey } from "@/content/locations";
+import { placeKey } from "@/content/locations";
 import { PlaceLine } from "@/components/locations/LocationLine";
 import {
-  TIMES_TO_BE_ANNOUNCED,
   agesChipLabel,
   isArrangedGroup,
   programLevelRange,
@@ -51,26 +46,10 @@ import { courseJsonLd } from "@/lib/structuredData";
 import { ProgramViewerPanel, ViewerSwap } from "@/components/programs/ProgramViewer";
 
 /**
- * The phone summary under the H1 (audit M13): which days and what it costs,
- * so the decision facts sit above the fold; who it is for, and the tier
- * span, are the chip row under the description (L8). The days and the price
- * are the cards' below (fix round, #85), every card's, with dates or without:
- * one price when they share it, "from" the lowest when they differ, each with
- * its class count as the cards name it; always the whole price (owner,
- * 2026-11-17: never a per-session figure). While no card has its days and
- * times (owner, 2026-11-30) the days read "Days and times to be announced";
- * while only some do, the price stands alone, since a partial list would
- * read as every group's. A program with no fixed class states its terms in
- * the panel. Each fact is joined with no-break spaces, so a line wraps only
- * between facts.
+ * The box a program's price, its schedule and its main button sit in, and on
+ * a phone a signed-in holder's panel under the cards (backlog #76).
  */
-const NBSP = " ";
-
-function summaryFacts(program: Program, cards: readonly GroupCard[]): string[] {
-  if (program.comingSoon || cards.length === 0) return [];
-  const days = cardsDaysLabel(cards) || (cards.some(cardHasTimes) ? "" : TIMES_TO_BE_ANNOUNCED);
-  return [...(days ? [days] : []), ...(program.priceSummary ? [cardsPrice(cards, program.priceSummary)] : [])];
-}
+const PRICE_BOX = "rounded-2xl border border-[#B4E655]/20 bg-[#B4E655]/5 p-5";
 
 // Incremental static regeneration (audit M39): the page is served from the
 // edge and rebuilt at most once a minute, so a cohort that has started drops
@@ -141,10 +120,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // join." only then (backlog #115), and that dates are coming while none
   // does.
   const open = anyBlockOpenToJoin(cards);
-  // Where the program's groups train: each place its open blocks name, once,
-  // and "Location to be announced" for the groups with none; a program with
-  // no fixed class has none set either.
-  const places = cards.length > 0 ? cardsPlaces(cards) : [PLACE_UNSET];
+  // Where the program's groups train: each place its open blocks name, once.
+  // A group with none yet says so on its own card, so the top of the page
+  // repeats no "Location to be announced" (backlog #76).
+  const places = cardsPlaces(cards).filter((place) => place.kind !== "unset");
   // The schedule line in the panel: the cards' days and starts; a program
   // with no fixed class keeps its own line ("By arrangement").
   const scheduleLine = cards.length > 0 ? cardsScheduleLine(cards) : program.schedule;
@@ -157,7 +136,6 @@ export default async function ProgramDetailPage({ params }: PageProps) {
     places.flatMap((place) => (place.kind === "club" ? [place.location] : [])),
     scheduleLine
   );
-  const summary = summaryFacts(program, cards);
   // The first class of the earliest open block the cards show.
   const nextStart = cardsNextStart(cards);
   // The panel's price sentence: the cards' price (one, or "From" the lowest,
@@ -187,6 +165,12 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   // "Three groups on Saturdays": counted from the cards shown, on the days
   // their classes run; "Three groups" while any card's days are not set.
   const groupsHeading = cards.length > 0 ? cardsHeading(cards) : "Groups";
+  // On a phone the groups follow the title block (backlog #76), and what
+  // their cards and "Good to know" say again keeps off the screen above them:
+  // the paragraph and the price box show from md. A program with no cards
+  // (private lessons) keeps both at every width: nothing under them says it
+  // again, and the box holds that page's one ask.
+  const fromMd = cards.length > 0 ? "hidden md:block" : "";
 
   return (
     <main className="min-h-screen bg-[#061427] text-white">
@@ -214,28 +198,34 @@ export default async function ProgramDetailPage({ params }: PageProps) {
       </div>
 
       {/* Hero: the program's photograph left, content right (owner 2026-10-12:
-          people, not court diagrams). On phones the photo sits above the
-          title; from md it stays put while the content scrolls. */}
-      <Container className="py-10 md:py-14">
-        <div className="flex flex-col gap-8 md:flex-row md:gap-12">
+          people, not court diagrams). On a phone the photo is a shallow band
+          (2:1) above the title, so the first group is on the first screen
+          (backlog #76). From md the photo has no height of its own: it fills
+          the rows beside it, so it always ends level with the text and no
+          empty block sits under it. From lg those are the title block and
+          the price box; on a tablet the title block alone, with the box
+          across under both, since a photo as tall as both would be too
+          narrow there to hold the player whole. Each photo says where its
+          crop holds (Program.photo.crop). Photo, title, price: the order in
+          the markup is the order seen, at every width. */}
+      <Container className="pb-10 pt-6 md:py-14">
+        <div className="grid gap-y-5 md:grid-cols-[38%_minmax(0,1fr)] md:gap-x-12 md:gap-y-6">
           {program.photo && (
-            <figure className="w-full shrink-0 md:sticky md:top-24 md:w-[38%] md:self-start">
-              <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#061427]">
-                <Image
-                  src={program.photo.src}
-                  alt={program.photo.alt}
-                  width={program.photo.width}
-                  height={program.photo.height}
-                  sizes="(min-width: 768px) 38vw, 100vw"
-                  priority
-                  className="h-full w-full object-cover"
-                />
-              </div>
+            <figure className="relative aspect-[2/1] overflow-hidden rounded-2xl border border-white/10 bg-[#061427] md:aspect-auto lg:row-span-2">
+              <Image
+                src={program.photo.src}
+                alt={program.photo.alt}
+                width={program.photo.width}
+                height={program.photo.height}
+                sizes="(min-width: 1024px) 900px, (min-width: 768px) 560px, 100vw"
+                priority
+                className={`absolute inset-0 h-full w-full object-cover ${program.photo.crop}`}
+              />
             </figure>
           )}
 
-          {/* Content */}
-          <div className="flex flex-col justify-center md:flex-1">
+          {/* The title block */}
+          <div>
             {/* Type, and the Coming Soon chip. Age and level are the chip
                 row under the description (audit L8). */}
             <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -249,11 +239,6 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             </div>
 
             <Heading as="h1">{program.title}</Heading>
-            {summary.length > 0 && (
-              <p className="mt-3 text-sm font-medium text-white/85 md:hidden">
-                {summary.map((fact) => fact.replace(/ /g, NBSP)).join(" · ")}
-              </p>
-            )}
             <p className="mt-2 text-base text-white/60">{program.description}</p>
 
             {/* Who it is for and the levels it is built for, as chips: the
@@ -268,87 +253,88 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             </div>
 
             {/* Where it trains (owner, 2026-10-12): each place its open
-                blocks name, a club with its map link; "Location to be
-                announced" while a group has none (owner, 2026-11-30). */}
+                blocks name, a club with its map link. With none named there
+                is no line (backlog #76): the cards say it. */}
             {places.map((place) => (
-              <PlaceLine key={placeKey(place) || "unset"} place={place} mapLink className="mt-4" />
+              <PlaceLine key={placeKey(place)} place={place} mapLink className="mt-4" />
             ))}
 
-            <p className="mt-5 text-sm leading-relaxed text-white/75">
+            {/* At most about 65 characters a line (backlog #76). */}
+            <p className={`mt-5 max-w-[33rem] text-base leading-relaxed text-white/75 ${fromMd}`.trim()}>
               {program.longDescription}
             </p>
+          </div>
 
-            {/* ── Price, next cohort, quiz ────────────────────────────────── */}
-            <div className="mt-6 rounded-2xl border border-[#B4E655]/20 bg-[#B4E655]/5 p-5">
-              {scheduleLine && (
-                <p className="text-xs text-white/60">
-                  <TimesKeptWhole text={scheduleLine} />
-                </p>
+          {/* ── Price, next cohort, quiz ──────────────────────────────────── */}
+          <div className={`${PRICE_BOX} md:col-span-2 lg:col-span-1 ${fromMd}`.trim()}>
+            {scheduleLine && (
+              <p className="text-xs text-white/60">
+                <TimesKeptWhole text={scheduleLine} />
+              </p>
+            )}
+            {priceLine && (
+              <p className="mt-3 text-base text-white md:text-sm">{priceLine}</p>
+            )}
+            {nextStart && (
+              <p className="mt-3 text-sm font-semibold text-[#B4E655]">
+                Next cohort starts {formatStartDate(nextStart)}
+              </p>
+            )}
+            {/* The main button (owner, 2026-11-16; "Join a bootcamp"), to this
+                page's own group list, with the quiz as a side line under
+                it, for this program. A program booked by arrangement has
+                no group to join: its lime button asks about lessons by
+                email, the subject filled in (backlog #103; it opened the
+                quiz until then, whose steps are about groups), and the
+                address is under it as plain text, for a visitor with no
+                mail app: the one button to that email (backlog #115), as
+                on the program's row on /programs. Then the
+                optional assessment as an outline pill at 44px, not 12px
+                grey text (audit M12), for a scheduled program. A signed-in
+                holder is already on our list: the panel shows them their
+                players' tiers against this span instead (M32). */}
+            <ProgramViewerPanel span={range}>
+              {groupListHref ? (
+                <>
+                  <Button variant="primary" href={groupListHref} className="mt-4 w-full" data-main-cta>
+                    {JOIN_CTA_LABEL}
+                  </Button>
+                  <QuizSideLine source="program-detail" quizHref={quizHref} className="mt-3 text-center" />
+                </>
+              ) : (
+                <>
+                  <TrackedButton
+                    variant="primary"
+                    href={ASK_ABOUT_LESSONS_HREF}
+                    track="lessons"
+                    source="program-detail"
+                    className="mt-4 w-full"
+                    data-main-cta
+                  >
+                    Ask about lessons
+                  </TrackedButton>
+                  <p className="mt-2 select-all text-center text-[13px] text-white/60">{CONTACT_EMAIL}</p>
+                </>
               )}
-              {priceLine && (
-                <p className="mt-3 text-sm text-white">{priceLine}</p>
+              {!arranged && (
+                <>
+                  <TrackedButton
+                    variant="secondary"
+                    href="/assessment/book"
+                    track="assessment"
+                    source="program-detail"
+                    className="mt-3 w-full"
+                  >
+                    Book Your Assessment
+                  </TrackedButton>
+                  {/* Optional, never a step (joining flow, owner 2026-10-12);
+                      the $20 mechanic is the price line above. */}
+                  <p className="mt-2 text-center text-xs text-white/60">
+                    Optional, if you want your level confirmed before you enroll.
+                  </p>
+                </>
               )}
-              {nextStart && (
-                <p className="mt-3 text-sm font-semibold text-[#B4E655]">
-                  Next cohort starts {formatStartDate(nextStart)}
-                </p>
-              )}
-              {/* The main button (owner, 2026-11-16; "Join a bootcamp"), to this
-                  page's own group list, with the quiz as a side line under
-                  it, for this program. A program booked by arrangement has
-                  no group to join: its lime button asks about lessons by
-                  email, the subject filled in (backlog #103; it opened the
-                  quiz until then, whose steps are about groups), and the
-                  address is under it as plain text, for a visitor with no
-                  mail app: the one button to that email (backlog #115), as
-                  on the program's row on /programs. Then the
-                  optional assessment as an outline pill at 44px, not 12px
-                  grey text (audit M12), for a scheduled program. A signed-in
-                  holder is already on our list: the panel shows them their
-                  players' tiers against this span instead (M32). */}
-              <ProgramViewerPanel span={range}>
-                {groupListHref ? (
-                  <>
-                    <Button variant="primary" href={groupListHref} className="mt-4 w-full" data-main-cta>
-                      {JOIN_CTA_LABEL}
-                    </Button>
-                    <QuizSideLine source="program-detail" quizHref={quizHref} className="mt-3 text-center" />
-                  </>
-                ) : (
-                  <>
-                    <TrackedButton
-                      variant="primary"
-                      href={ASK_ABOUT_LESSONS_HREF}
-                      track="lessons"
-                      source="program-detail"
-                      className="mt-4 w-full"
-                      data-main-cta
-                    >
-                      Ask about lessons
-                    </TrackedButton>
-                    <p className="mt-2 select-all text-center text-[13px] text-white/60">{CONTACT_EMAIL}</p>
-                  </>
-                )}
-                {!arranged && (
-                  <>
-                    <TrackedButton
-                      variant="secondary"
-                      href="/assessment/book"
-                      track="assessment"
-                      source="program-detail"
-                      className="mt-3 w-full"
-                    >
-                      Book Your Assessment
-                    </TrackedButton>
-                    {/* Optional, never a step (joining flow, owner 2026-10-12);
-                        the $20 mechanic is the price line above. */}
-                    <p className="mt-2 text-center text-xs text-white/60">
-                      Optional, if you want your level confirmed before you enroll.
-                    </p>
-                  </>
-                )}
-              </ProgramViewerPanel>
-            </div>
+            </ProgramViewerPanel>
           </div>
         </div>
 
@@ -357,20 +343,24 @@ export default async function ProgramDetailPage({ params }: PageProps) {
             club, the price and one button (level-led titles, 2026-10-13).
             The heading is the anchor the main button scrolls to, and the
             High Performance card is the anchor /programs/high-performance
-            redirects to. Then what is good to know, said once: week one on
-            court, High Performance by approval where that group trains, the
-            optional assessment, the policies. A program with no fixed class
-            (private lessons) has no group to pick or move between, so
-            neither section. */}
+            redirects to. The line over the cards says how to pick, then on a
+            phone offers the quiz, whose other link is in the price box that
+            shows from md (backlog #76). Then what is good to know, said once:
+            week one on court, High Performance by approval where that group
+            trains, the optional assessment, the policies. A program with no
+            fixed class (private lessons) has no group to pick or move
+            between, so neither section. */}
         {cards.length > 0 && (
           <>
-            <section aria-labelledby={GROUPS_ANCHOR} className="mt-12">
+            <section aria-labelledby={GROUPS_ANCHOR} className="mt-8 md:mt-12">
               <h2 id={GROUPS_ANCHOR} className="scroll-mt-24 text-xl font-semibold text-white">{groupsHeading}</h2>
-              <p className="mt-2 max-w-2xl text-sm text-white/70">
-                Each group is built for an age range and one level. Pick the one that fits, or
-                take the 2-minute quiz and our coaches place you.
+              <p className="mt-2 max-w-2xl text-base text-white/70 md:text-sm">
+                Pick a group by age and level.{" "}
+                <span className="md:hidden">
+                  <QuizSideText source="program-detail" quizHref={quizHref} />
+                </span>
               </p>
-              <ul role="list" className="mt-6 grid gap-3 md:grid-cols-3 md:gap-4">
+              <ul role="list" className="mt-5 grid gap-3 md:mt-6 md:grid-cols-3 md:gap-4">
                 {cards.map(({ group: g, block }) => (
                   <li key={g.id} className="flex [&>*]:w-full">
                     <ProgramGroupCard
@@ -384,6 +374,18 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   </li>
                 ))}
               </ul>
+              {/* A signed-in holder's panel on a phone: under the cards, so
+                  it never pushes them down as it loads (backlog #76). From
+                  md it is in the price box; each copy is out of the page for
+                  a screen reader where the other shows. */}
+              <ViewerSwap
+                guest={null}
+                member={
+                  <div className={`mt-6 ${PRICE_BOX} md:hidden`}>
+                    <ProgramViewerPanel span={range} ruled={false} />
+                  </div>
+                }
+              />
             </section>
             <GoodToKnow
               className="mt-12"
@@ -402,9 +404,9 @@ export default async function ProgramDetailPage({ params }: PageProps) {
               <h2 className="text-xl font-semibold text-white">What&apos;s included</h2>
               <ul className="mt-4 grid gap-2 sm:grid-cols-2">
                 {program.includes.map((item) => (
-                  <li key={item} className="flex items-start gap-2.5 text-sm text-white/80">
+                  <li key={item} className="flex items-start gap-2.5 text-base text-white/80 md:text-sm">
                     <svg
-                      className="mt-0.5 h-4 w-4 shrink-0 text-[#B4E655]"
+                      className="mt-1 h-4 w-4 shrink-0 text-[#B4E655] md:mt-0.5"
                       fill="none"
                       stroke="currentColor"
                       strokeWidth={2.5}
@@ -437,10 +439,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                   </span>
                 </p>
                 {program.levelNote && (
-                  <p className="mt-2 text-sm leading-relaxed text-white/70">{program.levelNote}.</p>
+                  <p className="mt-2 text-base leading-relaxed text-white/70 md:text-sm">{program.levelNote}.</p>
                 )}
                 {!program.comingSoon && (
-                  <p className="mt-2 text-sm leading-relaxed text-white/70">
+                  <p className="mt-2 text-base leading-relaxed text-white/70 md:text-sm">
                     {arranged
                       ? "Our coaches place every player on the ladder, from the quiz or on court."
                       : "Every group trains at one level, and your coach confirms yours on court in week one."}
@@ -461,56 +463,36 @@ export default async function ProgramDetailPage({ params }: PageProps) {
           </>
         )}
 
-        {/* With no open block, the program says so and offers its own
-            newsletter form (the cards' "Notify me" points here). With open
-            blocks the cards above carry every date, time, price and seat,
-            so nothing repeats them here (fix round, #85: the list of cohort
-            cards that stood here told a by-approval group's seats as open). */}
+        {/* With no open block, the program's own newsletter form, where the
+            cards' "Notify me" lands. Each card says its dates are coming and
+            so does the closing under the form, so for a visitor the form
+            stands alone (backlog #76); a signed-in holder, who reads no
+            closing, keeps their own line over it. With open blocks the cards
+            above carry every date, time, price and seat, so nothing repeats
+            them here (fix round, #85: the list of cohort cards that stood
+            here told a by-approval group's seats as open). */}
         {!arranged && !hasOpenCohorts && (
           <>
             <div className="mt-12 border-t border-white/10" />
-            <div className="mt-10">
-              {/* The anchor wraps the heading and the form, so a card's
-                  "Notify me" finds the email field under it (NotifyLink). */}
-              <div id="cohorts" className="scroll-mt-24">
-                <h2 className="text-xl font-semibold text-white">
-                  Upcoming cohorts
-                </h2>
-                {/* The groups above are real; the dated cohorts are not
-                    public yet. The line says only that ("Groups are
-                    forming." left it while the closing below read "Groups
-                    are open to join."; with no block open the closing now
-                    says dates are coming, backlog #115). */}
-                <p className="mt-3 max-w-lg text-sm leading-relaxed text-white/60">
-                  Cohort dates aren&apos;t public yet.{" "}
-                  <ViewerSwap
-                    guest={
-                      <>
-                        <Link href={quizHref} className="text-[#B4E655] hover:underline">
-                          Take the 2-minute quiz
-                        </Link>{" "}
-                        and our coaches place you in a group by level and schedule, or leave
-                        your email and we&apos;ll tell you when a cohort opens.
-                      </>
-                    }
-                    member={
-                      <>
-                        You&apos;re on our list: our coaches place you in a group by level
-                        and schedule, and your group, dates and price land on your dashboard.
-                      </>
-                    }
-                  />
-                </p>
-                <div className="mt-6">
-                  <EmailCapture source={`program_${program.slug}_email_capture`} />
-                </div>
-              </div>
+            {/* The anchor wraps the form, so a card's "Notify me" finds the
+                email field under it (NotifyLink). */}
+            <div id="cohorts" className="mt-10 scroll-mt-24">
+              <ViewerSwap
+                guest={null}
+                member={
+                  <p className="mb-6 max-w-lg text-base leading-relaxed text-white/60 md:text-sm">
+                    You&apos;re on our list: our coaches place you in a group by level
+                    and schedule, and your group, dates and price land on your dashboard.
+                  </p>
+                }
+              />
+              <EmailCapture source={`program_${program.slug}_email_capture`} />
             </div>
           </>
         )}
 
         {program.related && (
-          <p className="mt-10 text-sm leading-relaxed text-white/70">
+          <p className="mt-10 text-base leading-relaxed text-white/70 md:text-sm">
             {program.related.text}{" "}
             <Link
               href={program.related.href}

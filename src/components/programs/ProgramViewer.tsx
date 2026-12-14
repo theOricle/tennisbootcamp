@@ -79,14 +79,22 @@ function firstName(full: string | null): string {
  * program's levels"), the span rail with the first ranked player's marker,
  * and "Update my availability". Guests get `children` — the quiz and the
  * optional assessment, unchanged.
+ *
+ * A program page with group cards draws it twice, in the price box from md
+ * and under the cards on a phone (backlog #76), each hidden with
+ * `display: none` where the other shows, so a screen reader meets one at any
+ * width. Both read the one request.
  */
 export function ProgramViewerPanel({
   span,
-  children,
+  ruled = true,
+  children = null,
 }: {
   /** The program's level span (owner D2), or null when unset. */
   span: { min: number; max: number } | null;
-  children: ReactNode;
+  /** The hairline that parts it from the price lines over it; false where nothing is over it. */
+  ruled?: boolean;
+  children?: ReactNode;
 }) {
   const viewer = useViewer();
   if (viewer.state !== "member") return <>{children}</>;
@@ -98,18 +106,18 @@ export function ProgramViewerPanel({
   const label = (p: ViewerPlayer) => (p.relationship === "self" ? "You" : firstName(p.name) || "Your player");
 
   return (
-    <div className="mt-4 border-t border-[#B4E655]/20 pt-4">
-      <p className="text-sm font-semibold text-white">
+    <div className={ruled ? "mt-4 border-t border-[#B4E655]/20 pt-4" : undefined}>
+      <p className="text-base font-semibold text-white md:text-sm">
         {several
           ? "Your players are on our list — keep their availability current."
           : "You're on our list — keep your availability current."}
       </p>
-      <p className="mt-1 text-sm text-white/70">
+      <p className="mt-1 text-base text-white/70 md:text-sm">
         Our coaches place every player by level and schedule. There is nothing else you need to do.
       </p>
       {span && ranked.length > 0 && (
         <>
-          <ul className="mt-3 space-y-1 text-sm text-white/85">
+          <ul className="mt-3 space-y-1 text-base text-white/85 md:text-sm">
             {ranked.map((p) => {
               const inside = cohortAdmitsLevel(p.level, span.min, span.max);
               return (
