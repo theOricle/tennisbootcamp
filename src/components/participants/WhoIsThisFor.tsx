@@ -29,6 +29,7 @@ import {
   fieldA11y,
   hintIdFor,
 } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { FOCUS_RING } from "@/components/ui/focus";
 
 // "Who is this for?" — the first question on every flow that books, quizzes or
@@ -497,19 +498,18 @@ function AgeBandField({
       <label htmlFor={id} className={LABEL_CLASS}>
         {label}
       </label>
-      <select
+      <Select
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value as AgeBand)}
-        className={inputClass}
         {...fieldA11y(id, { error })}
       >
         {AGE_BANDS.map((b) => (
-          <option key={b} value={b} className="bg-[#061427]">
+          <option key={b} value={b}>
             {AGE_BAND_LABELS[b]}
           </option>
         ))}
-      </select>
+      </Select>
       <FieldError fieldId={id} message={error} />
     </div>
   );
@@ -521,12 +521,13 @@ function AgeBandField({
  * and "Likely tier: Novice. Our coaches confirm it on court in week one." (the
  * same moment the quiz result names). "Not sure" and "Prefer not to say" show
  * nothing. Polite live region, so a screen-reader user hears the tier change
- * without leaving the select.
+ * without leaving the select; it stays in the page while it is empty, out of
+ * the flow, so it adds no gap under the select until it has words.
  */
 function LikelyTierHint({ value }: { value: string }) {
   const tier = provisionalTierFor(value);
   return (
-    <div aria-live="polite" className="min-w-0">
+    <div aria-live="polite" className="min-w-0 empty:absolute">
       {tier && (
         <div className="mt-1">
           <TierLine variant="rail" size="sm" level={tier.id} provisional labels="none" />
@@ -584,20 +585,19 @@ function SelfLevelField({
         {label}{" "}
         {!required && <span className="text-white/60">(optional)</span>}
       </label>
-      <select
+      <Select
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        required={required}
-        className={inputClass}
+        aria-required={required || undefined}
         {...fieldA11y(id, { error, hint: Boolean(note) })}
       >
         {options.map((o) => (
-          <option key={o.value} value={o.value} className="bg-[#061427]">
+          <option key={o.value} value={o.value}>
             {o.text}
           </option>
         ))}
-      </select>
+      </Select>
       {note && (
         <p id={hintIdFor(id)} className={HINT_CLASS}>
           {note}
@@ -724,7 +724,7 @@ function AddPersonForm({
             }
           }}
           placeholder="Maya Chen"
-          required
+          aria-required="true"
           className={inputClass}
           {...fieldA11y("add-person-name", { error: fieldErrors.name })}
         />
@@ -734,7 +734,7 @@ function AddPersonForm({
         <label htmlFor="add-person-rel" className={LABEL_CLASS}>
           Who are they to you?
         </label>
-        <select
+        <Select
           id="add-person-rel"
           value={relationship}
           onChange={(e) => {
@@ -742,14 +742,13 @@ function AddPersonForm({
             setRelationship(next);
             setAgeBand(defaultAgeBand(next));
           }}
-          className={inputClass}
         >
           {RELATIONSHIPS.map((r) => (
-            <option key={r} value={r} className="bg-[#061427]">
+            <option key={r} value={r}>
               {RELATIONSHIP_LABELS[r]}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
       <AgeBandField id="add-person-age" value={ageBand} onChange={setAgeBand} />
       <SelfLevelField
@@ -909,7 +908,9 @@ function GuestBlock({
   const levelId = householdFieldIds.guestLevel(guest.key);
   return (
     // One player per fieldset, named by its legend (audit M19, WCAG 1.3.1).
-    <fieldset className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-4">
+    // gap-3, not space-y-3: the hidden legend comes first, and space-y set a
+    // gap between it and the heading, 12px of nothing at the top of the card.
+    <fieldset className="grid gap-3 rounded-2xl border border-white/10 bg-white/5 p-4">
       <legend className="sr-only">{heading}</legend>
       <div className="flex items-center justify-between gap-3">
         <p aria-hidden="true" className="text-sm font-semibold text-white">
@@ -947,7 +948,7 @@ function GuestBlock({
           value={guest.name}
           onChange={(e) => onChange({ ...guest, name: e.target.value })}
           placeholder={signup ? signupNamePlaceholder(guest.relationship) : self ? "Your name" : "Their name"}
-          required
+          aria-required="true"
           className={inputClass}
           {...fieldA11y(nameId, { error: errors?.[nameId] })}
         />
@@ -959,7 +960,7 @@ function GuestBlock({
             <label htmlFor={`${id}-rel`} className={LABEL_CLASS}>
               Who is this?
             </label>
-            <select
+            <Select
               id={`${id}-rel`}
               value={guest.relationship}
               onChange={(e) => {
@@ -972,14 +973,13 @@ function GuestBlock({
                   isMinor: ageBandIsMinor(ageBand),
                 });
               }}
-              className={inputClass}
             >
               {relationships.map((r) => (
-                <option key={r} value={r} className="bg-[#061427]">
+                <option key={r} value={r}>
                   {RELATIONSHIP_LABELS[r]}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <AgeBandField
             id={`${id}-age`}

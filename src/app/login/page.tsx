@@ -8,6 +8,7 @@ import { trackEvent } from "@/lib/analytics";
 import { PasswordToggleIcon } from "@/components/ui/PasswordToggleIcon";
 import { FieldError, INPUT_CLASS, LABEL_CLASS, LiveStatus, fieldA11y } from "@/components/ui/Input";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { SIDE_LINE_LINK } from "@/components/ui/MainAction";
 import { TEXT_LINK_CLASS } from "@/components/ui/TextLink";
 import { useQuizStatus } from "@/lib/useQuizStatus";
 import { FIELD_MESSAGES, emailError } from "@/lib/formValidation";
@@ -19,7 +20,10 @@ import {
 } from "@/lib/authFlow";
 import { afterSignInPath } from "@/lib/signInCode";
 
-// Standalone links are 44px targets (audit L4).
+// Standalone links are 44px targets (audit L4): "Forgot password?" beside its
+// label, "Send a new link →" under the notice. The two links that end a
+// sentence under the button wear SIDE_LINE_LINK instead: the same 44px, by
+// padding that leaves the line where it was.
 const linkClass = `${TEXT_LINK_CLASS} text-[#B4E655] hover:underline`;
 
 // The page reads `?error=` (an auth-callback refusal) and `?next=` (where to
@@ -182,7 +186,6 @@ function LoginForm({ notice, nextPath }: { notice: string | null; nextPath: stri
                     setFieldErrors((f) => ({ ...f, password: undefined }));
                   }
                 }}
-                placeholder="••••••••"
                 required
                 className={`${INPUT_CLASS} pr-12`}
                 {...fieldA11y("login-password", { error: fieldErrors.password })}
@@ -223,7 +226,7 @@ function LoginForm({ notice, nextPath }: { notice: string | null; nextPath: stri
           {showQuizLine && (
             <p className="text-center text-sm text-white/70">
               New here?{" "}
-              <Link href="/intake" className={linkClass}>
+              <Link href="/intake" className={SIDE_LINE_LINK}>
                 Take the 2-minute quiz →
               </Link>
             </p>
@@ -232,7 +235,7 @@ function LoginForm({ notice, nextPath }: { notice: string | null; nextPath: stri
             <p className="text-center text-sm text-white/70">
               Took the quiz already? An account was created for your email. Never set a
               password?{" "}
-              <Link href="/auth/forgot-password" className={linkClass}>
+              <Link href="/auth/forgot-password" className={SIDE_LINE_LINK}>
                 Send yourself a link →
               </Link>
             </p>

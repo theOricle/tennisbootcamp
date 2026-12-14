@@ -359,12 +359,16 @@ check("two labelled dropdowns in the band while no open block names a club (no L
 // the wider of the two under the location, 16px from 375 wide and 14px
 // below, and an ellipsis as the safety net. What it looks like at 320 to
 // 1440 is checked in a browser; this pins the classes that do it.
+// Re-pinned for backlog #80: one dropdown on every public page, in the text
+// field's own box (src/components/ui/Select.tsx). The phone's tighter fit
+// sits on top of it below md, and from md the words are a field's 14px
+// (they were 15px).
 const selectTags = all.match(/<select [^>]*>/g) ?? [];
 const selectClasses = selectTags.map((tag) => (tag.match(/class="([^"]*)"/)?.[1] ?? "").split(" "));
 check("each dropdown is 44px tall and full width", selectClasses.length === 2 && selectClasses.every((c) => c.includes("min-h-[44px]") && c.includes("w-full")));
 check("a value that cannot fit ends in an ellipsis, never a sliced letter", selectClasses.every((c) => c.includes("truncate")));
-check("on phones the padding and the chevron's room are tighter; from md they are as designed", selectClasses.every((c) => c.includes("pl-3") && c.includes("pr-7") && c.includes("md:pl-4") && c.includes("md:pr-10")) && count(all, 'class="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/60 md:right-4"') === 2);
-check("the value is 16px from 375 wide (no zoom on an iPhone), 14px below, 15px from md", selectClasses.every((c) => c.includes("text-sm") && c.includes("min-[375px]:text-base") && c.includes("md:text-[15px]") && !c.includes("text-base")));
+check("on phones the padding and the arrow's room are tighter; from md they are a form field's", selectClasses.every((c) => c.includes("max-md:pl-3") && c.includes("max-md:pr-7") && c.includes("px-4") && c.includes("pr-10")) && count(all, 'class="pointer-events-none absolute right-4 top-1/2 h-4 w-4 -translate-y-1/2 text-white/60 max-md:right-2.5"') === 2);
+check("the value is 16px from 375 wide (no zoom on an iPhone), 14px below, 14px from md", selectClasses.every((c) => c.includes("text-base") && c.includes("max-[374px]:text-sm") && c.includes("md:text-sm") && !c.includes("text-sm")));
 check("with no Location, Age and Level keep their widths side by side, Level the wider on phones; two equal columns from md", all.includes('<fieldset class="mt-[22px] grid max-w-[860px] grid-cols-[minmax(0,11fr)_minmax(0,14fr)] gap-3 md:max-w-[480px] md:grid-cols-2 md:gap-4">') && at(all, ">Player&#x27;s age</label>") < at(all, ">Level</label>"));
 {
   // Once an open block names a club (its location note), the Location comes
