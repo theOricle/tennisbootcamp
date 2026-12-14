@@ -43,6 +43,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
+import { runInNewContext } from "node:vm";
 import { google } from "googleapis";
 import { NextRequest } from "next/server";
 import {
@@ -204,9 +205,15 @@ function scrubberChecks() {
     ["an email in quotes, and one that ends a sentence", "'jane@example.com' or sean.o'neil@example.com.", "'[email]' or [email]."],
     ["a lower-case name in front of an email", "jane doe <jane@example.com>", PLACEHOLDER.email],
     ["a name of five words with accents in front of an email", "Élodie van der Berg Roy <elodie@example.com>", PLACEHOLDER.email],
+    ["a name of six words in front of an email, and not the word before it", "for Ana Maria van der Berg Roy <ana@example.com>", "for [email]"],
     ["two named emails after a word and a colon", 'To: jane doe <jane@example.com>, "Bob Roy" <bob@example.com>', "To: [email], [email]"],
+    ["a quoted name of more than six words in front of an email", '"Ana Maria van der Berg Roy Doe Smith" <ana@example.com>', PLACEHOLDER.email],
+    ["a name in front of a mailto: link", "Jane Doe <mailto:jane@example.com>", PLACEHOLDER.email],
+    ["two emails joined by a bar", "jane@a.example|joe@b.example", PLACEHOLDER.email],
+    ["an email at an address in numbers", "jane@[192.0.2.1] · jane@192.0.2.1", "[email] · [email]"],
     ["a package's path", "node_modules/@supabase/auth-js@2.1.0/dist/x.js", "node_modules/@supabase/auth-js@2.1.0/dist/x.js"],
     ["a package's version", "next@16.5.0", "next@16.5.0"],
+    ["…as a canary, and as one number", "next@16.5.0-canary.3 needs react@19", "next@16.5.0-canary.3 needs react@19"],
     ["a phone number", "416-555-0100", PLACEHOLDER.phone],
     ["a phone number with brackets", "(416) 555-0100", PLACEHOLDER.phone],
     ["a phone number with +1", "+1 416 555 0100", PLACEHOLDER.phone],
@@ -235,17 +242,18 @@ function scrubberChecks() {
     ["a site path with brackets in its fragment", "(/programs#name={Jane}[Doe](x), twice)", "(/programs, twice)"],
     ["a query in a URL's encoding", "/enroll/abc%3Fname%3DJane", "/enroll/abc"],
     ["a URL that holds a password with a bracket in it", "postgres://user:pa(ss@db.example.com/x", PLACEHOLDER.url],
-    ...["token", "code", "key", "secret", "signature", "session", "password", "passwd", "otp", "jwt", "api_key", "sb-access-token"].map((name): [string, string, string] => [
-      "a short secret",
-      `${name}=ab12`,
-      `${name}=[value]`,
+    ...["token", "code", "key", "secret", "signature", "sig", "session", "password", "passwd", "auth", "otp", "jwt", "api_key", "sb-access-token"].flatMap((name): [string, string, string][] => [
+      ["a short secret", `${name}=ab12`, `${name}=[value]`],
+      ["the same in a URL's query", `https://example.com/x?${name}=ab12`, PLACEHOLDER.url],
     ]),
+    ["a short secret in a URL's encoding", "token%3Dab12", "token%3D[value]"],
     ["a short secret in quotes", "token = 'ab 12', next", "token = '[value]', next"],
     ["a comparison is no secret", "code === 5 and (key) => value", "code === 5 and (key) => value"],
     ["what follows Cookie:", "Cookie: sb-access-token=ab12; theme=dark", "Cookie: [value]"],
     ["what follows Set-Cookie:", "Set-Cookie: sid=ab12; Path=/", "Set-Cookie: [value]"],
     ["what follows Authorization:, to the line's end", "Authorization: Basic ab12\nnext line", "Authorization: [value]\nnext line"],
     ["what follows Bearer", "sent Bearer ab12 to it", "sent Bearer [value] to it"],
+    ["the same in a URL's encoding", "Bearer%20ab12", "Bearer%20[value]"],
     [
       "a JWT-shaped string",
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
@@ -253,6 +261,7 @@ function scrubberChecks() {
     ],
     ["Stripe-like ids", "payment pi_3MtwBwLkdIwHu7ix28a3tqPa failed for cus_NffrFeUfNV2Hib", `payment ${PLACEHOLDER.token} failed for ${PLACEHOLDER.token}`],
     ["an account id (UUID)", "no account 0b8c2f1e-1111-4222-8333-944455556666", `no account ${PLACEHOLDER.token}`],
+    ["an account id with no letter in it", "11111111-1111-4111-8111-111111111111", PLACEHOLDER.token],
     ["any other long token, letters and digits mixed", "session a1b2c3d4e5f6g7h8i9j0k1l2 expired", `session ${PLACEHOLDER.token} expired`],
     // Postgres (through Supabase)
     [
@@ -261,6 +270,7 @@ function scrubberChecks() {
       'duplicate key value violates unique constraint "participants_email_key": Key (email)=([value]) already exists.',
     ],
     ["…with a name in a two-column key", "Key (holder_id, full_name)=(0b8c2f1e-1111-4222-8333-944455556666, Jane (Jay) Doe) already exists.", "Key (holder_id, full_name)=([value]) already exists."],
+    ["…with a value whose bracket never closes", "Key (full_name)=(Jane Doe\nnext line", "Key (full_name)=([value]\nnext line"],
     [
       "Postgres's foreign-key detail",
       'Key (cohort_id)=(abc) is not present in table "cohorts".',
@@ -294,6 +304,9 @@ function scrubberChecks() {
     ["what JSON.parse could not read", "Unexpected token 'u', \"fullName=Ja\"... is not valid JSON", "Unexpected token 'u', \"[value]\"... is not valid JSON"],
     ["the same with quotes of its own", 'Unexpected token \'J\', ..."ullName": Jane Doe, "... is not valid JSON', "Unexpected token 'J', ...\"[value]\"... is not valid JSON"],
     ["quoted text with quotes in it, and one that never closes", 'got "Jane "JJ" Doe", then "Amy Roy', 'got "[value]", then "[value]"'],
+    ["a quoted value with an apostrophe in it", "No such customer: 'Sean O'Neil'", "No such customer: '[value]'"],
+    ["a quoted value with quotes of its own after a backslash", 'string_value: "Jane \\"JJ\\" Doe"', 'string_value: "[value]"'],
+    ["curly quotes", "player “Jane Doe” is missing", 'player "[value]" is missing'],
     ["a table's name", 'relation "participants" does not exist', 'relation "participants" does not exist'],
     [
       "a column's, a table's and a constraint's",
@@ -302,6 +315,7 @@ function scrubberChecks() {
     ],
     ["a constraint's", 'violates unique constraint "enrollments_active_key"', 'violates unique constraint "enrollments_active_key"'],
     ["…but not two words after one of those", 'relation "jane roy" is missing', 'relation "[value]" is missing'],
+    ["…nor one plain word after any other word", 'player "jane" is not in group "novice_a"', 'player "[value]" is not in group "[value]"'],
     // Supabase Auth
     ["Supabase Auth's invalid email", 'Email address "jane@example" is invalid', 'Email address "[email]" is invalid'],
     // Dates and numbers
@@ -314,6 +328,8 @@ function scrubberChecks() {
     ["a date with one-digit parts", "2010-5-4", PLACEHOLDER.date],
     ["a date with dots, the year first", "2010.05.04", PLACEHOLDER.date],
     ["a date with the month's name and dashes", "04-May-2010", PLACEHOLDER.date],
+    ["dates written in other ways", "2010/5/4 · 1899/12/30 · 2010 May 4 · May 4 · 4 May · 4 of May · 2010–05–04", "[date] · [date] · [date] · [date] · [date] · [date] · [date]"],
+    ["a phone number in groups with no 0 in front, and not a short list of numbers", "612 345 678 · 10 20 30 40", "[phone] · 10 20 30 40"],
     ["phone numbers split by a no-break space", "416\u00a0555\u00a00100 · +44\u00a020\u00a07946\u00a00958", "[phone] · [phone]"],
     ["…by a non-breaking hyphen, an en dash and an em dash", "416\u2011555\u20110100 · 416\u2013555\u20130100 · 416\u2014555\u20140100", "[phone] · [phone] · [phone]"],
     ["…by a slash", "416/555/0100 · 416/555-0100 · 020/7946/0958", "[phone] · [phone] · [phone]"],
@@ -321,7 +337,7 @@ function scrubberChecks() {
     // Left alone
     ["version numbers", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456"],
     ["line and column numbers", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000"],
-    ["short codes", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · ES2017 · HTTP/1.1", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · ES2017 · HTTP/1.1"],
+    ["short codes", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · D2F 3G4 · XM2N1A1 · ES2017 · HTTP/1.1", "42P01 · PGRST116 · 404/405 · 401/403/404 · A1B2 · D2F 3G4 · XM2N1A1 · ES2017 · HTTP/1.1"],
     ["a plain message", "Cannot read properties of undefined (reading 'map')", "Cannot read properties of undefined (reading 'map')"],
     ["a network error", "fetch failed", "fetch failed"],
     ["a route pattern", "/enroll/[cohortId]", "/enroll/[cohortId]"],
@@ -334,7 +350,7 @@ function scrubberChecks() {
 
   const long = scrubText(`${"word ".repeat(400)}jane@example.com`);
   const longer = scrubText("word ".repeat(2000));
-  check(`any string is capped at ${SCRUB_LIMIT} characters`, long.length === SCRUB_LIMIT && longer.length === SCRUB_LIMIT && longer.endsWith("…"), `got ${long.length}, ${longer.length}`);
+  check("any string is capped at 500 characters", SCRUB_LIMIT === 500 && long.length === SCRUB_LIMIT && longer.length === SCRUB_LIMIT && longer.endsWith("…"), `got ${long.length}, ${longer.length}`);
   check(
     "a value is never read in half where a long string is cut: the cut goes back to a break, and a run with no break is dropped whole",
     !/\d/.test(scrubText(`${"a ".repeat(1999)}x416-555-0100`)) && scrubText(`${"x".repeat(3990)}/416-555-0100`) === "…",
@@ -349,7 +365,10 @@ function scrubberChecks() {
   check("anything that is not a string reads as nothing", scrubText(undefined) === "" && scrubText(42) === "" && scrubText({ email: "jane@example.com" }) === "");
   check(
     "a page path loses its query and fragment before the rules run",
-    scrubPath("/enroll/0b8c2f1e-1111-4222-8333-944455556666?email=jane@example.com#top") === "/enroll/[token]" && scrubPath("https://example.com/x") === "",
+    scrubPath("/enroll/0b8c2f1e-1111-4222-8333-944455556666?email=jane@example.com#top") === "/enroll/[token]" &&
+      scrubPath('/enroll?name=Jane Doe "JJ"') === "/enroll" &&
+      scrubPath("/enroll#Jane Doe") === "/enroll" &&
+      scrubPath("https://example.com/x") === "",
     scrubPath("/enroll/0b8c2f1e-1111-4222-8333-944455556666?email=jane@example.com#top"),
   );
   check(
@@ -418,7 +437,7 @@ function speedChecks() {
         slowest = [...times].sort((a, b) => b.ms - a.ms).slice(0, 3).map(({ name, ms }) => `${name} ${Math.round(ms)} ms`).join(", ");
       }
     }
-    check(`all the rules together read 200,000 characters of ${what} in under a second`, best < 1000, `${Math.round(best)} ms: ${slowest}`);
+    check(`all the rules together read 200,000 characters of ${what} in under a second (${Math.round(best)} ms)`, best < 1000, `${Math.round(best)} ms: ${slowest}`);
   };
   timed("their worst inputs, two each,", (name) => WORST[name] ?? []);
   timed("a letter, a digit, a space, a quote and a slash, each repeated,", () => LONG_RUNS);
@@ -508,6 +527,8 @@ function eventChecks() {
   );
   const named = factsFromError({ name: "Jane", message: "for jane@example.com", stack: "Jane\n    at Jane Doe (5 Main St:1:2)" });
   check("a plain object's own name and stack are never read", named.type === "Object" && named.message === "for [email]" && named.frames.length === 0, JSON.stringify(named));
+  const elsewhere = factsFromError(runInNewContext('new TypeError("for jane@example.com")'));
+  check("an Error made in another JavaScript realm is still read as one", elsewhere.type === "TypeError" && elsewhere.message === "for [email]" && elsewhere.frames.length > 0, JSON.stringify(elsewhere));
   check(
     "a message is scrubbed and capped; a thrown string is a message; anything else is an Error with no message",
     factsFromError(new Error(`for jane@example.com ${"x ".repeat(600)}`)).message.startsWith("for [email] ") &&
@@ -733,6 +754,7 @@ async function ownPageChecks() {
   const own = { host, origin: OWN_ORIGIN, "sec-fetch-site": "same-origin" };
   const senders: [string, Record<string, string>, boolean][] = [
     ["our own page", own, true],
+    ["our own page, its host named with the port", { ...own, host: `${host}:443` }, true],
     ["our own page, in a browser that sends only Origin", { host, origin: OWN_ORIGIN }, true],
     ["our own page, in a browser that sends only Sec-Fetch-Site", { host, "sec-fetch-site": "same-origin" }, true],
     ["our own page on this computer", { host: "localhost:3000", origin: "http://localhost:3000", "sec-fetch-site": "same-origin" }, true],
@@ -875,7 +897,7 @@ async function consoleChecks() {
   now += 2000;
   log.error(sameError());
   await settleErrorReports();
-  check("the same type, message and top frame is sent once in 10 minutes, then again", once === 1 && stillOnce === 1 && sent.length === 2, `${once}, ${stillOnce}, ${sent.length}`);
+  check("the same type, message and top frame is sent once in 10 minutes, then again", DEDUPE_MS === 600_000 && once === 1 && stillOnce === 1 && sent.length === 2, `${once}, ${stillOnce}, ${sent.length}`);
 
   await fresh();
   keyOn();
@@ -949,6 +971,12 @@ async function budgetChecks() {
   await browserError("a browser error", "203.0.113.50");
   await settleErrorReports();
   check("25 server errors in a minute: 20 leave, and a browser report still does", sent.length === 21 && sources().endsWith("server,browser"), `${sent.length}`);
+  let reads = 0;
+  const unread = new Error("one more");
+  for (const field of ["message", "stack"]) Object.defineProperty(unread, field, { get: () => `read ${(reads += 1)}` });
+  reportRequestError(unread, "/programs/page");
+  await settleErrorReports();
+  check("with the minute used up, the next error is not even read", reads === 0 && sent.length === 21, `${reads} reads`);
 
   await fresh();
   keyOn();
@@ -979,9 +1007,9 @@ async function budgetChecks() {
 
   await fresh();
   keyOn();
-  await browserError("the same words", "203.0.113.50", { path: "/x" });
-  await browserError("the same words", "203.0.113.50", { path: "/x" });
-  serverError("the same words");
+  await browserError("the same words", "203.0.113.50", { digest: "42" });
+  await browserError("the same words", "203.0.113.50", { digest: "42" });
+  reportRequestError(Object.assign(new Error("the same words"), { stack: "", digest: "42" }), "/programs/page");
   await settleErrorReports();
   check("a browser report never counts as the server's same error", sources() === "browser,server", sources());
 }
@@ -1008,10 +1036,11 @@ async function malformedChecks() {
   const messages = new Set(logged.map((error) => scrubText((error as Error).message)));
   const afterPosts = sent.length;
   serverError("the Sheet cannot be reached");
+  reportRequestError(new SyntaxError("one of our own patterns is broken"), "/programs/page");
   await settleErrorReports();
   check(
-    "20 malformed posts to the newsletter route from one address, each with its own message: one event, and a real fault in the same minute is still sent",
-    statuses.every((status) => status === 500) && logged.length === 20 && messages.size >= 15 && afterPosts === 1 && sent.length === 2 && eventIn(sent[0])?.exception.values[0].type === "SyntaxError" && eventIn(sent[1])?.exception.values[0].value === "the Sheet cannot be reached",
+    "20 malformed posts to the newsletter route from one address, each with its own message: one event, and in the same minute a real fault and a SyntaxError from another place are still sent",
+    statuses.every((status) => status === 500) && logged.length === 20 && messages.size >= 15 && afterPosts === 1 && sent.length === 3 && eventIn(sent[2])?.exception.values[0].value === "one of our own patterns is broken" && eventIn(sent[0])?.exception.values[0].type === "SyntaxError" && eventIn(sent[1])?.exception.values[0].value === "the Sheet cannot be reached",
     `${logged.length} logged, ${messages.size} messages, ${afterPosts} then ${sent.length} sent`,
   );
 
@@ -1105,7 +1134,7 @@ async function printingChecks() {
       "in production it prints as its type, its code and status, its scrubbed message and its frames",
       lines[0]?.startsWith("Enroll API error: Error (code 403, status 403): The caller does not have permission\n    at ") === true &&
         lines[1]?.startsWith('Enroll API error: Error (code 500, status 500): Internal error on string_value: "[value]"\n    at ') === true &&
-        lines.every((text) => text.split("\n").slice(1).every((frame) => /^ {4}at .+/.test(frame))),
+        lines.every((text) => text.split("\n").slice(1).every((frame) => /^ {4}at .+/.test(frame)) && /\n {4}at [^\n]+ \([^\n]+:\d+:\d+\)/.test(text)),
       lines.map((text) => text.split("\n", 2).join(" / ")).join(" | "),
     );
     const none = [...ROW, "sample-sheet", "stand-in-access-token", "127.0.0.1", "config", "headers", "response", "PERMISSION_DENIED"];
@@ -1261,6 +1290,17 @@ async function instrumentationChecks() {
     JSON.stringify(starts),
   );
   process.env.NEXT_RUNTIME = "nodejs";
+  const method = Object.getOwnPropertyDescriptor(console, "error") as PropertyDescriptor;
+  let started = true;
+  Object.defineProperty(console, "error", { ...method, writable: false });
+  try {
+    await withNodeEnv("production", register);
+  } catch {
+    started = false;
+  } finally {
+    Object.defineProperty(console, "error", method);
+  }
+  check("a log that cannot be wrapped does not stop the site from starting", started && console.error === method.value);
   await onRequestError(
     new Error("render failed for jane@example.com"),
     { path: "/enroll/abc?email=jane@example.com", method: "GET", headers: { cookie: "sb-access-token=stand-in", "x-forwarded-for": "203.0.113.7" } },
