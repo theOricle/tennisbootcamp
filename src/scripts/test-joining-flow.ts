@@ -50,13 +50,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   APPROVAL_ASK_LINE,
   APPROVAL_LINE,
+  APPROVAL_WHO_LINE,
   ASSESSMENT_CERTAINTY_LINE,
   COHORT_LENGTH,
   COHORT_LENGTH_ADJ,
   COHORT_TOTAL_CENTS,
   COHORT_WEEKS,
   GROUP_MAX_PLAYERS,
-  PLACEMENT_LINE,
   RIGHT_GROUP_PROMISE,
   RIGHT_GROUP_PROMISE_SHORT,
   CLASS_LINE,
@@ -78,7 +78,7 @@ import AboutPage from "../app/about/page";
 // The home page's hero imports its player as a PNG; the stub goes first so the page renders here.
 import "./stub-static-images";
 import HomePage from "../app/page";
-import { COOLING_OFF_DAYS } from "../content/policies";
+import { CANCELLATION_LINE, COOLING_OFF_DAYS } from "../content/policies";
 import { TIMES_TO_BE_ANNOUNCED, groupStatus } from "../lib/programCatalog";
 import { blockFacts } from "../lib/groupBlocks";
 import type { Cohort } from "../types/cohort";
@@ -137,15 +137,24 @@ check(
 );
 check("High Performance joins by the quiz and our coaches' approval, no assessment", APPROVAL_LINE === "Take the 2-minute quiz and our coaches approve each spot. No assessment needed.");
 check("the same fact beside an Ask to join button: what asking is, who decides, no assessment", APPROVAL_ASK_LINE === "Ask to join: it is the 2-minute quiz, and our coaches approve each spot. No assessment needed.");
+// Backlog #76: Youth Bootcamps' paragraph said it until then ("the competitive track for players who compete, or are training to").
+check("who that group is for, said before it", APPROVAL_WHO_LINE === "For players who compete, or are training to.");
 check(
   "the assessment line: optional, the $20 mechanic spelled out (voice.md rule 2)",
   ASSESSMENT_CERTAINTY_LINE.includes("optional") &&
     ASSESSMENT_CERTAINTY_LINE.includes("$20") &&
     ASSESSMENT_CERTAINTY_LINE.includes("if you enroll in a program afterward that $20 comes off the price")
 );
-check("the placement line names the week-one check, and no assessment", PLACEMENT_LINE.includes("confirms your level on court in week one") && !/assessment/i.test(PLACEMENT_LINE));
-check("both scheduled programs end their description on it", [youth, adults].every((p) => p.longDescription.endsWith(PLACEMENT_LINE)));
-const LINES = [RIGHT_GROUP_PROMISE, RIGHT_GROUP_PROMISE_SHORT, APPROVAL_LINE, APPROVAL_ASK_LINE, ASSESSMENT_CERTAINTY_LINE, PLACEMENT_LINE];
+// Re-pinned for backlog #76: the paragraph ended on "Pick the group that fits
+// your age and level, and your coach confirms your level on court in week
+// one." The page says it once now, and not there: "Good to know" and the
+// levels block name the week-one check (both pinned below), the line over
+// the cards says how to pick.
+check(
+  "the week-one check is not in either scheduled program's paragraph, and neither is the assessment: Good to know says both, once",
+  [youth, adults].every((p) => !/week one|assessment|confirms/i.test(p.longDescription))
+);
+const LINES = [RIGHT_GROUP_PROMISE, RIGHT_GROUP_PROMISE_SHORT, APPROVAL_LINE, APPROVAL_WHO_LINE, APPROVAL_ASK_LINE, ASSESSMENT_CERTAINTY_LINE, CANCELLATION_LINE];
 check("no banned shorthand or step words: credited, required, must", LINES.every((l) => !/\b(credited|required|must)\b/i.test(l)));
 check("no exclamation marks, no intensifiers", LINES.every((l) => !l.includes("!") && !/\b(really|truly|actually|very|super)\b/i.test(l)));
 
@@ -243,9 +252,20 @@ check("week one: the coach confirms the level, then the promise in full", gtk.in
 // The row names the group in full, never the tier (voice.md keeps the two
 // apart): the design's shorter heading would read as the High Performance
 // level, which the strip and the Level dropdown on the same page also name.
-check("High Performance by approval only when asked, named as the group, never the tier: asking is the quiz, our coaches approve, no assessment", gtk.includes(`>${APPROVAL_ASK_LINE}</p>`) && !gtk.includes(">High Performance is by approval") && !gtkPlain.includes("High Performance") && !/High Performance tier/i.test(gtk));
+// Re-pinned for backlog #76: the row opens on who the group is for.
+check("High Performance by approval only when asked, named as the group, never the tier: who it is for, then asking is the quiz, our coaches approve, no assessment", gtk.includes(`>${APPROVAL_WHO_LINE} ${APPROVAL_ASK_LINE}</p>`) && !gtk.includes(">High Performance is by approval") && !gtkPlain.includes("High Performance") && !gtkPlain.includes(APPROVAL_WHO_LINE) && !/High Performance tier/i.test(gtk));
 check("the optional assessment: certainty first, the mechanic, the exact label", gtk.includes(`>${ASSESSMENT_CERTAINTY_LINE}</p>`) && /<a [^>]*href="\/assessment\/book"[^>]*>Book Your Assessment<span aria-hidden="true"[^>]*>→<\/span><\/a>/.test(gtk));
-check("cancellations and make-ups: the way to the Program Policies, and no terms of its own", /<a [^>]*href="\/legal\/refund-policy"[^>]*>Program Policies<span aria-hidden="true"[^>]*>→<\/span><\/a>/.test(gtk) && !/\b(days?|fee|percent|%)\b/i.test(gtk.slice(at(gtk, ">Cancellations and make-ups</h3>"))));
+// Re-pinned for backlog #76: the row had the link and no terms of its own. It
+// says the policies' two rules in one sentence now, the days read from the
+// setting (test-groups-first.ts checks each against the policy page), still
+// with no fee and no percentage.
+const cancellations = gtk.slice(at(gtk, ">Cancellations and make-ups</h3>"));
+check(
+  "cancellations and make-ups: the policies' rules in one sentence, no fee and no percentage, then the way to the Program Policies",
+  cancellations.includes(`>${CANCELLATION_LINE.replace(/'/g, "&#x27;")}</p>`) &&
+    /<\/p><p><a [^>]*href="\/legal\/refund-policy"[^>]*>Program Policies<span aria-hidden="true"[^>]*>→<\/span><\/a>/.test(cancellations) &&
+    !/\b(fee|percent)\b|%/i.test(CANCELLATION_LINE)
+);
 check("two links, neither a lime primary button", count(gtk, "<a ") === 2 && !/<a [^>]*bg-\[#B4E655\]/.test(gtk));
 check("the icons are decoration", count(gtk, "<svg") === 4 && count(gtk, '<svg aria-hidden="true" focusable="false"') === 4);
 
@@ -571,12 +591,13 @@ for (const p of [youth, adults]) {
   // Re-pinned for backlog #111 (fix round): "Each group below shows its dates
   // and class times." gained "once our coaches set them", so it stays true
   // above a card that reads "Dates coming soon".
+  // Re-pinned for backlog #76: it is its first two sentences. What followed,
+  // how the groups go, their dates and the week-one line, is on the cards
+  // under it and under "Good to know".
   check(
-    `${p.id}: the long description opens on how a class runs, then the cohort, then its groups by ${p === youth ? "age and level" : "level"}, with no day, and still ends on the week-one line`,
-    p.longDescription.startsWith(`${CLASS_LINE} Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. The groups go by `) &&
-      p.longDescription.includes("Each group below shows its dates and class times once our coaches set them. ") &&
-      !p.longDescription.includes(days) &&
-      p.longDescription.endsWith(PLACEMENT_LINE),
+    `${p.id}: the long description is how a class runs, then the cohort, and nothing more; it names no day`,
+    p.longDescription === `${CLASS_LINE} Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.` &&
+      !p.longDescription.includes(days),
     p.longDescription
   );
   check(`${p.id}: the search line says group bootcamps, tennis and fitness in every class`, (p.metaDescription ?? "").includes(CLASS_IDEA) && /group bootcamps/.test(p.metaDescription ?? ""), p.metaDescription);
@@ -619,10 +640,12 @@ for (const p of [youth, adults]) {
 // Re-pinned for backlog #85 (safety review): the paragraph listed three
 // groups under a heading that counts the cards, "Four groups" with a block
 // off the planned lineup. It says how the groups go and names none.
+// Re-pinned for backlog #76: the paragraph says nothing of the groups now.
+// The line under the title and the levels note say how they go; the cards
+// say the rest.
 check(
-  "Youth Bootcamps says how its groups go, names no list of them, and keeps its week-one line in the list",
-  youth.longDescription.includes("The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to.") &&
-    !/Junior Bootcamp|Youth Bootcamp|ages [0-9]/.test(youth.longDescription) &&
+  "Youth Bootcamps says how its groups go under its title and in its levels note, names no list of them, and keeps its week-one line in the list",
+  !/Junior Bootcamp|Youth Bootcamp|ages [0-9]|by age and level/.test(youth.longDescription) &&
     youth.description.endsWith("groups for ages 7–17, by age and level.") &&
     (youth.levelNote ?? "").startsWith("Groups by age and level") &&
     youth.includes?.[5] === "One level per group, confirmed on court in week one"
@@ -632,8 +655,10 @@ check(
   // names no list or span of levels (it named the lineup's three), and the
   // note under the tags is gone: the tags, read from the cards, name the
   // levels. Checked against the cards' own tags in test-signup-leftovers.ts.
-  "Adult Bootcamps keeps its levels and ages, and the coach's corrections in the list",
-  adults.longDescription.includes("The groups go by level. Players 16 and up are welcome.") &&
+  // Re-pinned for backlog #76: "The groups go by level. Players 16 and up are
+  // welcome." left the paragraph; the line under the title says both.
+  "Adult Bootcamps says its levels and ages under its title, and the coach's corrections in the list",
+  !/by level|16 and up/.test(adults.longDescription) &&
     !TIERS.some((t) => adults.longDescription.includes(t.name)) &&
     adults.description.endsWith("groups by level for adults and players 16 and up.") &&
     adults.levelNote === undefined &&

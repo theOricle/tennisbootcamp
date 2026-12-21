@@ -4,14 +4,18 @@ import { startTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { buttonClass } from "@/components/ui/Button";
+import { useErrorReport } from "@/lib/browserErrorReport";
 
 export default function Error({
+  error,
   reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
 }) {
   const router = useRouter();
+  // One report to the error log each time this screen shows (backlog #117).
+  useErrorReport(error, "page");
   // "Try again" asks the server for the page again, then clears the error,
   // in one transition (backlog #103). reset() alone redraws the page from
   // what the browser already holds, so a server read that failed (Supabase

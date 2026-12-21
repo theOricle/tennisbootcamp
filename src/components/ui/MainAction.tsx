@@ -55,7 +55,7 @@ export const SIDE_LINE_LINK = `${LIME_LINK_TEXT} ${PADDED_INLINE_LINK}`;
  */
 export function QuizSideLine({
   source,
-  quizHref = "/intake",
+  quizHref,
   className = "",
 }: {
   /** Analytics source for the quiz link, e.g. "hero". */
@@ -64,26 +64,38 @@ export function QuizSideLine({
   quizHref?: string;
   className?: string;
 }) {
+  return (
+    <p className={`text-sm text-white/70 ${className}`.trim()}>
+      <QuizSideText source={source} quizHref={quizHref} />
+    </p>
+  );
+}
+
+/**
+ * The side line's words with no paragraph of their own, for a line that says
+ * something first: the one above a program page's cards on a phone ("Pick a
+ * group by age and level. Not sure which group? Take the 2-minute quiz",
+ * backlog #76).
+ */
+export function QuizSideText({ source, quizHref = "/intake" }: { source: string; quizHref?: string }) {
   const link = (
     <TrackedLink href={quizHref} track="quiz" source={source} className={SIDE_LINE_LINK}>
       {QUIZ_CTA_LABEL}
     </TrackedLink>
   );
   return (
-    <p className={`text-sm text-white/70 ${className}`.trim()}>
-      <QuizSwap
-        guest={
-          <>
-            {QUIZ_SIDE_LEAD} {link}
-          </>
-        }
-        taken={
-          <>
-            {QUIZ_TAKEN_LEAD} {link}
-          </>
-        }
-      />
-    </p>
+    <QuizSwap
+      guest={
+        <>
+          {QUIZ_SIDE_LEAD} {link}
+        </>
+      }
+      taken={
+        <>
+          {QUIZ_TAKEN_LEAD} {link}
+        </>
+      }
+    />
   );
 }
 
