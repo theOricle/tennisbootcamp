@@ -399,8 +399,8 @@ console.log("9. One dropdown on the public pages: the text field's box, with a d
     box.props.onChange?.({ target: { value: "advanced" } } as ChangeEvent<HTMLSelectElement, HTMLSelectElement>);
     return /<select id="level"/.test(shown) && count(shown, "<option ") === 3 && count(shown, 'selected=""') === 1 && shown.includes('<option value="novice" selected="">') && picked.join() === "advanced";
   });
-  const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/"));
-  check("no public page draws one of its own (the account's player editor and the coach's pages keep theirs)", () =>
+  const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/") && !f.startsWith("src/components/admin/"));
+  check("no public page draws one of its own (the account's player editor and the coach's pages and their components keep theirs)", () =>
     outside.join() === "src/app/profile/PlayerEditor.tsx,src/components/ui/Select.tsx", () => outside.join(", "));
 }
 
