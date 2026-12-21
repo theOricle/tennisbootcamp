@@ -28,13 +28,16 @@ type TrackedButtonProps = ComponentProps<typeof Button> & {
 /**
  * A Button link that reports its click with a source tag (audit L13), so a
  * server page can carry a tracked CTA without becoming a client component.
+ * A quiz button keeps its words on one line, so "2-minute" never breaks after
+ * its hyphen (backlog #80), as the side line's link already does.
  */
-export function TrackedButton({ track, source, onClick, quizAware, href, children, ...props }: TrackedButtonProps) {
+export function TrackedButton({ track, source, onClick, quizAware, href, className = "", children, ...props }: TrackedButtonProps) {
   const quiz = useQuizStatus();
   const swap = track === "quiz" && quizAware !== false && quiz.state === "taken";
   return (
     <Button
       {...props}
+      className={track === "quiz" ? `whitespace-nowrap ${className}`.trim() : className}
       href={swap ? quiz.next.href : href}
       onClick={(e) => {
         if (track === "quiz") trackQuizCtaClick(swap ? `${source}-taken` : source);

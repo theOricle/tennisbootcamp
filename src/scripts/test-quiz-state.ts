@@ -442,9 +442,12 @@ const login = read("src/app/login/page.tsx");
 // lost the one line saying it exists. Signed out, every visitor now reads it,
 // flag or no flag, under "New here? Take the 2-minute quiz →"; signed in, the
 // account decides, as it did through QuizSwap. Sign-in itself is untouched.
+// Re-pinned for backlog #80: both links end a sentence, so they wear the side
+// line's link (44px by padding, on the sentence's own line), where a
+// standalone link's 44px box had pushed the words around it apart.
 {
-  const quizLine = /\{showQuizLine && \(\s*<p[^>]*>\s*New here\?\{" "\}\s*<Link href="\/intake" className=\{linkClass\}>\s*Take the 2-minute quiz →/;
-  const accountHint = /\{showAccountHint && \(\s*<p[^>]*>\s*Took the quiz already\? An account was created for your email\. Never set a\s+password\?\{" "\}\s*<Link href="\/auth\/forgot-password" className=\{linkClass\}>\s*Send yourself a link →/;
+  const quizLine = /\{showQuizLine && \(\s*<p[^>]*>\s*New here\?\{" "\}\s*<Link href="\/intake" className=\{SIDE_LINE_LINK\}>\s*Take the 2-minute quiz →/;
+  const accountHint = /\{showAccountHint && \(\s*<p[^>]*>\s*Took the quiz already\? An account was created for your email\. Never set a\s+password\?\{" "\}\s*<Link href="\/auth\/forgot-password" className=\{SIDE_LINE_LINK\}>\s*Send yourself a link →/;
   check(
     "login: both lines, words unchanged, each behind its own rule from the one quiz view; New here? first, the hint under it",
     login.includes("const quiz = useQuizStatus();") &&

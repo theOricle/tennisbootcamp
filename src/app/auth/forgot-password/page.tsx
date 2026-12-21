@@ -40,7 +40,7 @@ export default function ForgotPasswordPage() {
       if (!res.ok) throw new Error();
       setSent(true);
     } catch {
-      setError("Something went wrong — please try again or email info@tennisbootcamp.ca");
+      setError("Couldn't send your reset link. Try again, or email info@tennisbootcamp.ca.");
     } finally {
       setLoading(false);
     }
@@ -86,7 +86,6 @@ export default function ForgotPasswordPage() {
             onSubmit={handleSubmit}
             className="space-y-5 rounded-3xl border border-white/10 bg-white/5 p-8"
           >
-            {bot.field}
             <div className="grid gap-1.5">
               <label htmlFor="fp-email" className={LABEL_CLASS}>Email</label>
               <input
@@ -126,6 +125,11 @@ export default function ForgotPasswordPage() {
                 ← Back to sign in
               </Link>
             </p>
+
+            {/* Last, not first: space-y-5 sets a gap above every child after
+                the first, and the hidden field in front of "Email" took the
+                first place, so the card opened 20px too low. */}
+            {bot.field}
           </form>
         )}
       </div>
