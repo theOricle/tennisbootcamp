@@ -240,6 +240,35 @@ export async function readInvitesWithReservedCredit(inviteIds: readonly string[]
 }
 
 /**
+ * The $20 one invitation's own hold names, or null: a hold tied to the
+ * invitation that is live, or that became its paid seat. A hold that lapsed
+ * names nothing. Null when holds are not set up or the read fails. Never
+ * throws.
+ */
+export async function readInviteHoldCredit(inviteId: string): Promise<string | null> {
+  if (!configured() || !inviteId) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, status, expires_at, credit_booking_id, invite_id")
+      .eq("invite_id", inviteId)
+      .not("credit_booking_id", "is", null);
+    if (error) {
+      logFailure("Reserved credits read", error);
+      return null;
+    }
+    const now = new Date();
+    const hold = ((data as Pick<SeatHold, "status" | "expires_at" | "credit_booking_id" | "invite_id">[] | null) ?? []).find(
+      (h) => h.invite_id === inviteId && (h.status === "paid" || holdIsLive(h, now))
+    );
+    return hold?.credit_booking_id ?? null;
+  } catch (err) {
+    console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/**
  * The paid seats whose price took this $20 off (fix round 110b): the holds
  * that became paid seats and name the booking, oldest first. A card payment's
  * hold and an e-transfer's both keep the booking they reserved once they are

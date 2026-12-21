@@ -430,6 +430,70 @@ async function main() {
     check("the table holds the case itself: the first child kept the lower amount on a second $20, many times", moved >= 20, moved);
     console.log(`A $20 that stops counting between two sign-ups: ${households} households, ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
+    // Both children sign up first, and then a $20 is withdrawn. Only the
+    // child it was for changes amount: a $20 named by the other child's live
+    // hold stays with that hold, and a spare one, if any is left, goes to
+    // the child whose $20 went.
+    {
+      let after = 0;
+      let kept = 0;
+      let spared = 0;
+      const startedAfter = Date.now();
+      for (const [way, lapse] of Object.entries(ways)) {
+        for (const layout of [1, 2, 3].flatMap(names)) {
+          for (const order of [[0, 1], [1, 0]]) {
+            for (const whose of [0, 1]) {
+              const credits = layout.map((k) => (k === "first" ? PIDS[order[0]] : k === "second" ? PIDS[order[1]] : null));
+              const child = PIDS[order[whose]];
+              const other = PIDS[order[1 - whose]];
+              const name = `both signed up, then the ${whose === 0 ? "first" : "second"} child's $20 ${way}: ${NAMES[order[0]]} then ${NAMES[order[1]]}; $20s naming [${layout.map((k) => k ?? "nobody").join(", ")}]`;
+              household(2, credits);
+              await signUp(`${name}; first sign-up`, [order[0]]);
+              await signUp(`${name}; second sign-up`, [order[1]]);
+              const { bookingId } = heldCredit(child);
+              if (!bookingId) continue; // that child had no $20 off: nothing to withdraw
+              const otherBefore = dueOf(other);
+              await lapse(bookingId);
+              reweigh(child);
+              check(`${name}: by the plain rule the other child's amount is as it was`, dueOf(other) === otherBefore);
+              if (otherBefore === PRICE - 2000) kept++;
+              if (dueOf(child) === PRICE - 2000) spared++;
+              await rowsAgree(`${name}; after the $20 went`);
+              // The coach marks both paid, the other child first: each receipt states that child's amount.
+              await markPaid(`${name}; after`, other);
+              await markPaid(`${name}; after`, child);
+              check(`${name}: the $20 that went is never marked used`, rowsOf("assessment_bookings").find((b) => b.id === bookingId)?.credit_status === "unused");
+              after++;
+            }
+          }
+        }
+      }
+      check("the table holds the case itself: the other child kept a $20 off through a sibling's withdrawal, and a spare $20 went to the child who lost one", kept >= 20 && spared >= 20, { kept, spared });
+      console.log(`Both signed up, then a $20 withdrawn: ${after} households, ${((Date.now() - startedAfter) / 1000).toFixed(1)}s`);
+    }
+
+    // Only a live hold keeps its $20. Both signed up, the first child's $20
+    // is withdrawn and the second child's hold has lapsed: that hold names
+    // nothing, so the one $20 left goes to the earliest child, once.
+    {
+      household(2, [null, null]);
+      await signUp("a lapsed hold of one's own; Ana", [0]);
+      await signUp("a lapsed hold of one's own; Ben", [1]);
+      const ana = heldCredit("p1");
+      const ben = heldCredit("p2");
+      check("a lapsed hold of one's own: each hold names its own $20", Boolean(ana.bookingId) && Boolean(ben.bookingId) && ana.bookingId !== ben.bookingId, { ana: ana.bookingId, ben: ben.bookingId });
+      if (ana.bookingId) await ways["marked unpaid by the coach"](ana.bookingId);
+      if (ben.hold) ben.hold.expires_at = new Date(Date.now() - 60_000).toISOString();
+      // The plain rule: the $20 Ben's lapsed hold named is free again, and the earliest child is weighed first.
+      const freed = book.took.get("p2");
+      if (freed) book.free.push(freed);
+      book.took.set("p2", null);
+      reweigh("p1");
+      take("p2");
+      check("a lapsed hold of one's own: by the plain rule the one $20 left is the earlier child's", dueOf("p1") === PRICE - 2000 && dueOf("p2") === PRICE);
+      await rowsAgree("a lapsed hold of one's own; after");
+    }
+
     // The named case, by its figures: two $20s that name nobody.
     for (const [way, lapse] of Object.entries(ways)) {
       household(2, [null, null]);

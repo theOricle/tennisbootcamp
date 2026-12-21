@@ -42,6 +42,7 @@ import {
   markInviteHoldPaid,
   readHeldDetail,
   readPaidCreditUses,
+  readInviteHoldCredit,
   readInvitesWithReservedCredit,
   readReservedCredits,
   reholdInvite,
@@ -1081,12 +1082,28 @@ async function inviteCredit(
     exceptInviteIds: [...weighed.map((i) => i.id), ...(invite.id ? [invite.id] : [])],
     ...(opts.exceptSeats ? { exceptSeats: opts.exceptSeats } : {}),
   });
+  const claimed = [...(opts.claimed ?? []), ...reserved];
+  // A $20 named by a live hold stays with that hold. This invitation's own
+  // hold (held, or just marked paid) names one too: the invitations ahead
+  // are weighed without it, and only then this one, with what they left and
+  // its own. Weighed in one pass, an earlier child whose own $20 had been
+  // withdrawn after both signed up took the later child's, and the later
+  // child's amount went up from what their agreement said. So a $20
+  // withdrawn after sign-up changes only the amount of the child it was for.
+  const ownHeld = weighed.length > 0 && invite.id ? await readInviteHoldCredit(invite.id) : null;
+  const before = weighed.length > 0
+    ? await creditsForSeats({
+        accountId,
+        seats: weighed.map((i) => i.participant_id ?? null),
+        claimed: [...claimed, ...(ownHeld ? [ownHeld] : [])],
+      })
+    : [];
   const credits = await creditsForSeats({
     accountId,
-    seats: [...weighed.map((i) => i.participant_id ?? null), own],
-    claimed: [...(opts.claimed ?? []), ...reserved],
+    seats: [own],
+    claimed: [...claimed, ...before.flatMap((credit) => (credit ? [credit.bookingId] : []))],
   });
-  return credits[credits.length - 1] ?? null;
+  return credits[0] ?? null;
 }
 
 /**

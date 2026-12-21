@@ -558,7 +558,10 @@ sections.push(function point2() {
     const actions = read("src/lib/cohortActions.ts");
     // Backlog #87: the four ask through one helper, inviteCredit, which puts
     // an account's $20 on one of its open invitations and then asks the rule.
-    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await etransferSeatCredit\(/g) ?? []).length === 3 && actions.includes("return inviteCredit(invite, {") && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 1);
+    // It asks twice, both inside inviteCredit: once for the invitations weighed
+    // ahead (with the $20 this one's own live hold names kept out of their
+    // reach), then for this one.
+    check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await etransferSeatCredit\(/g) ?? []).length === 3 && actions.includes("return inviteCredit(invite, {") && (actions.match(/await creditsForSeats\(\{/g) ?? []).length === 2);
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
     check("…and mark-paid by the same invite", actions.includes("settleEtransferEnrollment(cohortId, invite)") && actions.includes("const credit = await inviteCredit(invite);"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
