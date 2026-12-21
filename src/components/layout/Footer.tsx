@@ -15,8 +15,8 @@ const COLUMN_HEADING = "text-xs font-semibold uppercase tracking-[0.12em] text-w
 
 /**
  * Site footer (audit M11, L6; owner-approved design, 2026-11-17). On top,
- * the one newsletter line every page shares, with an id a "Notify me" button
- * can point at; it records the page it sits on as the signup's source
+ * the one newsletter line the public pages share, with an id a "Notify me"
+ * button can point at; it records the page it sits on as the signup's source
  * (FooterNewsletter). Then the columns: the logo and tagline, the site links
  * (Locations and Assessment live here now), the policies, and a mailto
  * contact, inside one footer <nav>. Then the copyright and the credit line.
@@ -31,8 +31,10 @@ export function Footer() {
     <footer className="border-t border-white/10">
       <Container>
         {/* Not on a signed-in page (backlog #105): a family that has an
-            account is not asked for its email again. The line draws its own
-            box, so a page without it carries no empty band or anchor. */}
+            account is not asked for its email again. Nor under the quiz or
+            the booking form (backlog #80), which ask for it themselves. The
+            line draws its own box, so a page without it carries no empty
+            band or anchor. */}
         <FooterNewsletter
           id={NEWSLETTER_ANCHOR}
           className="scroll-mt-24 border-b border-white/10 py-6 md:py-7 [body:has([data-page-newsletter])_&]:hidden"

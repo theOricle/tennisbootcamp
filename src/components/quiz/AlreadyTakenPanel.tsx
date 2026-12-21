@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { useFocusOnMount } from "@/lib/useFocusOnChange";
 import { ADD_PLAYER_LABEL, RETAKE_QUIZ_LABEL } from "@/lib/quizStatus";
 import { accountOpenCards, cardTakesEnrollment, type AgePlayer, type GroupCard } from "@/lib/groupBlocks";
+import { NEWSLETTER_ANCHOR } from "@/content/site";
 import { buttonClass } from "@/components/ui/Button";
 import { TextLink } from "@/components/ui/TextLink";
 import { TrackedButton } from "@/components/ui/TrackedButton";
@@ -34,6 +35,9 @@ import { OPEN_GROUPS_HEADING, OpenGroupsList } from "@/components/sections/OpenG
 
 /** The wizard card's chrome, as the quiz's result screens draw it: flat on phones (audit L10). */
 const PANEL_CARD = "md:rounded-3xl md:border md:border-white/10 md:bg-white/5 md:p-8";
+
+/** Where a full group's "Notify me" goes: no newsletter line shows under the quiz (backlog #80), so the one on /programs. */
+const NOTIFY_HREF = `/programs#${NEWSLETTER_ANCHOR}`;
 
 /** The two paths, when a listed group takes enrollment: pick one and enroll now (its card's button), or let our coaches place the player from the quiz. */
 export function twoPathsLine(whom: string): string {
@@ -113,7 +117,7 @@ export function AlreadyTakenPanel({
               <h2 id="open-groups" className="text-lg font-semibold tracking-tight text-white">
                 {OPEN_GROUPS_HEADING}
               </h2>
-              <OpenGroupsList cards={open} className="mt-3" />
+              <OpenGroupsList cards={open} className="mt-3" notifyHref={NOTIFY_HREF} />
             </section>
             {actions}
           </>

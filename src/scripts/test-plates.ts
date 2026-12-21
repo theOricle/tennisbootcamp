@@ -323,7 +323,8 @@ console.log("Surfaces");
 // and the page hero; the plates stay on the dashboard strip, the admin marks
 // and the OG card.
 const detail = read("src/app/programs/[slug]/page.tsx");
-check("detail page hero is the program's photo, 16:10, in a figure, no plate", detail.includes('from "next/image"') && detail.includes("aspect-[16/10]") && detail.includes("<figure") && !detail.includes("<ProgramPlate"));
+// Re-pinned for backlog #76: the hero was 16:10 at every width; it is 2:1 on a phone and as tall as the text beside it from md.
+check("detail page hero is the program's photo in a figure, 2:1 on a phone and with no height of its own from md, no plate", detail.includes('from "next/image"') && /<figure className="[^"]*\baspect-\[2\/1\] [^"]*\bmd:aspect-auto\b/.test(detail) && !detail.includes("<ProgramPlate"));
 const card = read("src/components/sections/ProgramCard.tsx");
 check("program card draws the photo through next/image, 16:10, no plate", card.includes('from "next/image"') && card.includes("aspect-[16/10]") && !card.includes("<ProgramPlate"));
 check("program card draws nothing over the photo but the chip", !card.includes("bg-gradient-to-t"));

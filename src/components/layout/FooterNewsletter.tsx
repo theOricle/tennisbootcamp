@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { EmailCapture } from "@/components/sections/EmailCapture";
-import { isPrivateAreaPath } from "@/lib/mainAction";
+import { isEmailFormPath, isPrivateAreaPath } from "@/lib/mainAction";
 import { footerNewsletterSource } from "@/lib/newsletterSource";
 
 /**
@@ -18,6 +18,9 @@ export function FooterNewsletter({ id, className }: { id?: string; className?: s
   // The signed-in pages (dashboard, profile, sign-up, admin) carry no
   // newsletter line (backlog #105): the rule reads the path only.
   if (isPrivateAreaPath(pathname)) return null;
+  // Nor do the quiz and the booking form (backlog #80): each asks for an
+  // email itself, so a second email box would sit right under its last field.
+  if (isEmailFormPath(pathname)) return null;
   return (
     <div id={id} className={className}>
       <EmailCapture variant="line" source={footerNewsletterSource(pathname)} />

@@ -97,6 +97,20 @@ export function joinBarAllowedOn(pathname: string): boolean {
   return !onAnyPrefix(pathname, JOIN_BAR_HIDDEN_PREFIXES);
 }
 
+/**
+ * The quiz and the assessment booking form: long forms that ask for the
+ * visitor's email themselves. The footer's newsletter line does not show under
+ * them (backlog #80), where a second email box reads as part of the form; the
+ * sign-in pages keep it. A list of its own: these pages are public, and the
+ * list above also takes the main button off the header.
+ */
+export const EMAIL_FORM_PREFIXES = ["/intake", "/assessment/book"] as const;
+
+/** True on one of those forms. An unknown path (null) is not one, so it keeps the line. */
+export function isEmailFormPath(pathname: string | null | undefined): boolean {
+  return pathname ? onAnyPrefix(pathname, EMAIL_FORM_PREFIXES) : false;
+}
+
 /** Scroll distance before the bar may appear, so it never covers a first paint. */
 export const JOIN_BAR_MIN_SCROLL = 64;
 
