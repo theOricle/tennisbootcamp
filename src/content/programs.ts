@@ -169,8 +169,14 @@ export const APPROVAL_LINE =
   "Take the 2-minute quiz and our coaches approve each spot. No assessment needed.";
 
 /**
- * The same fact under "Good to know", beside a card whose button reads "Ask
- * to join": what asking is, who decides, and that no assessment is needed.
+ * Who the by-approval group (High Performance) is for, at the start of its row
+ * under "Good to know". Youth Bootcamps' paragraph said it until backlog #76.
+ */
+export const APPROVAL_WHO_LINE = "For players who compete, or are training to.";
+
+/**
+ * Then how it is joined, beside a card whose button reads "Ask to join": what
+ * asking is, who decides, and that no assessment is needed.
  */
 export const APPROVAL_ASK_LINE =
   "Ask to join: it is the 2-minute quiz, and our coaches approve each spot. No assessment needed.";
@@ -178,11 +184,6 @@ export const APPROVAL_ASK_LINE =
 /** The optional assessment, for certainty before paying, with its mechanic spelled out (voice.md rule 2). */
 export const ASSESSMENT_CERTAINTY_LINE =
   "The assessment is optional: 20 minutes on court for $20, and if you enroll in a program afterward that $20 comes off the price.";
-
-// The last line of a scheduled program's description: pick, then the
-// week-one check. The assessment is offered on the page, never required.
-export const PLACEMENT_LINE =
-  "Pick the group that fits your age and level, and your coach confirms your level on court in week one.";
 
 // ─── What a class is (owner, 2026-11-16 and 2026-11-17) ──────────────────────
 // Every group is a group bootcamp: tennis and fitness built for tennis in
@@ -194,6 +195,15 @@ export const PLACEMENT_LINE =
 /** How a class runs, in one sentence: the bootcamp programs' long descriptions open with it. */
 export const CLASS_LINE =
   "In every class, players rotate between tennis drills and fitness drills built for tennis, then finish with point play.";
+
+/**
+ * The bootcamp programs' long description, the same on both: what happens in
+ * a class, then the one group for the whole cohort, and nothing else (backlog
+ * #76). Who each group is for, its dates, times and place are on the cards
+ * right under it, and the week-one level check is under "Good to know".
+ */
+const BOOTCAMP_LONG_DESCRIPTION =
+  CLASS_LINE + ` Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`;
 
 /**
  * What a bootcamp includes, on both bootcamp programs' lists: one group for
@@ -427,13 +437,7 @@ export const programs: Program[] = [
     description: "Tennis and fitness in every class: groups for ages 7–17, by age and level.",
     metaDescription:
       `Youth group bootcamps in Toronto, ages 7–17: tennis and fitness in every class, in groups by age and level. ${PRICE_SUMMARY}.`,
-    longDescription:
-      `${CLASS_LINE} ` +
-      `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
-      // No list of the groups (backlog #85, safety review): a block off the
-      // planned lineup adds a card, and the heading over the cards counts it.
-      "The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times once our coaches set them. " +
-      PLACEMENT_LINE,
+    longDescription: BOOTCAMP_LONG_DESCRIPTION,
     type: "Group bootcamp",
     comingSoon: false,
     ctaText: "View Program",
@@ -443,6 +447,7 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A young player in a cap steps into a forehand on an outdoor hard court.",
+      crop: "object-[68%_50%]",
     },
     plate: "youth-programs",
     plateAlt:
@@ -471,13 +476,7 @@ export const programs: Program[] = [
     description: "Tennis and fitness in every class: groups by level for adults and players 16 and up.",
     metaDescription:
       `Adult group bootcamps in Toronto, 16 and up: tennis and fitness in every class, in groups by level. ${PRICE_SUMMARY}.`,
-    longDescription:
-      `${CLASS_LINE} ` +
-      `Each cohort is a fixed group that trains together for ${COHORT_LENGTH}. ` +
-      // No list and no span of levels (backlog #88): the "Levels in this
-      // program" block names the levels its groups carry, read from the cards.
-      "The groups go by level. Players 16 and up are welcome. Each group below shows its dates and class times once our coaches set them. " +
-      PLACEMENT_LINE,
+    longDescription: BOOTCAMP_LONG_DESCRIPTION,
     type: "Group bootcamp",
     comingSoon: false,
     ctaText: "View Program",
@@ -487,6 +486,7 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A woman leaps into a forehand on a blue hard court, racket drawn back.",
+      crop: "object-[37%_50%]",
     },
     plate: "bootcamps",
     plateAlt:
@@ -528,6 +528,10 @@ export const programs: Program[] = [
       width: 1600,
       height: 1000,
       alt: "A coach at the net feeds balls from a cart to a player on the far side of the court.",
+      // Both people; from lg, beside a signed-in holder's taller price box,
+      // the frame is too narrow for two, so it holds the coach.
+      crop: "object-[34%_0%] lg:group-has-[[data-viewer-panel]]/hero:object-[58%_0%]",
+      pair: true,
     },
     plate: "court",
     plateAlt: "Court diagram: a cross-court rally.",
@@ -538,7 +542,7 @@ export const programs: Program[] = [
     schedule: "By arrangement",
     currency: "CAD",
     ageGroup: ageBandsLabel(ANY_AGE_BANDS),
-    priceLine: `${PRIVATE_LESSONS_PRICE}. Email us, and we'll come back to you with times and a rate.`,
+    priceLine: `${PRIVATE_LESSONS_PRICE}. Email us, and we'll come back to you with times, a place and a rate.`,
   },
   {
     // High Performance became a group inside Youth Bootcamps (owner,

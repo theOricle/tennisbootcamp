@@ -105,19 +105,24 @@ const walk = (dir: string): string[] =>
   );
 
 // ─── 1. The newsletter line ──────────────────────────────────────────────────
-console.log("1. No newsletter line on signed-in pages; public pages keep it");
+console.log("1. No newsletter line on signed-in pages, or under a form that asks for an email; other public pages keep it");
 {
   const footerLine = (pathname: string | null) =>
     renderToStaticMarkup(
       createElement(PathnameContext.Provider, { value: pathname }, createElement(FooterNewsletter, { id: NEWSLETTER_ANCHOR, className: "line" }))
     );
   const signedIn = ["/dashboard", "/dashboard/", "/profile", "/enroll/youth-programs-winter-2027-01-16", "/enroll/abc/confirmed", "/admin", "/admin/cohorts", "/admin/cohorts/abc", "/admin/players"];
-  const open = ["/", "/programs", "/programs/youth-programs", "/about", "/assessment", "/assessment/book", "/intake", "/locations", "/login", "/legal/refund-policy", "/events"];
+  const open = ["/", "/programs", "/programs/youth-programs", "/about", "/assessment", "/locations", "/login", "/legal/refund-policy", "/events"];
+  // Re-pinned for backlog #80: the quiz and the booking form are public, and
+  // kept the line until now. Each asks for the visitor's email itself, so
+  // neither carries a second email box under its last field.
+  const emailForms = ["/intake", "/assessment/book"];
   check("the signed-in areas are the dashboard, the profile, enrolling and the admin", () => [...PRIVATE_AREA_PREFIXES].sort().join("|") === "/admin|/dashboard|/enroll|/profile");
   check("every signed-in path is read as one, with a trailing slash or a query", () => signedIn.every(isPrivateAreaPath) && isPrivateAreaPath("/dashboard?x=1") && isPrivateAreaPath("/profile#players"), () => signedIn.filter((p) => !isPrivateAreaPath(p)).join());
-  check("no public path is, nor a look-alike, nor an unknown path", () => open.every((p) => !isPrivateAreaPath(p)) && !isPrivateAreaPath("/dashboards") && !isPrivateAreaPath("/administrator") && !isPrivateAreaPath("/programs/enroll") && !isPrivateAreaPath(null) && !isPrivateAreaPath(""), () => open.filter(isPrivateAreaPath).join());
+  check("no public path is, nor a look-alike, nor an unknown path", () => [...open, ...emailForms].every((p) => !isPrivateAreaPath(p)) && !isPrivateAreaPath("/dashboards") && !isPrivateAreaPath("/administrator") && !isPrivateAreaPath("/programs/enroll") && !isPrivateAreaPath(null) && !isPrivateAreaPath(""), () => [...open, ...emailForms].filter(isPrivateAreaPath).join());
   check("rendered on a signed-in page: no line, no email field, no empty band and no anchor", () => signedIn.every((p) => footerLine(p) === ""), () => signedIn.filter((p) => footerLine(p) !== "").join());
-  check("rendered on a public page: the line, with its email field, inside the anchor Notify me points at", () =>
+  check("rendered under the quiz or the booking form, public as they are: no line either", () => emailForms.every((p) => footerLine(p) === ""), () => emailForms.filter((p) => footerLine(p) !== "").join());
+  check("rendered on any other public page: the line, with its email field, inside the anchor Notify me points at", () =>
     open.every((p) => {
       const html = footerLine(p);
       return html.startsWith(`<div id="${NEWSLETTER_ANCHOR}" class="line">`) && count(html, 'type="email"') === 1;

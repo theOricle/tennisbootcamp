@@ -29,7 +29,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/programs";
+import { COHORT_LENGTH, COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/programs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cardTakesEnrollment, cardsHeading, privateTierMatches, accountOpenCards, blockByApproval, blockFacts, blockHasPrice, groupCards, groupForBlock, openBlockCards, plannedGroupForBlock, signedInOpenCards } from "../lib/groupBlocks";
@@ -257,9 +257,10 @@ console.log("7. Words that are true");
   const fourCards = groupCards(youthGroups, [youthBlock({ id: "int", levelMin: 3, levelMax: 3.5 })]);
   check("the Youth page can head its cards Four groups (a block off the planned lineup)", cardsHeading(fourCards).startsWith("Four groups"));
   check("…so its paragraph names no list of groups to contradict the heading", youthGroups.every((g) => !youth.longDescription.includes(g.name)) && !/\(ages \d/.test(youth.longDescription), youth.longDescription);
-  // Re-pinned for backlog #111 (fix round): the sentence ended "…shows its
-  // dates and class times.", untrue above a card with none set yet.
-  check("…and still says how the groups go, and where each one's dates are", youth.longDescription.includes("The groups go by age and level, from juniors in their first season to the competitive track for players who compete, or are training to. Each group below shows its dates and class times once our coaches set them. "));
+  // Re-pinned for backlog #76: it also said how the groups go and where each
+  // one's dates are. The line over the cards and the cards say both, so the
+  // paragraph is what happens in a class and the one fixed group, no more.
+  check("…and leaves who each group is for and its dates to the cards: two sentences, the class and the fixed group", youth.longDescription === `In every class, players rotate between tennis drills and fitness drills built for tennis, then finish with point play. Each cohort is a fixed group that trains together for ${COHORT_LENGTH}.`, youth.longDescription);
 }
 
 // ── 9. The e-transfer amount waits for the chosen player ────────────────────

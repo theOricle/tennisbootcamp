@@ -6,18 +6,21 @@ import { TierChip } from "@/components/tiers";
 import { LEVEL_OPTIONS, formatTierLevel } from "@/lib/tiers";
 import { BOOKING_STATUS_LABELS, selfEstimateLine, statusLabel } from "@/lib/adminLabels";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { LocationField, newLocationId } from "@/components/admin/LocationField";
 import { adminRead, couldNotLoad, keepOnFailure, problemOf, signedOutAmong, type LoadProblem } from "@/lib/adminLoad";
 import { KEEP_PAID, MARK_UNPAID, UNDO_PAID, unmarkPaidLine } from "@/lib/assessmentPaid";
 import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "@/lib/stripeOutcome";
+import {
+  CLUB_PLACES,
+  NO_PLACE,
+  SLOT_LOCATION_HELP,
+  SLOT_NOT_DECIDED,
+  placesFrom,
+  readPlace,
+  type PlaceDraft,
+} from "@/lib/placeChoices";
 
-/**
- * A slot's location note is the place players and parents see (owner,
- * 2026-11-30; backlog #111, fix round): the hint asks for a club or place,
- * short enough to show whole in a phone-width field, and the helper says
- * where it shows.
- */
-const LOCATION_PLACEHOLDER = "Club or place, e.g. Newtonbrook";
-const LOCATION_HELP = "Players and parents see this on the booking page and in their booking email.";
+const LOCATION_ID = "block-location";
 
 // ─── Types (mirror the admin API payloads) ────────────────────────────────────
 
@@ -115,19 +118,34 @@ const STATUS_STYLE: Record<string, string> = {
 
 // ─── Create-block form ────────────────────────────────────────────────────────
 
-function CreateBlock({ onCreated }: { onCreated: () => void }) {
+function CreateBlock({
+  places,
+  onCreated,
+}: {
+  /** The places to pick from (backlog #72), as the blocks read gave them. */
+  places: readonly string[];
+  onCreated: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState("");
   const [start, setStart] = useState("18:00");
   const [end, setEnd] = useState("19:00");
   const [slotMinutes, setSlotMinutes] = useState(20);
-  const [location, setLocation] = useState("");
+  const [location, setLocation] = useState<PlaceDraft>(NO_PLACE);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const place = readPlace(location);
+    if (!place.ok) {
+      setError(null);
+      setLocationError(place.error);
+      document.getElementById(newLocationId(LOCATION_ID))?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -139,7 +157,7 @@ function CreateBlock({ onCreated }: { onCreated: () => void }) {
           startTime: start,
           endTime: end,
           slotMinutes,
-          locationLabel: location || undefined,
+          locationLabel: place.label ?? undefined,
           notes: notes || undefined,
         }),
       });
@@ -150,7 +168,7 @@ function CreateBlock({ onCreated }: { onCreated: () => void }) {
         return;
       }
       setDate("");
-      setLocation("");
+      setLocation(NO_PLACE);
       setNotes("");
       setOpen(false);
       onCreated();
@@ -227,23 +245,18 @@ function CreateBlock({ onCreated }: { onCreated: () => void }) {
           className={inputClass}
         />
       </div>
-      <div>
-        <label htmlFor="block-location" className="mb-1 block text-xs text-white/60">
-          Location note (optional)
-        </label>
-        <input
-          id="block-location"
-          type="text"
-          value={location}
-          onChange={(e) => setLocation(e.target.value)}
-          placeholder={LOCATION_PLACEHOLDER}
-          aria-describedby="block-location-help"
-          className={inputClass}
-        />
-        <p id="block-location-help" className="mt-1 text-xs text-white/60">
-          {LOCATION_HELP}
-        </p>
-      </div>
+      <LocationField
+        id={LOCATION_ID}
+        places={places}
+        notDecided={SLOT_NOT_DECIDED}
+        help={SLOT_LOCATION_HELP}
+        value={location}
+        error={locationError}
+        onChange={(next) => {
+          setLocation(next);
+          setLocationError(null);
+        }}
+      />
       <div>
         <label htmlFor="block-notes" className="mb-1 block text-xs text-white/60">Notes (optional)</label>
         <input
@@ -933,6 +946,8 @@ export type AssessmentLists = {
   bookings: Booking[];
   requests: RequestRow[];
   openSlots: OpenSlot[];
+  /** The places the new-times form lists (backlog #72): with the blocks read, and the clubs until it answers. */
+  places: readonly string[];
 };
 
 /** Why each list's own read gave nothing, or null when it answered. */
@@ -945,7 +960,7 @@ export type AssessmentProblems = {
   signedOut: boolean;
 };
 
-export const EMPTY_LISTS: AssessmentLists = { blocks: [], bookings: [], requests: [], openSlots: [] };
+export const EMPTY_LISTS: AssessmentLists = { blocks: [], bookings: [], requests: [], openSlots: [], places: CLUB_PLACES };
 
 type SlotsAnswer = {
   blocks?: Array<{
@@ -965,7 +980,7 @@ export async function loadAssessmentLists(
   fetchImpl?: Parameters<typeof adminRead>[1]
 ): Promise<{ lists: AssessmentLists; problems: AssessmentProblems }> {
   const [blocks, bookings, requests, slots] = await Promise.all([
-    adminRead<{ blocks?: Block[] }>("/api/assessment/admin/blocks", fetchImpl),
+    adminRead<{ blocks?: Block[]; places?: unknown }>("/api/assessment/admin/blocks", fetchImpl),
     adminRead<{ bookings?: Booking[] }>("/api/assessment/admin/bookings", fetchImpl),
     adminRead<{ requests?: RequestRow[] }>("/api/assessment/admin/requests", fetchImpl),
     adminRead<SlotsAnswer>("/api/assessment/slots", fetchImpl),
@@ -986,6 +1001,7 @@ export async function loadAssessmentLists(
             }))
         )
       ),
+      places: keepOnFailure(previous.places, blocks, (d) => placesFrom(d.places)),
     },
     problems: {
       blocks: problemOf(blocks),
@@ -1080,7 +1096,7 @@ export function AdminAssessmentsClient() {
         <h2 className="text-sm font-semibold uppercase tracking-wide text-white/60">
           Assessment blocks
         </h2>
-        <CreateBlock onCreated={refresh} />
+        <CreateBlock places={lists.places} onCreated={refresh} />
         <SectionStatus
           loading={loading}
           problem={problems.blocks}

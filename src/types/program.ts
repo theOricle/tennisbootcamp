@@ -103,6 +103,23 @@ export type ProgramPhoto = {
   height: number;
   /** What the photo shows, in words. Never the program name, never "photo of". */
   alt: string;
+  /**
+   * Where the program page's crop holds the photo, as a Tailwind
+   * object-position class ("object-[68%_50%]"; backlog #76). On a phone the
+   * hero is wider than the photo, so the second number picks the rows that
+   * stay; from md it is taller, as tall as the text beside it, so the first
+   * picks the columns. Set per photo so the player, racket and feet included,
+   * stays whole in both, also beside the taller price box a signed-in holder
+   * sees. A new photo needs new numbers, checked at 390, 768, 1024 and 1440,
+   * signed out and signed in.
+   */
+  crop: string;
+  /**
+   * Two people who stand apart, a coach and a player: from lg the program
+   * page gives the photo a wider column, where the usual one would cut one
+   * of them off (backlog #76).
+   */
+  pair?: true;
 };
 
 /** One weekly class in a program's weekend timetable, derived from its groups. */

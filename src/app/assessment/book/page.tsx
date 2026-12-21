@@ -288,7 +288,7 @@ function ContactFields({
             onBlur={(e) => onBlurField(IDS.name, e.target.value)}
             autoComplete="name"
             className={INPUT_CLASS}
-            required
+            aria-required="true"
             {...fieldA11y(IDS.name, { error: errors[IDS.name] })}
           />
           <FieldError fieldId={IDS.name} message={errors[IDS.name]} />
@@ -308,7 +308,7 @@ function ContactFields({
           inputMode="email"
           placeholder="you@email.com"
           className={INPUT_CLASS}
-          required
+          aria-required="true"
           {...fieldA11y(IDS.email, { error: errors[IDS.email] })}
         />
         <FieldError fieldId={IDS.email} message={errors[IDS.email]} />
@@ -437,9 +437,20 @@ export default function BookAssessmentPage() {
   // "Myself": the player's name is the holder's name, asked once (audit M21).
   const selfBooking = !household.signedIn && slotGuest?.relationship === "self";
   const holderName = selfBooking ? slotGuest?.name.trim() ?? "" : name.trim();
+  // Signed in: the player chosen from the account.
+  const chosen = household.signedIn
+    ? household.participants.find((p) => p.id === who.selectedIds[0])
+    : undefined;
   const playerName = household.signedIn
-    ? household.participants.find((p) => p.id === who.selectedIds[0])?.name?.trim() ?? ""
+    ? chosen?.name?.trim() ?? ""
     : slotGuest?.name.trim() ?? "";
+  // "When can you play?" is asked of the person filling this in, "they" of
+  // anyone else, a player just added (chosen before the list reloads)
+  // included; the line under it says "you" or "them" to match. Signed in with
+  // nobody chosen yet is the holder, whom the chooser starts on.
+  const forSelf = household.signedIn
+    ? who.selectedIds.length === 0 || chosen?.relationship === "self"
+    : selfBooking;
 
   const availabilityPayload = hasAnyAvailability(availability)
     ? availability
@@ -654,8 +665,8 @@ export default function BookAssessmentPage() {
             choosingAmongGuests
               ? undefined
               : household.signedIn
-                ? "One assessment, one player. Booking for two of your people? Book the first, then come back for the next."
-                : "One assessment, one player. Your own details come next — they stay the account everything is booked under."
+                ? "One assessment, one player. Booking for two players? Book the first, then come back for the next."
+                : "One assessment, one player. Your contact details come last, and the booking goes under your email address."
           }
         />
       </div>
@@ -713,7 +724,7 @@ export default function BookAssessmentPage() {
             <div className="mb-8">
               <TextLink href="/assessment">← The assessment</TextLink>
               <h1 className="mt-2 text-2xl font-semibold text-white sm:text-3xl">
-                Book your 20-minute assessment
+                Book your <span className="whitespace-nowrap">20-minute</span> assessment
               </h1>
               <p className="mt-2 text-sm text-white/70">
                 The assessment is $20 — enroll in a program afterward and that $20
@@ -816,10 +827,10 @@ export default function BookAssessmentPage() {
 
                 <section aria-labelledby="book-when">
                   <h2 id="book-when" className={SECTION_HEADING}>
-                    2 · When can they play?
+                    2 · {forSelf ? "When can you play?" : "When can they play?"}
                   </h2>
                   <p className="mt-2 text-sm text-white/70">
-                    Tap every time of week that usually works for you.
+                    Tap every time of week that usually works for {forSelf ? "you" : "them"}.
                   </p>
                   <AvailabilityHoursLegend className="mt-2" />
                   <div className="mt-4">

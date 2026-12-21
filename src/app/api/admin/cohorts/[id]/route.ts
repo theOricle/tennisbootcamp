@@ -31,6 +31,7 @@ import { emailGroup } from "@/lib/groupForEmail";
 import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
 import { inviteSeatName } from "@/lib/paidSeats";
 import { adminId, cohortActionRefusal, cohortUpdatePatch, cohortUpdateRefusal } from "@/lib/adminInput";
+import { listPlaces } from "@/lib/placesDb";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -69,7 +70,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     await ensureCohortSessions(id);
   }
 
-  const [rawInvites, sessions, members, payments, flags] = await Promise.all([
+  const [rawInvites, sessions, members, payments, flags, places] = await Promise.all([
     listInvites(id),
     listSessions(id),
     cohortMembers(id),
@@ -77,6 +78,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     // Payments that need the coach's look (backlog #108): a seat paid twice.
     // Empty until migration 0015 runs.
     listOpenPaymentFlags(id),
+    // The places "Change location" lists (backlog #72); the clubs alone when
+    // that read fails.
+    listPlaces(),
   ]);
 
   // A paid seat whose sign-up row was typed another way (backlog #108): the
@@ -114,6 +118,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     // a test and holds no seat.
     payments,
     flags,
+    places,
   });
 }
 

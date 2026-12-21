@@ -128,7 +128,10 @@ const chosenWithAnswer: HouseholdValue = { selectedIds: ["kid"], guests: [], pro
 check("an answered profile has no issue", householdIssues(chosenWithAnswer, true, people, { requireProfile: true }).length === 0);
 check("player blocks are fieldsets", chooser.includes("<fieldset") && chooser.includes("<legend"));
 check("Remove names the player", chooser.includes('Remove<span className="sr-only"> {heading}</span>'));
-check("required fields say so", /required\s*\n\s*className=\{inputClass\}/.test(chooser));
+// Re-pinned for backlog #80: the form checks itself, so a field says it is
+// required with aria-required. A browser calls an empty field with the native
+// `required` invalid before anyone has touched it.
+check("required fields say so", (chooser.match(/aria-required="true"\s*\n\s*className=\{inputClass\}/g) ?? []).length === 2 && chooser.includes("aria-required={required || undefined}"));
 check("the chooser shows each field's error", chooser.includes("<FieldError fieldId={nameId}") && chooser.includes("fieldA11y(nameId"));
 check("adding a person signed out moves focus to the new block", /\+ Add another person/.test(chooser) && (chooser.match(/setFocusKey\(guest\.key\)/g) ?? []).length >= 2);
 
