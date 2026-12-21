@@ -32,6 +32,7 @@ import {
   OPEN_LINE,
   PRIVATE_LINE,
   openingControl,
+  seatHeldOrPaid,
   type OpeningControl,
   type OpeningMove,
 } from "@/lib/cohortOpening";
@@ -42,6 +43,7 @@ import {
   matchSignupLine,
 } from "@/lib/paidSeats";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
+import { CohortLocation } from "@/components/admin/CohortLocation";
 import { PaymentFlags } from "@/components/admin/PaymentFlags";
 import {
   CREDIT_HELD_BY_PAYMENT_LINE,
@@ -55,6 +57,7 @@ import {
   type PaymentFlag,
 } from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
+import { placesFrom } from "@/lib/placeChoices";
 
 type PaymentMode = "card" | "etransfer";
 
@@ -111,6 +114,8 @@ type Detail = {
   payments?: PaymentRow[];
   /** Payments that need a look (backlog #108); empty until migration 0015 runs. */
   flags?: PaymentFlag[];
+  /** The places "Change location" lists (backlog #72). */
+  places?: string[];
 };
 
 const inputClass =
@@ -1210,6 +1215,16 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
     enrollmentStatuses: (detail.payments ?? []).map((p) => p.status),
     sheetPaidRows: null,
   });
+  // Does anyone hold a spot, or has anyone paid for one, on the same
+  // records? Then a new place comes with the line that says who to tell
+  // (backlog #72).
+  const spotTaken =
+    paidCount > 0 ||
+    seatHeldOrPaid({
+      inviteStatuses: invites.map((i) => i.status),
+      enrollmentStatuses: (detail.payments ?? []).map((p) => p.status),
+      sheetPaidRows: null,
+    });
   const paidPlayers = detail.paidPlayers ?? [];
   const selected = pool
     .filter((p) => ticked.has(p.id))
@@ -1239,6 +1254,13 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
             {paidCount}/{cohort.capacityMin} paid to run
           </span>
         </div>
+        {/* Last in the header, so the open field and the line after a save push no other fact down. */}
+        <CohortLocation
+          cohort={cohort}
+          places={placesFrom(detail.places)}
+          spotTaken={spotTaken}
+          onSaved={refresh}
+        />
       </header>
 
       {cohort.creditFollowup && (

@@ -5,6 +5,7 @@ import { mapRowToCohort, type CohortRow } from "@/lib/cohortsDb";
 import { createCohort, paidSeatsByCohort, type CohortInput } from "@/lib/cohortActions";
 import { youthLevelsRefusal } from "@/lib/youthLevels";
 import { cohortCreateRefusal } from "@/lib/adminInput";
+import { listPlaces } from "@/lib/placesDb";
 
 // Admin cohort list + create. Reads the database directly (no static fallback):
 // the admin edits real rows, so "run migration 0004" surfaces as dbReady: false.
@@ -24,6 +25,9 @@ export async function GET() {
   }
 
   try {
+    // The places the new-group form lists (backlog #72), read beside the
+    // cohorts. It never throws: a read that fails leaves the clubs.
+    const placesRead = listPlaces();
     const supabase = createServiceClient();
     const { data, error } = await supabase
       .from("cohorts")
@@ -44,7 +48,7 @@ export async function GET() {
       ...mapRowToCohort(r),
       paidCount: paidByCohort.get(r.id) ?? 0,
     }));
-    return NextResponse.json({ cohorts, dbReady: true });
+    return NextResponse.json({ cohorts, dbReady: true, places: await placesRead });
   } catch (err) {
     console.error("Admin cohorts GET error:", err);
     return NextResponse.json({ cohorts: [], dbReady: false });
