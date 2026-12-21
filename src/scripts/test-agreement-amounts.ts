@@ -368,6 +368,92 @@ async function main() {
     console.log(`Sign-ups one after the other: ${households} households, ${households * 2} sign-ups, ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
 
+  // ── A $20 that stops counting between two sign-ups ────────────────────────
+  // The first child's hold names a $20. Then the coach marks the assessment
+  // behind it unpaid, or its card payment is refunded. The hold still names
+  // it, but it is nobody's any more: the $20 that is left goes to the
+  // earliest child, who was told the lower amount, and the later child is
+  // quoted from what remains. Every surface must agree, for both children.
+  {
+    const { setBookingPaid } = await import("../lib/assessments");
+    const { bookingReversalPatch } = await import("../lib/stripeOutcome");
+    const heldCredit = (pid: string) => {
+      const row = rowsOf("cohort_invites").find((i) => i.participant_id === pid);
+      const hold = rowsOf("seat_holds").find((h) => h.status === "held" && h.invite_id === row?.id);
+      return { hold, bookingId: hold?.credit_booking_id ? String(hold.credit_booking_id) : null };
+    };
+    /** The plain rule after a $20 is gone: whoever had it is weighed again, earliest first. */
+    const reweigh = (pid: string) => {
+      book.took.set(pid, null);
+      take(pid);
+    };
+    const ways = {
+      "marked unpaid by the coach": async (bookingId: string) => {
+        const result = await quiet(() => setBookingPaid(bookingId, false));
+        check("the coach's unpaid mark is written", result.ok, result);
+      },
+      "its card payment refunded": async (bookingId: string) => {
+        // The write a refund makes (reverseBooking): the reversal rule's own patch, on the row.
+        const row = rowsOf("assessment_bookings").find((b) => b.id === bookingId) as { status: string; paid: boolean };
+        const patch = bookingReversalPatch(row, "refunded");
+        check("a refund takes `paid` off a completed booking", patch !== null && patch.paid === false, patch);
+        Object.assign(row, patch);
+      },
+    };
+    const names = (n: number): (string | null)[][] => (n === 0 ? [[]] : names(n - 1).flatMap((m) => ["first", "second", null].map((k) => [...m, k])));
+    let households = 0;
+    let moved = 0;
+    const started = Date.now();
+    for (const [way, lapse] of Object.entries(ways)) {
+      for (const layout of [1, 2, 3].flatMap(names)) {
+        for (const order of [[0, 1], [1, 0]]) {
+          const credits = layout.map((k) => (k === "first" ? PIDS[order[0]] : k === "second" ? PIDS[order[1]] : null));
+          const name = `a $20 ${way}: ${NAMES[order[0]]} then ${NAMES[order[1]]}; $20s naming [${layout.map((k) => k ?? "nobody").join(", ")}]`;
+          household(2, credits);
+          await signUp(`${name}; first sign-up`, [order[0]]);
+          const first = PIDS[order[0]];
+          const { bookingId } = heldCredit(first);
+          check(`${name}: the first child's hold names the $20 it was quoted with`, Boolean(bookingId) === Boolean(book.took.get(first)), { bookingId, rule: book.took.get(first) });
+          if (!bookingId) continue; // no $20 for the first child: nothing to lapse
+          await lapse(bookingId);
+          reweigh(first);
+          if (dueOf(first) === PRICE - 2000) moved++;
+          await rowsAgree(`${name}; after the $20 stopped counting`);
+          await signUp(`${name}; second sign-up`, [order[1]]);
+          await markPaid(`${name}; after`, PIDS[order[1]]);
+          await markPaid(`${name}; after`, first);
+          check(`${name}: the $20 that stopped counting is never marked used`, rowsOf("assessment_bookings").find((b) => b.id === bookingId)?.credit_status === "unused");
+          households++;
+        }
+      }
+    }
+    check("the table holds the case itself: the first child kept the lower amount on a second $20, many times", moved >= 20, moved);
+    console.log(`A $20 that stops counting between two sign-ups: ${households} households, ${((Date.now() - started) / 1000).toFixed(1)}s`);
+
+    // The named case, by its figures: two $20s that name nobody.
+    for (const [way, lapse] of Object.entries(ways)) {
+      household(2, [null, null]);
+      await signUp(`Ana then Ben, $20 A ${way}; Ana`, [0]);
+      const { bookingId } = heldCredit("p1");
+      if (bookingId) await lapse(bookingId);
+      reweigh("p1");
+      check(`Ana then Ben, $20 A ${way}: Ana stays at ${moneyCAD(PRICE - 2000)} and Ben is quoted ${moneyCAD(PRICE)}`, dueOf("p1") === PRICE - 2000 && take("p2") === PRICE && (book.took.delete("p2"), book.free.length === 0));
+      await signUp(`Ana then Ben, $20 A ${way}; Ben`, [1]);
+    }
+
+    // A hold that lapsed reserves nothing: its invitation is weighed like any
+    // other, so the one $20 stays with the earlier child and is not quoted
+    // to the later one as well.
+    household(2, [null]);
+    await signUp("a lapsed hold; Ana", [0]);
+    const { hold } = heldCredit("p1");
+    check("a lapsed hold: Ana's hold names the one $20", Boolean(hold?.credit_booking_id), hold);
+    if (hold) hold.expires_at = new Date(Date.now() - 60_000).toISOString();
+    await rowsAgree("a lapsed hold; after it lapsed");
+    await signUp("a lapsed hold; Ben", [1]);
+    check("a lapsed hold: one $20, so the earlier child has it off and the later one pays the full price", dueOf("p1") === PRICE - 2000 && dueOf("p2") === PRICE);
+  }
+
   // A seeded run: three players, up to three $20s naming anyone or nobody,
   // sign-ups alone or in pairs in any order, the coach marking any open row
   // paid at any point. Sized to stay near ten seconds; the seed is fixed.

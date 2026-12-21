@@ -41,6 +41,28 @@ function unusedCredits() {
 }
 
 /**
+ * Which of these bookings still carry their $20: completed, paid and unused,
+ * the one test every read here applies (unusedCredits). A booking the coach
+ * has since marked unpaid, or whose card payment went back, is not among
+ * them. A read that fails finds none. Never throws.
+ */
+export async function creditsStillStanding(bookingIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(bookingIds.filter(Boolean))];
+  if (!configured() || ids.length === 0) return new Set();
+  try {
+    const { data, error } = await unusedCredits().in("id", ids);
+    if (error) {
+      console.error("Credit read failed:", error.code ?? "unknown");
+      return new Set();
+    }
+    return new Set(((data as BookingRow[] | null) ?? []).map((row) => row.id));
+  } catch (err) {
+    console.error("Credit read failed:", err instanceof Error ? err.name : typeof err);
+    return new Set();
+  }
+}
+
+/**
  * Whether one booking's $20 still reads unused (backlog #110): true, false
  * (used, or no such booking), or null when it could not be read. A $20 that
  * an open payment has reserved still reads unused here: the reservation

@@ -1,5 +1,6 @@
 import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
+import { creditsStillStanding } from "@/lib/assessmentCredit";
 import {
   heldSeats,
   holdIsLive,
@@ -201,6 +202,14 @@ export async function readReservedCredits(input: {
  * hold tied to the invitation names a booking). Such an invitation keeps
  * that $20; the credit rule does not weigh it again. Empty when holds are
  * not set up or the read fails. Never throws.
+ *
+ * The $20 a hold names is that invitation's only while two things are true:
+ * the hold is live (one that lapsed reserves nothing), and the booking still
+ * reads completed, paid and unused, the test every other surface applies
+ * (creditsStillStanding). A booking the coach has since marked unpaid, or
+ * whose card payment was refunded, no longer counts, whatever the hold
+ * says: the invitation is then weighed like any other, so the $20 that is
+ * left goes to the earliest child, as their agreement said.
  */
 export async function readInvitesWithReservedCredit(inviteIds: readonly string[]): Promise<Set<string>> {
   const out = new Set<string>();
@@ -217,8 +226,12 @@ export async function readInvitesWithReservedCredit(inviteIds: readonly string[]
       return out;
     }
     const now = new Date();
-    for (const hold of (data as SeatHold[] | null) ?? []) {
-      if (hold.invite_id && inviteIds.includes(hold.invite_id) && reservedCredits([hold], now, []).length > 0) out.add(hold.invite_id);
+    const live = ((data as SeatHold[] | null) ?? []).filter(
+      (hold) => hold.invite_id && inviteIds.includes(hold.invite_id) && reservedCredits([hold], now, []).length > 0
+    );
+    const standing = await creditsStillStanding(live.map((hold) => hold.credit_booking_id as string));
+    for (const hold of live) {
+      if (hold.invite_id && standing.has(hold.credit_booking_id as string)) out.add(hold.invite_id);
     }
   } catch (err) {
     console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
