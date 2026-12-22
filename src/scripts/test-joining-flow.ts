@@ -45,6 +45,7 @@ import "./stub-server-only";
 import "./stub-cohort-reads";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -963,9 +964,7 @@ check(
   ].every((row) => voice.includes(row))
 );
 
-const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-// Later items append their scripts after this one (audit N), so it is pinned as run, not as last.
-check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-joining-flow.ts"));
+check("npm test runs this file", npmTestRuns("src/scripts/test-joining-flow.ts"));
 
 homePageChecks()
   .then(aboutPageChecks)

@@ -17,6 +17,7 @@
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -331,15 +332,14 @@ async function main() {
   const inviteParams = { participantName: "Alex Kim", tierNames: ["High Performance"], group: { name: "High Performance Youth Bootcamp", days: "Saturdays 2–3pm", dates: "Oct 17 – Nov 21" }, weeks: 6, priceCents: 21000, creditCents: 0, holdHours: 48, enrollUrl: "https://tennisbootcamp.ca/enroll/abc?invite=tok" };
   check("invite subject: Alex's High Performance Youth Bootcamp, the group's own name", cohortInviteSubject(inviteParams) === "Alex's High Performance Youth Bootcamp is forming: Saturdays 2–3pm, Oct 17 – Nov 21" && buildCohortInviteEmail(inviteParams).html.includes("/tier-emblem/high-performance"));
 
-  console.log("Briefs, the contract and the test chain");
+  console.log("Briefs, the contract and npm test");
   const voice = read("ops/briefs/voice.md");
   check("voice.md locks the five names and the level-led titles, and keeps the tier and the group apart", voice.includes("**Beginner, Novice, Intermediate, Advanced, High Performance**") && voice.includes("**Intermediate Adult Bootcamp**") && voice.includes("High Performance, the tier and the group") && voice.includes("never a range"));
   const ds = read("ops/briefs/design-system.md");
   check("design-system.md documents five tiers, the set mode and the LevelTag", ds.includes("| 5 | High Performance | 5.0–7.0 |") && ds.includes("`LevelTag`") && ds.includes("Closest fit") && !ds.includes("| 7 Grand Slam |"));
   const intakeRow = read("src/lib/intakeRow.ts");
   check("/api/intake is untouched: the 29-column builder reads no tier", intakeRow.includes("INTAKE_APPEND_RANGE_ALL") && !/TierId|from "@\/lib\/tiers"/.test(intakeRow));
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-five-levels.ts"));
+  check("npm test runs this file", npmTestRuns("src/scripts/test-five-levels.ts"));
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed.`);

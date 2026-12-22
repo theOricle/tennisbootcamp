@@ -36,6 +36,7 @@
 import "./stub-server-only";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -621,8 +622,7 @@ console.log("The page hands the rules their facts");
   check("the credit line leaves out the $20 a waiting transfer took", () => page.includes("creditLine={creditLine(credits, roster, self?.id ?? null, { invites, cohorts, today })}"));
   const panelSrc = read("src/components/quiz/AlreadyTakenPanel.tsx");
   check("the quiz's screen lists by the same rule", () => panelSrc.includes("accountOpenCards(cards, { enrolledCohortIds: [], players })"));
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", () => pkg.scripts.test.includes("npx tsx src/scripts/test-dashboard-messages.ts"));
+  check("npm test runs this file", () => npmTestRuns("src/scripts/test-dashboard-messages.ts"));
 }
 
 if (failed > 0) {

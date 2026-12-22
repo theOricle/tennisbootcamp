@@ -18,6 +18,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -512,8 +513,7 @@ for (const p of listedPrograms) {
 }
 check("the old Figma tiles stay gone", ["kids-summer-camp.png", "bootcamps.png", "group-lessons.png"].every((f) => !existsSync(join(ROOT, "public", "images", "programs", f))));
 check("design-system.md documents the photography rules", read("ops/briefs/design-system.md").includes("## Program photography"));
-const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-program-groups.ts"));
+check("npm test runs this file", npmTestRuns("src/scripts/test-program-groups.ts"));
 
 redirectChecks().then(() => {
   if (failed > 0) {

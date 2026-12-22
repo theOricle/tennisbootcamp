@@ -43,6 +43,7 @@ import { setCohortRows } from "./stub-cohort-reads";
 import "./stub-static-images";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -397,7 +398,7 @@ async function main() {
   check("a block's real days still count where they did: the signed-in lists show its card with its own days", signedInOpenCards(groupCards(programGroups, [named])).map((c) => c.block?.days).join() === "Saturdays 12–1pm");
   const intake = read("src/app/intake/page.tsx");
   check("the availability hint says the class days and times are not set, and the week runs Monday first", QUIZ_AVAILABILITY_HINT === "Class days and times aren't set yet." && intake.includes("{AVAILABILITY_HINT}") && !intake.includes("weekendFirst") && !intake.includes("Classes run on Saturdays and Sundays"));
-  check("the Sheet row keeps its 29 columns (test-intake-row runs in npm test, untouched)", INTAKE_ALL_HEADERS.length === 29 && read("package.json").includes("npx tsx src/scripts/test-intake-row.ts"));
+  check("the Sheet row keeps its 29 columns (test-intake-row runs in npm test, untouched)", INTAKE_ALL_HEADERS.length === 29 && npmTestRuns("src/scripts/test-intake-row.ts"));
 
   // ── 5. Admin's season-end warning ─────────────────────────────────────────
   console.log("5. The season-end warning: only with a season end, for any season");
@@ -452,7 +453,7 @@ async function main() {
 
   // ── Wiring ────────────────────────────────────────────────────────────────
   console.log("Wiring");
-  check("npm test runs this file", read("package.json").includes("npx tsx src/scripts/test-winter-place-and-times.ts"));
+  check("npm test runs this file", npmTestRuns("src/scripts/test-winter-place-and-times.ts"));
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed.`);

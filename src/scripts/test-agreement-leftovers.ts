@@ -24,6 +24,7 @@ import "./stub-server-only";
 import { createServiceClient, rowsOf, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
 import { readFileSync } from "node:fs";
+import { npmTestRuns } from "./run-tests.mjs";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
 import { moneyCAD } from "../lib/emailBodies";
 import { LIMITS, SUBMISSION_LIMIT_ERROR, limitKeyHash } from "../lib/submissionLimits";
@@ -610,8 +611,7 @@ async function main() {
 
   // ─── wiring ────────────────────────────────────────────────────────────────
   {
-    const pkg = readFileSync("package.json", "utf8");
-    check("npm test runs this file", (pkg.split("\n").find((l) => l.includes('"test":')) ?? "").includes("npx tsx src/scripts/test-agreement-leftovers.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-agreement-leftovers.ts"));
     const sql = readFileSync("supabase/migrations/0018_invite_credit_booking.sql", "utf8");
     check("migration 0018 only adds the column, and can be run twice", /add column if not exists credit_booking_id uuid/i.test(sql) && !/drop |delete |truncate |update /i.test(sql.replace(/--.*$/gm, "")) && /-- verify:/.test(sql));
   }

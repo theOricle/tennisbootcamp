@@ -10,6 +10,7 @@ import "./stub-server-only";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { ROW_PROOF_ERROR, ROW_TOKEN_MINUTES, issueRowToken, rowsWithoutProof } from "../lib/enrollRowToken";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1742,8 +1743,7 @@ async function main() {
 
   console.log("\nWiring");
   {
-    const pkg = read("package.json");
-    check("npm test runs this file", pkg.includes("npx tsx src/scripts/test-payment-records.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-payment-records.ts"));
   }
 
   if (failed > 0) {

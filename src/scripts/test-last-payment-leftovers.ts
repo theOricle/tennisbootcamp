@@ -10,6 +10,7 @@ import "./stub-server-only";
 import { rowsOf, setFlagsMigrated, setMigrated, setReadFailure, setRpcFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { adminMarkInvitePaid, adminRecordInviteCredit, adminReleaseHold, cohortMembers, maybeConfirmCohort, paidSeatsByCohort, paidSeatsIn, recordEtransferIntent, reopenDraftForPayment } from "../lib/cohortActions";
@@ -808,8 +809,7 @@ async function main() {
 
   console.log("\nWiring");
   {
-    const pkg = read("package.json");
-    check("npm test runs this file", pkg.includes("npx tsx src/scripts/test-last-payment-leftovers.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-last-payment-leftovers.ts"));
   }
 
   if (failed > 0) {

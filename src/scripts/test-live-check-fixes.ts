@@ -29,6 +29,7 @@ import { setCohortRows } from "./stub-cohort-reads";
 import "./stub-static-images";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import HomePage from "../app/page";
@@ -414,9 +415,7 @@ closingChecks()
   .then(() => {
     // ── Wiring ──────────────────────────────────────────────────────────────
     console.log("Wiring");
-    const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-    check("npm test runs this script", pkg.scripts.test.includes("npx tsx src/scripts/test-live-check-fixes.ts"));
-    check("this script is named once on the test line", count(pkg.scripts.test, "test-live-check-fixes.ts") === 1);
+    check("npm test runs this script, once", npmTestRuns("src/scripts/test-live-check-fixes.ts"));
 
     if (failed > 0) {
       console.log(`\n${failed} check(s) failed.`);

@@ -10,6 +10,7 @@
 import "./stub-server-only";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { PGlite } from "@electric-sql/pglite";
 import nextConfig, {
   CONTENT_SECURITY_POLICY,
@@ -673,8 +674,8 @@ async function main() {
     const sql = read("supabase/migrations/0017_cohorts_read_open_or_own.sql");
     check("0017's header says what a signed-out read gets: a permission error, before and after", /signed-out visitors \(the anon role has no read rule\s+-- of its own on either table, and a read by it ends in a permission error\s+-- from is_admin\(\)/.test(sql) && !/reads nothing, as before/.test(sql));
     const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
-    check("the test that runs every route with such a name is in npm test", scripts.test.split(" && npx tsx src/scripts/test-name-refusals.ts").length === 2);
-    check("this file runs in npm test, once", scripts.test.includes(" && npx tsx src/scripts/test-hardening-headers.ts") && scripts.test.split("test-hardening-headers").length === 2 && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
+    check("the test that runs every route with such a name is in npm test", npmTestRuns("src/scripts/test-name-refusals.ts"));
+    check("this file runs in npm test, once", npmTestRuns("src/scripts/test-hardening-headers.ts") && scripts["check:overflow"] === "npx tsx src/scripts/check-overflow.ts");
   }
 
   console.log(failed === 0 ? "\nAll hardening checks passed." : `\n${failed} check(s) failed.`);

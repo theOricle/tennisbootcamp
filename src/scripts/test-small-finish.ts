@@ -29,6 +29,7 @@
 import "./stub-server-only";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { Children, createElement, isValidElement, type ChangeEvent, type ComponentProps, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -444,8 +445,7 @@ console.log('11. Headings wrap balanced, and "2-minute" never breaks in a button
 // ─── Wiring ──────────────────────────────────────────────────────────────────
 console.log("Wiring");
 {
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this script, once", () => count(pkg.scripts.test, "npx tsx src/scripts/test-small-finish.ts") === 1);
+  check("npm test runs this script, once", () => npmTestRuns("src/scripts/test-small-finish.ts"));
 }
 
 console.log(failed === 0 ? "\nAll small-finish checks passed." : `\n${failed} check(s) failed.`);

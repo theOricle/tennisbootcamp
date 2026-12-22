@@ -44,6 +44,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
 import { runInNewContext } from "node:vm";
+import { npmTestRuns } from "./run-tests.mjs";
 import { google } from "googleapis";
 import { NextRequest } from "next/server";
 import {
@@ -1420,7 +1421,7 @@ function screenChecks() {
 function wiringChecks() {
   console.log("Wiring");
   const pkg = JSON.parse(read("package.json")) as { scripts: { test: string }; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-  check("npm test runs this script, once", pkg.scripts.test.includes("npx tsx src/scripts/test-error-report.ts") && count(pkg.scripts.test, "test-error-report.ts") === 1);
+  check("npm test runs this script, once", npmTestRuns("src/scripts/test-error-report.ts"));
   check(
     "no Sentry package: the sender is our own code",
     !Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((name) => name.includes("sentry")),

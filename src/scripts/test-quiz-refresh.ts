@@ -24,6 +24,7 @@ import "./stub-server-only";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { NEXT_CACHE_IMPLICIT_TAG_ID } from "next/dist/lib/constants";
 import { workAsyncStorage, type WorkStore } from "next/dist/server/app-render/work-async-storage.external";
 import { getImplicitTags } from "next/dist/server/lib/implicit-tags";
@@ -151,8 +152,7 @@ async function main() {
 
   // ── Wiring ──────────────────────────────────────────────────────────────
   console.log("Wiring");
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", () => pkg.scripts.test.includes("npx tsx src/scripts/test-quiz-refresh.ts"));
+  check("npm test runs this file", () => npmTestRuns("src/scripts/test-quiz-refresh.ts"));
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed.`);

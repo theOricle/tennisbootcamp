@@ -8,8 +8,7 @@
 
 import "./stub-server-only";
 import { rowsOf, setFlagsMigrated, setMigrated, setTables, setWriteFailure } from "./stub-seat-db";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { adminMarkInvitePaid, adminRecordInviteCredit } from "../lib/cohortActions";
@@ -26,7 +25,6 @@ function check(name: string, ok: boolean, detail: unknown = "") {
 const words = (html: string) =>
   html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const inMinutes = (n: number) => new Date(Date.now() + n * 60 * 1000);
-const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8").replace(/\r\n/g, "\n");
 
 const loud = { log: console.log, warn: console.warn, error: console.error };
 async function quiet<T>(run: () => Promise<T>): Promise<T> {
@@ -179,7 +177,7 @@ async function main() {
   }
 
   console.log("\nWiring");
-  check("npm test runs this file", read("package.json").includes("npx tsx src/scripts/test-credit-two-prices.ts"));
+  check("npm test runs this file", npmTestRuns("src/scripts/test-credit-two-prices.ts"));
 
   setWriteFailure(null);
   if (failed > 0) {

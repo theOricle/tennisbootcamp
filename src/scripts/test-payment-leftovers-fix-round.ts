@@ -11,6 +11,7 @@ import "./stub-server-only";
 import { rowsOf, setAfterQuery, setFlagsMigrated, setMigrated, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { adminMarkInvitePaid, adminMarkInviteUnpaid, adminRecordInviteCredit, maybeConfirmCohort, reopenDraftForPayment, setCohortStatus } from "../lib/cohortActions";
@@ -599,8 +600,7 @@ async function main() {
 
   console.log("\nWiring");
   {
-    const pkg = read("package.json");
-    check("npm test runs this file", pkg.includes("npx tsx src/scripts/test-payment-leftovers-fix-round.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-payment-leftovers-fix-round.ts"));
   }
 
   // Keep the stand-in's hooks clear for whatever runs next in this process.
