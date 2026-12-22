@@ -96,8 +96,8 @@ function agePlayer(player: PanelPlayer): AgePlayer {
   return { age_band: player.ageBand, is_minor: player.isMinor === true };
 }
 
-/** A run of a player's line: words, or a group or program named with a link to it. */
-export type PanelPart = string | { text: string; href: string };
+/** A run of a player's line: words, or a group or program named with a link to it, `kind` saying which. */
+export type PanelPart = string | { text: string; href: string; kind: "group" | "program" };
 
 /** "Novice Youth Bootcamp" · "One-to-one coaching group": a group's name as a sentence names it after "The". */
 function suffixFor(group: PanelGroup): string {
@@ -127,7 +127,7 @@ function groupFor(
 
 /** "Private Lessons are for any age and level." · "Youth Bootcamps are for ages 7–17.": a program by its groups' ages. */
 function programSentence(program: PanelProgram, linked: boolean): PanelPart[] {
-  const name: PanelPart = linked ? { text: program.title, href: program.href } : program.title;
+  const name: PanelPart = linked ? { text: program.title, href: program.href, kind: "program" } : program.title;
   const ages = programAgeLabel(program.groups);
   if (ages !== "Any age") return [name, ` are for ages ${ages}.`];
   return [name, programLevelTags(program.groups) === null ? " are for any age and level." : " are for any age."];
@@ -152,7 +152,7 @@ function groupSentence(
   }
   const what = group.level === null ? "takes every level" : afterNoGroup ? "does" : "trains at that level";
   const ages = fit === "some" ? `, for ages ${groupAgeLabel(group)}` : "";
-  return ["The ", linked ? { text: group.name, href: group.href } : group.name, `${suffixFor(group)} ${what}${ages}.`];
+  return ["The ", linked ? { text: group.name, href: group.href, kind: "group" } : group.name, `${suffixFor(group)} ${what}${ages}.`];
 }
 
 /** A placed player's group in another program: the first, in catalog order, with a group for their level and age. */

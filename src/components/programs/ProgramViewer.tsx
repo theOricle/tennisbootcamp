@@ -143,11 +143,19 @@ export function ProgramViewerPanel({
   return <HolderPanel viewer={viewer} fit={fit} ruled={ruled} />;
 }
 
+/**
+ * A group's name as a lime link may wrap: "High Performance Youth Bootcamp"
+ * is wider than the panel on a 320px phone. It keeps the lime link's look,
+ * and its focus ring is drawn round each line it takes. A program's name
+ * ("Private Lessons") stays whole, as a lime link in a sentence does.
+ */
+const GROUP_NAME_LINK = [...INLINE_LIME_LINK.split(/\s+/).filter((c) => c !== "whitespace-nowrap"), "box-decoration-clone"].join(" ");
+
 /** A run of a player's line: words, or a group or program as a lime link to it. */
 function LinePart({ part }: { part: PanelPart }) {
   if (typeof part === "string") return <>{part}</>;
   return (
-    <Link href={part.href} className={INLINE_LIME_LINK}>
+    <Link href={part.href} className={part.kind === "group" ? GROUP_NAME_LINK : INLINE_LIME_LINK}>
       {part.text}
     </Link>
   );

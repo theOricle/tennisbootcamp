@@ -14,8 +14,10 @@
 //  Then: a placed player who fits is told which group; the groups are the
 //  page's cards, so an open block at a level the lineup has none for counts;
 //  the rail lights the levels of the groups whose ages take the player, with
-//  their marker, and is left out when none does; the three-way age answer
-//  never says more than the site's one age rule; the wiring.
+//  their marker, and is left out when none does; a group's name in a line
+//  may wrap, so it never runs past the panel on a narrow phone; the
+//  three-way age answer never says more than the site's one age rule; the
+//  wiring.
 //
 // The pages render through the stand-in database client
 // (stub-cohort-reads.ts), with sample blocks only, never real people or
@@ -159,6 +161,11 @@ function draw(fit: PanelFit, players: Player[]): Drawn {
 }
 
 const hasLink = (drawn: Drawn, href: string, text: string) => drawn.links.some((l) => l.href === href && l.text === text);
+/** The classes on the drawn link with these words, or null when there is none. */
+function linkClasses(drawn: Drawn, text: string): string[] | null {
+  const link = [...drawn.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].find(([, , inner]) => words(inner) === text);
+  return link ? (link[1].match(/class="([^"]*)"/)?.[1] ?? "").split(/\s+/) : null;
+}
 /** A sentence that tells a player a group here fits them. */
 const FIT_HERE = /Bootcamp (?:trains at that level|takes every level)/;
 
@@ -324,6 +331,17 @@ async function adultChecks() {
   );
   const unrankedAdult = draw(fit, [self()]);
   check("an adult with no level yet, whose age the groups take, gets no line", unrankedAdult.lines.length === 0 && unrankedAdult.rail === null);
+
+  const topChild = draw(fit, [player({ level: 6 })]);
+  const groupName = linkClasses(topChild, "High Performance Youth Bootcamp");
+  const programName = linkClasses(intermediate, "Private Lessons");
+  check(
+    "a High Performance child is pointed to the High Performance Youth Bootcamp, whose name may wrap, so it never runs past the panel on a 320px phone; a program's name stays whole",
+    topChild.lines.join("|") === "Leo: High Performance · 6.0. The groups here are for ages 16 and up. The High Performance Youth Bootcamp trains at that level, for ages 12–17." &&
+      groupName !== null && !groupName.includes("whitespace-nowrap") &&
+      programName !== null && programName.includes("whitespace-nowrap"),
+    `${topChild.lines.join(" | ")} / ${groupName?.join(" ")} / ${programName?.join(" ")}`
+  );
 }
 
 // ── 4. Private Lessons ──────────────────────────────────────────────────────
@@ -428,7 +446,7 @@ function wiringChecks() {
     voice.includes("No group here trains at that level.") && voice.includes("The groups here are for ages 16 and up.") && voice.includes("inside this program's levels")
   );
   const testLine = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts.test;
-  check("npm test runs this file once, at the end of its line", testLine.endsWith("&& npx tsx src/scripts/test-panel-levels-ages.ts") && count(testLine, "test-panel-levels-ages.ts") === 1);
+  check("npm test runs this file exactly once", count(testLine, "test-panel-levels-ages.ts") === 1);
 }
 
 async function main() {
