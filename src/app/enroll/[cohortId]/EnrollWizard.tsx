@@ -62,7 +62,8 @@ import {
   type EtransferDetails,
   type EtransferSettled,
 } from "@/lib/etransferHandoff";
-import { ETRANSFER_ALL_PAID_LINE, otherPlayerLine } from "@/lib/paymentConfirmation";
+import { ETRANSFER_ALL_PAID_LINE,
+  ETRANSFER_ALL_PAID_STEP_TITLE, otherPlayerLine } from "@/lib/paymentConfirmation";
 import {
   AGREEMENT_BEFORE_PAYMENT_LINE,
   AGREEMENT_BUSY_LINE,
@@ -1910,7 +1911,7 @@ export function EnrollWizard({
               <span className="sr-only">
                 Step {step + 1} of {totalSteps}:{" "}
               </span>
-              {STEP_TITLES[step]}
+              {nothingDue ? ETRANSFER_ALL_PAID_STEP_TITLE : STEP_TITLES[step]}
             </h1>
             <p className="mt-2 text-sm text-white/70">
               {/* The spot is held only while the step shows the payment

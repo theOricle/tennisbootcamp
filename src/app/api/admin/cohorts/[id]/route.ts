@@ -96,7 +96,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       payment_note: i.payment_note ?? null,
       paid_at: i.paid_at ?? null,
       amountDueCents:
-        i.status === "paid" ? null : await inviteAmountDueCents(i, cohort),
+        // null when the records behind it cannot be read (backlog #127):
+        // the page then shows no amount for the row, never a guessed one.
+        i.status === "paid" ? null : await inviteAmountDueCents(i, cohort).catch(() => null),
       unmatchedRows: unmatched.get(i.id) ?? [],
       // The seat's player as the server names it (108b): what a hand match
       // will write, and never the email shown for an invite that names nobody.

@@ -44,6 +44,11 @@ export const ETRANSFER_STEP_ON_PAGE =
  */
 export const ETRANSFER_ALL_PAID_BADGE = "Already Paid";
 export const ETRANSFER_ALL_PAID_HEADING = "This enrollment is already paid.";
+/**
+ * The e-transfer step's title while nothing is left to pay (backlog #127).
+ * It read "Send your e-transfer" above a line saying there is nothing to send.
+ */
+export const ETRANSFER_ALL_PAID_STEP_TITLE = "Your enrollment is paid";
 export const ETRANSFER_ALL_PAID_LINE =
   "We already have the payment for every player you enrolled here, so there is nothing to send.";
 export const ETRANSFER_ALL_PAID_NO_EMAIL = "We haven't sent a new email.";

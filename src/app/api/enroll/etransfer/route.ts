@@ -281,10 +281,17 @@ export async function POST(req: NextRequest) {
     // this form's: it counts once against the agreement's own day's budget,
     // whatever the household's size, and against nothing else, so the
     // sign-up that follows it counts as it always did.
+    //
+    // Once the day's agreements are spent, the agreement step still answers
+    // for an agreement the family already accepted (backlog #127): it goes
+    // on, counted as nothing and allowed to send nothing, so a family can
+    // reload the page and see what they agreed to. If an agreement would
+    // have to be sent, it is refused then, with the limits' own line.
     const ticket = agreementOnly
       ? await checkAgreementLimit(req, String(enrollmentMeta.contactEmail))
       : await checkSubmissionLimit(req, "etransfer", String(enrollmentMeta.contactEmail), sent.length);
-    if (!ticket.allowed) {
+    const agreementsSpent = agreementOnly && !ticket.allowed;
+    if (!ticket.allowed && !agreementsSpent) {
       return NextResponse.json({ error: SUBMISSION_LIMIT_ERROR }, { status: 429 });
     }
     const onFile = signedIn
@@ -404,6 +411,8 @@ export async function POST(req: NextRequest) {
         : null;
 
     const ownSeats = { cohortId, email: String(enrollmentMeta.contactEmail), seatKeys: playerSeatKeys };
+    // Each player's hold when this request took it new (not one it renewed).
+    const newHoldIdByPlayer: (string | null)[] = players.map(() => null);
     // What "I've sent it" is asked with for one player, for the quote, the
     // prepared seat and the record alike.
     const intentFor = (i: number) => ({
@@ -423,9 +432,16 @@ export async function POST(req: NextRequest) {
       // The invite's owner, and whose invites the email fallback may land
       // on: the session's, or (signed out) only ones nobody owns (#84).
       accountId: ownerId,
-      // This request's own seats: a hold the family already has for one of
-      // them (a card checkout they left unfinished) hides no $20 from them.
-      ownSeats,
+      // This player's own seat: a hold the family already has for it (a
+      // card checkout they left unfinished) hides no $20 from this player.
+      // A hold for a sibling's seat on the same request stays that
+      // sibling's (backlog #127): before, a new sibling listed first was
+      // quoted the $20 a pending player's hold names, and the request was
+      // refused with "amount changed" every time.
+      ownSeats: { ...ownSeats, seatKeys: [playerSeatKeys[i]] },
+      // A hold this request took new for the seat says nothing yet about
+      // what the player agreed to.
+      ...(newHoldIdByPlayer[i] ? { pendingHoldId: newHoldIdByPlayer[i] } : {}),
     });
     // The amount, read and not written (backlog #2b): each player's $20 by
     // the steps that record it, in seat order. A player already paid owes
@@ -500,7 +516,11 @@ export async function POST(req: NextRequest) {
           creditCents: quote.tally.dueCreditCents,
         }),
         ...(agreementOnly
-          ? {}
+          ? // The day's agreements are spent: one already accepted is
+            // answered, and no new one is sent.
+            agreementsSpent
+            ? { countSend: async () => false }
+            : {}
           : {
               countSend: async () => {
                 counted.ticket = await checkAgreementLimit(req, String(enrollmentMeta.contactEmail));
@@ -578,7 +598,10 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });
       }
       if (hold.status === "held") {
-        hold.seats.forEach((seat, i) => (holdIdByPlayer[i] = seat.id));
+        hold.seats.forEach((seat, i) => {
+          holdIdByPlayer[i] = seat.id;
+          newHoldIdByPlayer[i] = priorHolds.some((prior) => prior.id === seat.id) ? null : seat.id;
+        });
         unrecordedHoldIds = hold.seats.map((seat) => seat.id);
         // The cohort, read again now the seats are held (fix round 96b), as
         // /api/checkout does: a Back to draft that landed since the gate
@@ -684,6 +707,23 @@ export async function POST(req: NextRequest) {
     // leaves this false, and the account email, like the instructions and
     // the coach's notice, is not sent again.
     let owingPlayerNotYetTold = false;
+    // The account email, filled in as the players are recorded: it names
+    // the players newly told on this request, and nobody else (backlog
+    // #127). Before, it named the first player who still owed, so a later
+    // press that added a sibling sent "…spot is on your account" about the
+    // child the family had been told of already.
+    const notice = {
+      email: enrollmentMeta.contactEmail,
+      enrollmentId: null as string | null,
+      ownerId,
+      cohortId,
+      enrolled: {
+        group: emailGroup(cohort),
+        participantName: null as string | null,
+        playerNames: [] as string[],
+        paid: false,
+      },
+    };
     const claimedInviteIds: string[] = [];
     // A $20 another open payment has reserved is not this transfer's to use;
     // this transfer's own earlier holds do not count against it.
@@ -747,7 +787,6 @@ export async function POST(req: NextRequest) {
       }
       if (!result.alreadyPaid) {
         dueNames.push((player.name ?? enrollmentMeta.participantName ?? "").trim());
-        if (!alreadyTold) owingPlayerNotYetTold = true;
       }
       claimedInviteIds.push(result.inviteId);
       if (result.creditBookingId) claimedCreditBookingIds.push(result.creditBookingId);
@@ -783,32 +822,26 @@ export async function POST(req: NextRequest) {
           status: "pending",
           userId: ownerId,
         });
+        if (!alreadyTold) {
+          const name = (player.name ?? enrollmentMeta.participantName ?? "").trim();
+          if (!owingPlayerNotYetTold) {
+            notice.enrollmentId = enrollmentId;
+            notice.enrolled.participantName = name || null;
+          }
+          if (name) notice.enrolled.playerNames.push(name);
+          owingPlayerNotYetTold = true;
+        }
         if (!accountNoticeSent) {
           accountNoticeSent = true;
-          // A new email gets the set-up email naming every player on the
-          // transfer (owner, 2026-10-12); an existing, activated account
-          // gets "Your spot is on your account" with the dashboard link (H5).
-          // The e-transfer instructions themselves went out in
-          // recordEtransferIntent. One account email per cohort, whatever
-          // is retried. After the response (#84), so its timing never says
-          // whether the email has an account. By then every player on the
-          // request has been recorded, so it reads whether any of them is
-          // newly told: a second press for the same players sends nothing
-          // (backlog #121), and one that adds a player still does.
-          const notice = {
-            email: enrollmentMeta.contactEmail,
-            enrollmentId,
-            ownerId,
-            cohortId,
-            enrolled: {
-              group: emailGroup(cohort),
-              participantName: player.name ?? enrollmentMeta.participantName ?? null,
-              playerNames: players
-                .map((p) => (p.name ?? "").trim())
-                .filter(Boolean),
-              paid: false,
-            },
-          };
+          // A new email gets the set-up email (owner, 2026-10-12); an
+          // existing, activated account gets "Your spot is on your account"
+          // with the dashboard link (H5). The e-transfer instructions
+          // themselves went out in recordEtransferIntent. One account email
+          // per cohort, whatever is retried. After the response (#84), so
+          // its timing never says whether the email has an account. By then
+          // every player on the request has been recorded, so it reads who
+          // is newly told: a second press for the same players sends nothing
+          // (backlog #121), and one that adds a player names that player.
           after(async () => {
             if (!owingPlayerNotYetTold) return;
             await notifyEnrollmentAccount(notice).catch((err) =>

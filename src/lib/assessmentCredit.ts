@@ -4,9 +4,11 @@ import { updateAssessmentRow } from "@/lib/assessmentSheet";
 import { normTime, type BookingRow, type BlockRow } from "@/lib/assessments";
 import { ilikePattern, rowsWithEmail } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
+import { CreditRecordsUnavailable } from "@/lib/agreementCredit";
 import {
   ASSESSMENT_CREDIT_CENTS,
   accountCredits,
+  carriesCredit,
   decideCredits,
   writeCreditApplied,
   type AccountCredit,
@@ -38,28 +40,6 @@ function unusedCredits() {
     .eq("status", "completed")
     .eq("paid", true)
     .eq("credit_status", "unused");
-}
-
-/**
- * Which of these bookings still carry their $20: completed, paid and unused,
- * the one test every read here applies (unusedCredits). A booking the coach
- * has since marked unpaid, or whose card payment went back, is not among
- * them. A read that fails finds none. Never throws.
- */
-export async function creditsStillStanding(bookingIds: readonly string[]): Promise<Set<string>> {
-  const ids = [...new Set(bookingIds.filter(Boolean))];
-  if (!configured() || ids.length === 0) return new Set();
-  try {
-    const { data, error } = await unusedCredits().in("id", ids);
-    if (error) {
-      console.error("Credit read failed:", error.code ?? "unknown");
-      return new Set();
-    }
-    return new Set(((data as BookingRow[] | null) ?? []).map((row) => row.id));
-  } catch (err) {
-    console.error("Credit read failed:", err instanceof Error ? err.name : typeof err);
-    return new Set();
-  }
 }
 
 /**
@@ -115,6 +95,61 @@ export async function loadCreditBookings(input: {
     console.error("Credit read failed:", err instanceof Error ? err.name : typeof err);
     return [];
   }
+}
+
+/**
+ * The same bookings, by the same two reads, for the rule that holds each
+ * child to their written agreement (backlog #127,
+ * src/lib/agreementCredit.ts). A read that fails throws: that rule never
+ * works an amount out from half of the records.
+ */
+export async function loadCreditBookingsOrThrow(input: {
+  accountId: string | null;
+  participantIds: readonly string[];
+}): Promise<CreditBooking[]> {
+  if (!configured()) return [];
+  const ids = [...new Set(input.participantIds.map((id) => id.trim()).filter(Boolean))];
+  const reads = [
+    ids.length > 0 ? unusedCredits().in("participant_id", ids) : null,
+    input.accountId ? unusedCredits().eq("user_id", input.accountId).is("participant_id", null) : null,
+  ].filter((q): q is NonNullable<typeof q> => q !== null);
+  const byId = new Map<string, CreditBooking>();
+  for (const q of reads) {
+    const result = await q.then((r) => r, () => null);
+    if (!result || result.error) {
+      console.error("Credit read failed:", result?.error?.code ?? "unknown");
+      throw new CreditRecordsUnavailable("assessment bookings");
+    }
+    for (const row of ((result.data as BookingRow[] | null) ?? [])) byId.set(row.id, row);
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Whether a booking's $20 has been used ("applied"), still stands
+ * ("standing": completed, paid, unused) or is neither ("gone": withdrawn, or
+ * no such booking). Throws when it cannot be read.
+ */
+export async function readCreditState(bookingId: string): Promise<"applied" | "standing" | "gone"> {
+  if (!configured() || !bookingId) return "gone";
+  let answer: { data: unknown; error: { code?: string | null } | null };
+  try {
+    answer = await createServiceClient()
+      .from("assessment_bookings")
+      .select("id, status, paid, credit_status")
+      .eq("id", bookingId)
+      .maybeSingle();
+  } catch {
+    throw new CreditRecordsUnavailable("assessment booking");
+  }
+  if (answer.error) {
+    console.error("Credit read failed:", answer.error.code ?? "unknown");
+    throw new CreditRecordsUnavailable("assessment booking");
+  }
+  const row = answer.data as Pick<BookingRow, "status" | "paid" | "credit_status"> | null;
+  if (!row) return "gone";
+  if (row.credit_status === "applied") return "applied";
+  return carriesCredit(row) ? "standing" : "gone";
 }
 
 /**

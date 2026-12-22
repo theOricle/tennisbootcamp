@@ -50,8 +50,9 @@ async function quiet<T>(run: () => Promise<T>): Promise<T> {
 const PRICE = 21000;
 /** Households in the seeded run at the end (three players each). */
 const RANDOM_HOUSEHOLDS = 170;
-/** The wide seeded run (lapses, releases, late payments and withdrawals in any order). */
-const WIDE_HOUSEHOLDS = 150;
+/** The wide seeded run (lapses, releases, late payments and withdrawals in any order): households for each seed. */
+const WIDE_HOUSEHOLDS = 120;
+const WIDE_SEEDS = [20261221, 127, 9041];
 const HOLDER = { id: "u1", email: "holder@example.com" };
 const soon = () => new Date(Date.now() + 6 * 3600 * 1000).toISOString();
 
@@ -506,33 +507,46 @@ async function main() {
       console.log(`Both signed up, then a $20 withdrawn: ${after} households, ${((Date.now() - startedAfter) / 1000).toFixed(1)}s`);
     }
 
-    // Only a live hold keeps its $20. Both signed up, the first child's $20
-    // is withdrawn and the second child's hold has lapsed: that hold names
-    // nothing, so the one $20 left goes to the earliest child, once.
+    // A hold's time runs out while the sign-up still shows as pending
+    // (backlog #127). Both signed up, each with a $20 off, as their
+    // agreements say. The first child's $20 is withdrawn, and the second
+    // child's hold has run out while their row is still invited. The second
+    // child's agreement names their own $20, which still stands: it stays
+    // theirs, and the withdrawal changes only the amount of the child it
+    // was for. Before, the earlier child took it, and the second child's
+    // amount went up from their agreement while their row still showed
+    // pending. Only once the invitation itself has lapsed does the sign-up
+    // hold nothing, and the $20 that is left goes to the child still pending.
     {
       household(2, [null, null]);
-      await signUp("a lapsed hold of one's own; Ana", [0]);
-      await signUp("a lapsed hold of one's own; Ben", [1]);
+      await signUp("a hold past its time, still pending; Ana", [0]);
+      await signUp("a hold past its time, still pending; Ben", [1]);
       const ana = heldCredit("p1");
       const ben = heldCredit("p2");
-      check("a lapsed hold of one's own: each hold names its own $20", Boolean(ana.bookingId) && Boolean(ben.bookingId) && ana.bookingId !== ben.bookingId, { ana: ana.bookingId, ben: ben.bookingId });
+      check("a hold past its time, still pending: each hold names its own $20", Boolean(ana.bookingId) && Boolean(ben.bookingId) && ana.bookingId !== ben.bookingId, { ana: ana.bookingId, ben: ben.bookingId });
       if (ana.bookingId) await ways["marked unpaid by the coach"](ana.bookingId);
       if (ben.hold) ben.hold.expires_at = new Date(Date.now() - 60_000).toISOString();
-      // The plain rule: the $20 Ben's lapsed hold named is free again, and the earliest child is weighed first.
-      const freed = book.took.get("p2");
-      if (freed) book.free.push(freed);
-      book.took.set("p2", null);
-      reweigh("p1");
-      take("p2");
-      check("a lapsed hold of one's own: by the plain rule the one $20 left is the earlier child's", dueOf("p1") === PRICE - 2000 && dueOf("p2") === PRICE);
-      await rowsAgree("a lapsed hold of one's own; after");
+      check(
+        `a hold past its time, still pending: Ben keeps ${moneyCAD(PRICE - 2000)}, as his agreement says, and Ana, whose $20 went, is at ${moneyCAD(PRICE)}`,
+        (await coachSays(rowOf("p1"))) === PRICE && (await coachSays(rowOf("p2"))) === PRICE - 2000,
+        { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) }
+      );
+      // The invitation's own time runs out too: the sign-up holds nothing now.
+      rowOf("p2").expires_at = new Date(Date.now() - 60_000).toISOString();
+      check(
+        "…and once Ben's invitation has lapsed as well, the one $20 left is Ana's, whose sign-up still shows as pending",
+        (await coachSays(rowOf("p1"))) === PRICE - 2000 && (await coachSays(rowOf("p2"))) === PRICE,
+        { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) }
+      );
     }
 
-    // A late transfer gets back nothing its hold had lost. Two $20s, both
-    // children sign up. One child's hold lapses, or the coach releases the
-    // spot; then the other child's $20 is withdrawn, and the one $20 left is
-    // theirs. Marking the late transfer paid must not hand it back: each
+    // A late transfer gets back nothing its sign-up had lost. Two $20s, both
+    // children sign up. One child's invitation lapses, or the coach releases
+    // the spot; then the other child's $20 is withdrawn, and the one $20 left
+    // is theirs. Marking the late transfer paid must not hand it back: each
     // receipt states what the coach's screen showed, in either marking order.
+    // A hold whose time alone has run out, with the row still pending, has
+    // lost nothing (backlog #127): that child keeps their own $20.
     {
       const { adminReleaseHold } = await import("../lib/cohortActions");
       const losses = {
@@ -555,10 +569,13 @@ async function main() {
             const ben = heldCredit("p2");
             await lose("p2");
             if (ana.bookingId) await withdraw(ana.bookingId);
-            check(`${name}: the screen shows Ana ${moneyCAD(PRICE - 2000)} and Ben ${moneyCAD(PRICE)}`, (await coachSays(rowOf("p1"))) === PRICE - 2000 && (await coachSays(rowOf("p2"))) === PRICE, { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) });
+            // Still pending (the hold's time alone ran out), Ben keeps his own $20.
+            const benKeeps = loss === "the hold lapses";
+            const [anaDue, benDue] = benKeeps ? [PRICE, PRICE - 2000] : [PRICE - 2000, PRICE];
+            check(`${name}: the screen shows Ana ${moneyCAD(anaDue)} and Ben ${moneyCAD(benDue)}`, (await coachSays(rowOf("p1"))) === anaDue && (await coachSays(rowOf("p2"))) === benDue, { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) });
             const stated = new Map<string, number | null>();
             for (const pid of lateFirst ? ["p2", "p1"] : ["p1", "p2"]) stated.set(pid, await markAsShown(name, pid));
-            check(`${name}: the receipts say Ana ${moneyCAD(PRICE - 2000)} and Ben ${moneyCAD(PRICE)}`, stated.get("p1") === PRICE - 2000 && stated.get("p2") === PRICE, [...stated]);
+            check(`${name}: the receipts say Ana ${moneyCAD(anaDue)} and Ben ${moneyCAD(benDue)}`, stated.get("p1") === anaDue && stated.get("p2") === benDue, [...stated]);
             const used = rowsOf("assessment_bookings").filter((b) => b.credit_status !== "unused").map((b) => String(b.id));
             check(`${name}: one $20 is marked used, the one that was left`, used.length === 1 && used[0] === ben.bookingId && used[0] !== ana.bookingId, { used, ana: ana.bookingId, ben: ben.bookingId });
             late++;
@@ -631,120 +648,200 @@ async function main() {
 
   // The wide seeded run: the same households, with everything that can
   // happen to a sign-up drawn in any order. A hold's time runs out, the coach
-  // releases a spot, a transfer is marked paid (late or not), a $20 is
-  // marked unpaid or its card payment refunded. No plain rule is kept beside
-  // it; after every event the surfaces are held to each other.
+  // releases a spot, a transfer is marked paid (late or not) and the mark
+  // taken back, a $20 is marked unpaid, paid again or its card payment
+  // refunded. No plain rule is kept beside it. After every event each unpaid
+  // row, pending or not, is held to its own child's written agreement
+  // (backlog #127), and the rows are held to each other:
+  //
+  //   never below      no child is shown less than their agreement states,
+  //                    whatever $20 turned up since;
+  //   kept             a child whose sign-up still shows as pending keeps
+  //                    the $20 it reserved, while that $20 stands;
+  //   no more than     the children shown $20 off each have a $20 of their
+  //   there are        own to take it from (a seat whose own earlier payment
+  //                    used one aside);
+  //   no steady        a child shown more than their agreement has no $20
+  //   overcharge       left that they could reach;
+  //   spent once       each $20 marked used is one child's, and a seat uses
+  //                    one at most, however often it is marked paid.
+  //
+  // Several seeds, so the run is not one lucky order.
   {
-    const { adminReleaseHold } = await import("../lib/cohortActions");
+    const { adminReleaseHold, adminMarkInviteUnpaid } = await import("../lib/cohortActions");
     const { setBookingPaid } = await import("../lib/assessments");
     const { bookingReversalPatch } = await import("../lib/stripeOutcome");
-    let seed = 20261221;
-    const rand = () => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-    const pick = <T,>(list: readonly T[]) => list[Math.floor(rand() * list.length)];
     const cohort = (await getCohortById("et")) as NonNullable<Awaited<ReturnType<typeof getCohortById>>>;
-    const isLive = (row: Record<string, unknown>) => row.status === "invited" && Date.parse(String(row.expires_at)) > Date.now();
-    const liveHold = (row: Record<string, unknown>) =>
+    type Row = Record<string, unknown>;
+    const isLive = (row: Row) => row.status === "invited" && Date.parse(String(row.expires_at)) > Date.now();
+    const liveHold = (row: Row) =>
       rowsOf("seat_holds").find((h) => h.invite_id === row.id && h.status === "held" && Date.parse(String(h.expires_at)) > Date.now());
-    const stands = (b: Record<string, unknown>) => b.status === "completed" && b.paid === true && b.credit_status === "unused";
+    const stands = (b: Row) => b.status === "completed" && b.paid === true && b.credit_status === "unused";
+    /** Whether each of these children can be given a $20 of their own: one that names them, or nobody. */
+    const eachHasOne = (pids: string[], credits: Row[]): boolean => {
+      if (pids.length === 0) return true;
+      const [pid, ...rest] = pids;
+      return credits.some((c, at) => (c.participant_id === pid || c.participant_id == null) && eachHasOne(rest, credits.filter((_, k) => k !== at)));
+    };
     const started = Date.now();
     const drawn: Record<string, number> = {};
     let events = 0;
-    for (let h = 0; h < WIDE_HOUSEHOLDS; h++) {
-      const credits = Array.from({ length: Math.floor(rand() * 4) }, () => pick([null, null, ...PIDS]));
-      household(3, credits);
-      const waiting = [0, 1, 2];
-      const base = `wide household ${h + 1} ($20s naming [${credits.map((c) => c ?? "nobody").join(", ")}])`;
-      const trail: string[] = [];
-      let lower = 0; // receipts that stated the amount with $20 off
-      const length = 4 + Math.floor(rand() * 9);
-      for (let event = 1; event <= length; event++) {
-        const rows = rowsOf("cohort_invites") as Record<string, unknown>[];
-        const unpaid = rows.filter((r) => r.status !== "paid");
-        const live = rows.filter(isLive);
-        const standing = (rowsOf("assessment_bookings") as Record<string, unknown>[]).filter(stands);
-        const options: string[] = [];
-        if (waiting.length > 0) options.push("sign-up", "sign-up");
-        if (unpaid.length > 0) options.push("paid");
-        if (live.length > 0) options.push("lapse", "release");
-        if (standing.length > 0) options.push("unpaid", "refund");
-        if (options.length === 0) break;
-        const kind = pick(options);
-        // What each live row showed before, and the $20 its live hold names.
-        const before = new Map<string, number>();
-        for (const row of live) before.set(String(row.id), await coachSays(row));
-        let withdrawn: string | null = null;
-        let touched: string | null = null;
-        let what = kind;
-        if (kind === "sign-up") {
-          const who = [waiting.splice(Math.floor(rand() * waiting.length), 1)[0]];
-          if (waiting.length > 0 && rand() < 0.3) who.push(waiting.splice(Math.floor(rand() * waiting.length), 1)[0]);
-          what = `sign-up of ${who.map((i) => PIDS[i]).join("+")}`;
-          await signUp(`${base}, event ${event}, ${what}, after [${trail.join("; ")}]`, who, false);
-        } else if (kind === "paid") {
-          const row = pick(unpaid);
-          touched = String(row.id);
-          what = `${isLive(row) && liveHold(row) ? "" : "late "}transfer of ${row.participant_id} marked paid`;
-          const stated = await markAsShown(`${base}, event ${event}, ${what}, after [${trail.join("; ")}]`, String(row.participant_id));
-          if (stated === PRICE - 2000) lower++;
-        } else if (kind === "lapse") {
-          const row = pick(live);
-          touched = String(row.id);
-          const both = rand() < 0.7;
-          what = `${row.participant_id}'s hold${both ? " and invitation" : ""} lapsed`;
-          lapseHold(String(row.participant_id), both);
-        } else if (kind === "release") {
-          const row = pick(live);
-          touched = String(row.id);
-          what = `${row.participant_id}'s spot released`;
-          const result = await quiet(() => adminReleaseHold("et", String(row.id)));
-          check(`${base}, event ${event}: the release is written`, result.ok, result);
-        } else {
-          const booking = pick(standing);
-          withdrawn = String(booking.id);
-          what = `$20 ${withdrawn} ${kind === "unpaid" ? "marked unpaid" : "refunded"}`;
-          if (kind === "unpaid") {
-            const result = await quiet(() => setBookingPaid(withdrawn as string, false));
-            check(`${base}, event ${event}: the unpaid mark is written`, result.ok, result);
+    let held = 0; // times a child agreed at the full price stayed there with a free $20 in reach
+    let keptLapsed = 0; // times a pending child kept its $20 after its hold's time
+    let remarked = 0; // paid marks made a second time on a seat that had used a $20
+    for (const firstSeed of WIDE_SEEDS) {
+      let seed = firstSeed;
+      const rand = () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(rand() * list.length)];
+      for (let h = 0; h < WIDE_HOUSEHOLDS; h++) {
+        const credits = Array.from({ length: Math.floor(rand() * 4) }, () => pick([null, null, ...PIDS]));
+        household(3, credits);
+        const waiting = [0, 1, 2];
+        const base = `wide household ${h + 1}, seed ${firstSeed} ($20s naming [${credits.map((c) => c ?? "nobody").join(", ")}])`;
+        const trail: string[] = [];
+        /** What each child's agreement states, and the $20 their sign-up reserved. */
+        const agreed = new Map<string, number>();
+        const reserved = new Map<string, string | null>();
+        /** The $20 each seat's own payment used. */
+        const spent = new Map<string, string>();
+        const unpaidOnce = new Set<string>(); // $20s the coach marked unpaid
+        const length = 4 + Math.floor(rand() * 10);
+        for (let event = 1; event <= length; event++) {
+          const rows = rowsOf("cohort_invites") as Row[];
+          const unpaid = rows.filter((r) => r.status !== "paid");
+          const paid = rows.filter((r) => r.status === "paid");
+          const live = rows.filter(isLive);
+          const all = rowsOf("assessment_bookings") as Row[];
+          const standing = all.filter(stands);
+          const back = all.filter((b) => unpaidOnce.has(String(b.id)) && b.paid === false && b.status === "completed" && b.credit_status === "unused");
+          const options: string[] = [];
+          if (waiting.length > 0) options.push("sign-up", "sign-up");
+          if (unpaid.length > 0) options.push("paid", "paid");
+          if (paid.length > 0) options.push("unmark");
+          if (live.length > 0) options.push("lapse", "release");
+          if (standing.length > 0) options.push("unpaid", "refund");
+          if (back.length > 0) options.push("repaid");
+          if (options.length === 0) break;
+          const kind = pick(options);
+          let what = kind;
+          if (kind === "sign-up") {
+            const who = [waiting.splice(Math.floor(rand() * waiting.length), 1)[0]];
+            if (waiting.length > 0 && rand() < 0.3) who.push(waiting.splice(Math.floor(rand() * waiting.length), 1)[0]);
+            what = `sign-up of ${who.map((i) => PIDS[i]).join("+")}`;
+            const name = `${base}, event ${event}, ${what}, after [${trail.join("; ")}]`;
+            await signUp(name, who, false);
+            // What the agreement states for each child: the row's own amount
+            // now, which the sign-up's surfaces were just held to in total.
+            let total = 0;
+            for (const i of who) {
+              const row = rowOf(PIDS[i]);
+              const amount = row ? await coachSays(row) : PRICE;
+              agreed.set(PIDS[i], amount);
+              reserved.set(PIDS[i], row ? ((liveHold(row)?.credit_booking_id as string | null | undefined) ?? null) : null);
+              total += amount;
+              check(`${name}: ${PIDS[i]}'s hold names a $20 exactly when the agreement takes one off`, Boolean(reserved.get(PIDS[i])) === (amount === PRICE - 2000), { amount, hold: reserved.get(PIDS[i]) });
+            }
+            const agreements = mail.sent.filter(isAgreement);
+            const stated = agreements.length > 0 ? totalIn(agreements[agreements.length - 1].text) : null;
+            check(`${name}: the children's amounts add up to the agreement's total`, stated === moneyCAD(total), { stated, total });
+          } else if (kind === "paid") {
+            const row = pick(unpaid);
+            const pid = String(row.participant_id);
+            const again = spent.has(pid);
+            what = `${isLive(row) && liveHold(row) ? "" : "late "}transfer of ${pid} marked paid${again ? " again" : ""}`;
+            const name = `${base}, event ${event}, ${what}, after [${trail.join("; ")}]`;
+            const usedBefore = new Set(all.filter((b) => b.credit_status !== "unused").map((b) => String(b.id)));
+            const stated = await markAsShown(name, pid);
+            const newlyUsed = (rowsOf("assessment_bookings") as Row[]).filter((b) => b.credit_status !== "unused" && !usedBefore.has(String(b.id))).map((b) => String(b.id));
+            check(`${name}: a receipt with $20 off is one $20 marked used, and a full-price one is none`, again ? newlyUsed.length === 0 : newlyUsed.length === (stated === PRICE - 2000 ? 1 : 0), { stated, newlyUsed, again });
+            check(`${name}: the receipt is not below ${pid}'s agreement`, stated !== null && stated >= (agreed.get(pid) ?? PRICE), { stated, agreed: agreed.get(pid) });
+            if (again) {
+              remarked++;
+              check(`${name}: marked paid again, the receipt states the same amount and no second $20 is used`, stated === PRICE - 2000 && newlyUsed.length === 0, { stated, newlyUsed });
+            } else if (newlyUsed.length === 1) spent.set(pid, newlyUsed[0]);
+          } else if (kind === "unmark") {
+            const row = pick(paid);
+            what = `${row.participant_id}'s paid mark taken back`;
+            const result = await quiet(() => adminMarkInviteUnpaid("et", String(row.id)));
+            check(`${base}, event ${event}: the paid mark is taken back`, result.ok, result);
+          } else if (kind === "lapse") {
+            const row = pick(live);
+            const both = rand() < 0.6;
+            what = `${row.participant_id}'s hold${both ? " and invitation" : ""} lapsed`;
+            lapseHold(String(row.participant_id), both);
+          } else if (kind === "release") {
+            const row = pick(live);
+            what = `${row.participant_id}'s spot released`;
+            const result = await quiet(() => adminReleaseHold("et", String(row.id)));
+            check(`${base}, event ${event}: the release is written`, result.ok, result);
+          } else if (kind === "repaid") {
+            const booking = pick(back);
+            what = `$20 ${booking.id} marked paid again`;
+            const result = await quiet(() => setBookingPaid(String(booking.id), true));
+            check(`${base}, event ${event}: the paid mark is written`, result.ok, result);
           } else {
-            Object.assign(booking, bookingReversalPatch(booking as { status: string; paid: boolean }, "refunded"));
+            const booking = pick(standing);
+            what = `$20 ${booking.id} ${kind === "unpaid" ? "marked unpaid" : "refunded"}`;
+            if (kind === "unpaid") {
+              const result = await quiet(() => setBookingPaid(String(booking.id), false));
+              check(`${base}, event ${event}: the unpaid mark is written`, result.ok, result);
+              unpaidOnce.add(String(booking.id));
+            } else {
+              Object.assign(booking, bookingReversalPatch(booking as { status: string; paid: boolean }, "refunded"));
+            }
           }
-        }
-        drawn[kind] = (drawn[kind] ?? 0) + 1;
-        events++;
-        trail.push(what);
-        const name = `${base}, after [${trail.join("; ")}]`;
-        const bookings = rowsOf("assessment_bookings") as Record<string, unknown>[];
-        const nowLive = (rowsOf("cohort_invites") as Record<string, unknown>[]).filter(isLive);
-        let promised = 0;
-        for (const row of nowLive) {
-          const coach = await coachSays(row);
-          const dashboard = (await quiet(() => inviteAmountDue(row as Parameters<typeof inviteAmountDue>[0], cohort))).amountDueCents;
-          check(`${name}: the dashboard and the coach's screen agree on ${row.participant_id}`, dashboard === coach, { dashboard, coach });
-          if (coach === PRICE - 2000) promised++;
-          const hold = liveHold(row);
-          const named = hold?.credit_booking_id ? bookings.find((b) => b.id === hold.credit_booking_id) : undefined;
-          if (named && stands(named)) check(`${name}: ${row.participant_id}'s live hold keeps the $20 it names`, coach === PRICE - 2000, coach);
-          // Another child's event moves this child's amount two ways only: up,
-          // when a $20 is withdrawn and no live hold of theirs names one that
-          // stands; down, when a sibling's lapse or release frees a $20.
-          const was = before.get(String(row.id));
-          if (was !== undefined && String(row.id) !== touched) {
-            const ok = withdrawn ? coach === was || (coach > was && !(named && stands(named))) : kind === "lapse" || kind === "release" ? coach <= was : coach === was;
-            check(`${name}: ${row.participant_id}'s amount moved only as it may`, ok, { was, coach });
+          drawn[kind] = (drawn[kind] ?? 0) + 1;
+          events++;
+          trail.push(what);
+          const name = `${base}, after [${trail.join("; ")}]`;
+          const bookings = rowsOf("assessment_bookings") as Row[];
+          const left = bookings.filter(stands);
+          // Every unpaid row, pending or not: a late transfer can still be
+          // marked paid at the amount the coach's screen shows.
+          const shown = new Map<string, number>();
+          for (const row of (rowsOf("cohort_invites") as Row[]).filter((r) => r.status !== "paid")) {
+            const pid = String(row.participant_id);
+            const coach = await coachSays(row);
+            const dashboard = (await quiet(() => inviteAmountDue(row as Parameters<typeof inviteAmountDue>[0], cohort))).amountDueCents;
+            check(`${name}: the dashboard and the coach's screen agree on ${pid}`, dashboard === coach, { dashboard, coach });
+            shown.set(pid, coach);
+            const agreement = agreed.get(pid) ?? PRICE;
+            check(`${name}: ${pid} is not shown less than their agreement states`, coach >= agreement, { agreement, coach });
+            const hold = liveHold(row);
+            const named = hold?.credit_booking_id ? bookings.find((b) => b.id === hold.credit_booking_id) : undefined;
+            if (named && stands(named)) check(`${name}: ${pid}'s live hold keeps the $20 it names`, coach === PRICE - 2000, coach);
+            const own = reserved.get(pid) ? bookings.find((b) => b.id === reserved.get(pid)) : undefined;
+            if (isLive(row) && agreement === PRICE - 2000 && own && stands(own)) {
+              check(`${name}: ${pid}'s sign-up still shows as pending, so it keeps the $20 it reserved`, coach === PRICE - 2000, coach);
+              if (!hold) keptLapsed++;
+            }
           }
+          const off = [...shown].filter(([pid, amount]) => amount === PRICE - 2000 && !spent.has(pid)).map(([pid]) => pid);
+          check(`${name}: every child shown $20 off has a $20 of their own to take it from`, eachHasOne(off, left), { off, standing: left.map((b) => b.participant_id ?? "nobody") });
+          for (const [pid, amount] of shown) {
+            const agreement = agreed.get(pid) ?? PRICE;
+            if (spent.has(pid)) {
+              check(`${name}: ${pid}'s seat, whose payment used a $20, is shown that amount`, amount === PRICE - 2000, amount);
+              continue;
+            }
+            if (amount > agreement) {
+              check(`${name}: ${pid} is shown more than their agreement only while no $20 is left for them`, !eachHasOne([...off, pid], left), { off, standing: left.map((b) => b.participant_id ?? "nobody") });
+            }
+            if (agreement === PRICE && eachHasOne([...off, pid], left)) held++;
+          }
+          const used = bookings.filter((b) => b.credit_status !== "unused").map((b) => String(b.id)).sort();
+          check(`${name}: each $20 marked used is one seat's payment, and none is used twice`, used.join() === [...spent.values()].sort().join(), { used, spent: [...spent] });
         }
-        check(`${name}: no more children are shown $20 off than $20s stand`, promised <= bookings.filter(stands).length, { promised, standing: bookings.filter(stands).length });
-        const used = bookings.filter((b) => b.credit_status !== "unused").length;
-        check(`${name}: each $20 marked used is one receipt's, and none is used twice`, used === lower, { used, lower });
       }
     }
-    for (const kind of ["sign-up", "paid", "lapse", "release", "unpaid", "refund"]) check(`the wide run drew "${kind}" many times`, (drawn[kind] ?? 0) >= 20, drawn);
-    console.log(`Wide seeded run: ${WIDE_HOUSEHOLDS} households, ${events} events (${Object.entries(drawn).map(([k, n]) => `${k} ${n}`).join(", ")}), ${((Date.now() - started) / 1000).toFixed(1)}s`);
+    for (const kind of ["sign-up", "paid", "unmark", "lapse", "release", "unpaid", "refund", "repaid"]) check(`the wide run drew "${kind}" many times`, (drawn[kind] ?? 0) >= 20, drawn);
+    check("the wide run holds the cases themselves, many times: a full-price agreement with a free $20 in reach, a pending child past its hold's time, a paid mark made again", held >= 20 && keptLapsed >= 20 && remarked >= 20, { held, keptLapsed, remarked });
+    console.log(`Wide seeded run: ${WIDE_SEEDS.length} seeds, ${WIDE_SEEDS.length * WIDE_HOUSEHOLDS} households, ${events} events (${Object.entries(drawn).map(([k, n]) => `${k} ${n}`).join(", ")}), ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
 
   if (failed > 0) {
