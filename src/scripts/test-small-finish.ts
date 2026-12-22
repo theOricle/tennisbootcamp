@@ -399,9 +399,16 @@ console.log("9. One dropdown on the public pages: the text field's box, with a d
     box.props.onChange?.({ target: { value: "advanced" } } as ChangeEvent<HTMLSelectElement, HTMLSelectElement>);
     return /<select id="level"/.test(shown) && count(shown, "<option ") === 3 && count(shown, 'selected=""') === 1 && shown.includes('<option value="novice" selected="">') && picked.join() === "advanced";
   });
-  const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/") && !f.startsWith("src/components/admin/"));
-  check("no public page draws one of its own (the account's player editor and the coach's pages and their components keep theirs)", () =>
+  // The coach's pages keep the browser's own arrow, and of the components only
+  // the coach's Location field does (backlog #125): any other component that
+  // draws one, a later public one included, is caught here.
+  const outside = SITE_FILES.filter((f) => /<select\b/.test(read(f)) && !f.startsWith("src/app/admin/") && f !== "src/components/admin/LocationField.tsx");
+  check("no public page draws one of its own (the account's player editor, the coach's pages and the coach's Location field keep theirs)", () =>
     outside.join() === "src/app/profile/PlayerEditor.tsx,src/components/ui/Select.tsx", () => outside.join(", "));
+  // …and the coach's components are drawn on the coach's pages alone, so the
+  // field's own dropdown never reaches a public page through one of them.
+  const coachOnly = SITE_FILES.filter((f) => /from "@\/components\/admin\//.test(read(f)) && !f.startsWith("src/app/admin/") && !f.startsWith("src/components/admin/"));
+  check("…and only the coach's pages draw the coach's components, that field among them", () => coachOnly.length === 0, () => coachOnly.join(", "));
 }
 
 // ─── 10, 11. The page root again ─────────────────────────────────────────────
