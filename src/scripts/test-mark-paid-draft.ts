@@ -227,7 +227,7 @@ async function main() {
     const at = actions.indexOf("export async function adminMarkInvitePaid(");
     const body = actions.slice(at, actions.indexOf("\n}\n", at));
     const refusedAt = body.indexOf("markPaidRefusal(cohortBefore)");
-    check("adminMarkInvitePaid asks the rule before it marks, settles, spends a credit or sends", refusedAt > 0 && ["markInvitePaidAndMaybeConfirm(", "settleEtransferEnrollment(", "inviteAmountDueCents(", "sendMarkPaidReceipt("].every((step) => body.indexOf(step) > refusedAt));
+    check("adminMarkInvitePaid asks the rule before it marks, settles, spends a credit or sends", refusedAt > 0 && ["markInvitePaidAndMaybeConfirm(", "settleEtransferEnrollment(", "inviteCredit(", "sendMarkPaidReceipt("].every((step) => body.indexOf(step) > refusedAt));
     check("…and the card rails are untouched: the rule sits in the coach's action only", (actions.match(/markPaidRefusal\(/g) ?? []).length === 1);
     const route = read("src/app/api/admin/cohorts/[id]/route.ts");
     check("the route's mark_paid answers a refusal with its line and a 400", route.includes("const result = await adminMarkInvitePaid(id, inviteId, note);\n      if (!result.ok) {\n        return NextResponse.json({ error: result.error }, { status: 400 });"));

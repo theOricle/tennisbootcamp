@@ -157,6 +157,9 @@ function defaults(table: string, row: Row): Row {
   return out;
 }
 
+/** The columns that are uuids in the database, in every table the tests use. */
+const UUID_COLUMNS = new Set(["id", "invite_id", "user_id", "participant_id", "account_id", "credit_booking_id", "cohort_id", "enrollment_id", "booking_id"]);
+
 function query(table: string) {
   const filters: ((r: Row) => boolean)[] = [];
   const orders: { column: string; ascending: boolean }[] = [];
@@ -167,10 +170,21 @@ function query(table: string) {
   let countOnly = false;
 
   const matching = () => (tables[table] ?? []).filter((r) => filters.every((f) => f(r)));
+  // A uuid column compared with a value that is no uuid: Postgres refuses
+  // the whole statement (22P02), whatever else it asks. The tests' rows use
+  // short ids ("i-ana") where the database has uuids, so the stand-in
+  // refuses what neither can be: anything but letters, digits and hyphens.
+  let badId: DbError | null = null;
+  const notAnId = (column: string, values: readonly unknown[]) => {
+    if (!UUID_COLUMNS.has(column)) return;
+    const bad = values.find((v) => typeof v === "string" && !/^[0-9a-zA-Z-]+$/.test(v));
+    if (bad !== undefined) badId = { code: "22P02", message: `invalid input syntax for type uuid: "${String(bad)}"` };
+  };
 
   function run(): Answer {
     const refused = refusal(table, payload ?? undefined);
     if (refused) return { data: null, error: refused, count: null };
+    if (badId) return { data: null, error: badId, count: null };
     tables[table] ??= [];
     if (op === "select" && readFailure) {
       const failed = readFailure(table);
@@ -267,14 +281,17 @@ function query(table: string) {
       return q;
     },
     eq: (column: string, value: unknown) => {
+      notAnId(column, [value]);
       filters.push((r) => r[column] === value);
       return q;
     },
     neq: (column: string, value: unknown) => {
+      notAnId(column, [value]);
       filters.push((r) => r[column] !== value);
       return q;
     },
     in: (column: string, values: readonly unknown[]) => {
+      notAnId(column, values);
       filters.push((r) => values.includes(r[column]));
       return q;
     },
