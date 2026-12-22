@@ -12,6 +12,7 @@
 // UTC date math — no timezones, no Date.now(), no database.
 
 import type { SessionSlot } from "@/types/cohort";
+import { MAKEUP_WEEKS_DEFAULT } from "@/content/policies";
 
 export type PlannedSession = {
   date: string; // ISO
@@ -99,6 +100,30 @@ export function scheduledEndDate(
   return sessions.length ? sessions[sessions.length - 1].date : startDate;
 }
 
+/**
+ * How many weeks a block's make-ups may run past its last class: the cap the
+ * coach set on the block (cohorts.makeup_max_weeks), else the policies'
+ * default. Every place that states or applies the window reads this.
+ */
+export function blockMakeupWeeks(block: { makeupMaxWeeks?: number | null }): number {
+  const own = block.makeupMaxWeeks;
+  return typeof own === "number" && Number.isInteger(own) && own >= 0 ? own : MAKEUP_WEEKS_DEFAULT;
+}
+
+/**
+ * The last day a make-up can land on: the block's last scheduled class plus
+ * its make-up weeks. planMakeup turns a cancellation past this date into a
+ * credit, and the written agreement states the same date.
+ */
+export function makeupWindowEnd(params: {
+  startDate: string;
+  weeks: number;
+  slots: SessionSlot[];
+  makeupMaxWeeks: number;
+}): string {
+  return addDaysISO(scheduledEndDate(params.startDate, params.weeks, params.slots), params.makeupMaxWeeks * 7);
+}
+
 export type ExistingSession = {
   date: string;   // ISO
   start: string;  // "17:00" (or "17:00:00" — normalized here)
@@ -137,10 +162,7 @@ export function planMakeup(params: {
       .map((s) => `${s.date}|${normTime(s.start)}`)
   );
 
-  const capDate = addDaysISO(
-    scheduledEndDate(params.startDate, params.weeks, params.slots),
-    params.makeupMaxWeeks * 7
-  );
+  const capDate = makeupWindowEnd(params);
 
   let candidate = addDaysISO(params.cancelledDate, 7);
   while (occupied.has(`${candidate}|${start}`)) {

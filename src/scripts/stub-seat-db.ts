@@ -82,7 +82,7 @@ export function setReadFailure(next: ReadFailure | null): void {
  * test guards against its own queries setting it off again.
  * `setAfterQuery(null)` clears it.
  */
-type AfterQuery = (table: string, op: "select" | "insert" | "update" | "upsert", payload: Row | Row[] | null) => Promise<void> | void;
+type AfterQuery = (table: string, op: "select" | "insert" | "update" | "upsert" | "delete", payload: Row | Row[] | null) => Promise<void> | void;
 /** Make the database function answer with an error (backlog #110), until cleared. */
 type RpcFailure = (name: string) => DbError | "throw" | "empty" | null;
 let rpcFailure: RpcFailure | null = null;
@@ -143,6 +143,8 @@ function defaults(table: string, row: Row): Row {
   clock += 1000; // each new row a second after the last, so "newest" is well defined
   const stamp = new Date(clock).toISOString();
   const out: Row = { id: newId(), created_at: stamp, ...row };
+  // A counted try is stamped now: the limits read the last hour and day.
+  if (table === "submission_limits" && !row.created_at) out.created_at = new Date().toISOString();
   if (table === "cohort_invites") {
     out.invited_at ??= stamp;
     out.user_id ??= null;
@@ -158,7 +160,7 @@ function defaults(table: string, row: Row): Row {
 function query(table: string) {
   const filters: ((r: Row) => boolean)[] = [];
   const orders: { column: string; ascending: boolean }[] = [];
-  let op: "select" | "insert" | "update" | "upsert" = "select";
+  let op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
   let payload: Row | Row[] | null = null;
   let conflict: string[] = [];
   let limit: number | null = null;
@@ -173,6 +175,11 @@ function query(table: string) {
     if (op === "select" && readFailure) {
       const failed = readFailure(table);
       if (failed) return { data: null, error: failed, count: null };
+    }
+    if (op === "delete") {
+      const gone = new Set(matching());
+      tables[table] = tables[table].filter((r) => !gone.has(r));
+      return { data: [...gone], error: null };
     }
     if (op !== "select" && writeFailure) {
       const failed = writeFailure(table, op, payload);
@@ -252,6 +259,11 @@ function query(table: string) {
       op = "upsert";
       payload = rows;
       conflict = (opts?.onConflict ?? "").split(",").map((c) => c.trim()).filter(Boolean);
+      return q;
+    },
+    // The submission limits take a counted try back (test-agreement-route.ts).
+    delete: () => {
+      op = "delete";
       return q;
     },
     eq: (column: string, value: unknown) => {

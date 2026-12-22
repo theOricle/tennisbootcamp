@@ -574,7 +574,7 @@ async function main() {
 
     const emailSrc = code("src/lib/email.ts");
     const stubs = consoleCalls(emailSrc).filter((c) => c.includes("STUB EMAIL"));
-    check("every skipped-email line is a fixed label for its kind", stubs.length === 19 && stubs.every((c) => /^console\.log\(["`]\[STUB EMAIL — set RESEND_API_KEY\] An? [A-Za-z0-9 $-]+ email was skipped(\."\)| → \$\{INBOX\}(\\n {2}\$\{adminUrl\})?`\))$/.test(c)), stubs.filter((c) => !/email was skipped/.test(c)));
+    check("every skipped-email line is a fixed label for its kind", stubs.length === 20 && stubs.every((c) => /^console\.log\(["`]\[STUB EMAIL — set RESEND_API_KEY\] An? [A-Za-z0-9 $-]+ email was skipped(\."\)| → \$\{INBOX\}(\\n {2}\$\{adminUrl\})?`\))$/.test(c)), stubs.filter((c) => !/email was skipped/.test(c)));
     check("…the coach's inbox and the admin page's link are the only things a label carries", stubs.every((c) => (c.match(/\$\{[^}]*\}/g) ?? []).every((v) => v === "${INBOX}" || v === "${adminUrl}")) && emailSrc.includes('const INBOX = "info@tennisbootcamp.ca";'));
 
     // The same, at run time: every email skipped with sample people in it.

@@ -11,7 +11,9 @@
 //   - per address, per form: 20 an hour, 30 a day;
 //   - per email, per form: 5 an hour, 10 a day;
 //   - across the three forms that send our email (the quiz, the booking, the
-//     e-transfer), 20 a day per address and 12 a day per email.
+//     e-transfer), 19 a day per address and 12 a day per email;
+//   - the written agreement, counted on its own: 19 a day per address and 8
+//     a day per email.
 // What is counted is a try, with one exception (safety review): an e-transfer
 // try counts once for each player on it, because it sends two emails for each
 // player (the instructions, and the coach's notice) and one account email.
@@ -24,15 +26,48 @@
 // A family entering two children separately on every form and retrying each
 // once sends 4 per form: inside every limit, the 12 a day per email across
 // the email forms included; one e-transfer for both children, retried once,
-// counts the same 4. Twenty families on the club's one Wi-Fi can each send a
-// one-player e-transfer inside one hour of a sign-up evening, so the eleventh
-// is never refused; a family paying for two players counts as two of the
-// twenty. A script on one address is refused once 20 hits are counted on the
-// email forms in a day, and one request carries at most 12 players (the
-// routes refuse a longer list, and a body over 20 KB), so the most that gets
-// through is 19 one-player tries and one of 12: 31 players, 82 emails, under
-// the 100. The same two caps keep one enroll try to 12 Sheet rows.
-// An IPv6 address counts by its /64, which one home or office holds whole.
+// counts the same 4. Nineteen families on the club's one Wi-Fi can each send
+// a one-player e-transfer inside one hour of a sign-up evening, so the
+// eleventh is never refused; a family paying for two players counts as two
+// of the nineteen. A script on one address is refused once 19 hits are
+// counted on the email forms in a day, and one request carries
+// at most 12 players (the routes refuse a longer list, and a body over 20
+// KB), so the most that gets through the forms is 18 one-player tries and
+// one of 12: 30 players, 79 emails. The same two caps keep one enroll try to
+// 12 Sheet rows. An IPv6 address counts by its /64, which one home or office
+// holds whole.
+//
+// The written agreement (backlog #2b) is one more email of ours, sent before
+// the e-transfer details show. It has a day's budget of its own:
+//   - Each agreement is counted under two keys of its own (the same keyed
+//     hash, with a kind of its own for the address and one for the email),
+//     in a scope the table already takes. At most 19 a day for one address
+//     and 8 a day for one email, whatever the household's size.
+//   - It counts toward no form's limit and not toward the email forms'
+//     budget, and the forms' hits do not count toward it: a different key
+//     never meets theirs.
+//   - The sign-up page's agreement step (the e-transfer route, `stage:
+//     "agreement"`) counts one. An agreement "I've sent it" has to send
+//     itself (a request sent past the page, or a corrected agreement) counts
+//     one the same way, before it goes, and so does the card checkout's
+//     (src/app/api/checkout/route.ts), in this same budget. One that then
+//     does not go (the mail service refused it, or took too long) is given
+//     back, and so is the count of a request that sent no email: the
+//     agreement for that sign-up was accepted before (a reload of the page),
+//     or every player is already paid. Only an agreement that went is
+//     counted.
+//   - "I've sent it" counts as it did before: one try against the e-transfer
+//     form's own limits, and once for each player against the email budget.
+// So the two budgets add up: 79 emails through the forms and 19 agreements
+// is 98 a day for one address, under the 100 (maxDailyEmailsPerAddress).
+// That is why the email forms' budget for one address is 19 and not 20.
+// Nineteen one-player families on one shared network get through both steps
+// in a day, all inside one hour. A parent enrolling three children one at a
+// time counts 3 tries (of 5 an hour), 3 emails' worth of the forms' budget
+// (of 12) and 3 agreements (of 8); the largest household, 12 players on one
+// transfer, counts 1 try and 1 agreement. A script sending agreements, by
+// either way to pay, is refused at the agreement's budget: 8 a day for one
+// email, 19 a day for one address.
 //
 // Pure: the counting and the hashing. The table reads and writes live in
 // src/lib/submissionLimitsDb.ts; src/scripts/test-submission-limits.ts pins
@@ -66,8 +101,17 @@ export const PLAYER_MAIL_SCOPE = "etransfer_player";
 export const LIMITS = {
   perAddress: { hour: 20, day: 30 },
   perEmail: { hour: 5, day: 10 },
-  mail: { addressDay: 20, emailDay: 12 },
+  mail: { addressDay: 19, emailDay: 12 },
+  /** The written agreement's own day (backlog #2b). */
+  agreement: { addressDay: 19, emailDay: 8 },
 } as const;
+
+/**
+ * The scope an agreement's count is stored under. The table has taken it
+ * since migration 0011; the count is told apart by its keys, which are the
+ * agreement's own (limitKeyHash's "agreement-address" and "agreement-email").
+ */
+export const AGREEMENT_SCOPE: LimitScope = "etransfer";
 
 const HOUR_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * HOUR_MS;
@@ -88,7 +132,11 @@ export type LimitHit = { keyHash: string; scope: LimitScope | string; createdAt:
  * address nor the email is ever stored; the same value always gives the same
  * hash, so it can be counted.
  */
-export function limitKeyHash(secret: string, kind: "address" | "email" | "account", value: string): string {
+export function limitKeyHash(
+  secret: string,
+  kind: "address" | "email" | "account" | "agreement-address" | "agreement-email",
+  value: string
+): string {
   return createHmac("sha256", secret).update(`tb-submission-limits:v1:${kind}:${value}`).digest("hex");
 }
 
@@ -210,13 +258,14 @@ export function submissionWeight(weight: number | null | undefined): number {
 }
 
 /**
- * The most transactional emails one network address can cause in a day
- * through the email forms: every counted hit stands for at most three, and
- * the last try let through may carry a full household.
+ * The most transactional emails one network address can cause in a day:
+ * through the email forms every counted hit stands for at most three, and
+ * the last try let through may carry a full household; and the day's
+ * written agreements, which are counted on their own.
  */
 export function maxDailyEmailsPerAddress(): number {
   const lastTry = 2 * MAX_PARTICIPANTS_PER_ACCOUNT + 1;
-  return (LIMITS.mail.addressDay - 1) * 3 + lastTry;
+  return (LIMITS.mail.addressDay - 1) * 3 + lastTry + LIMITS.agreement.addressDay;
 }
 
 /** A try that was counted: whether it may go ahead, and how to take it back. */
@@ -283,6 +332,40 @@ export async function takeTicket(
     .map((h) => ({ keyHash: h.key_hash, scope: h.scope, createdAt: h.created_at }));
   const verdict = limitVerdict({ scope: input.scope, addressHash, emailHash, hits: others, now: input.now });
   if (!verdict.allowed) {
+    await release();
+    return { allowed: false, release: async () => {} };
+  }
+  return { allowed: true, release };
+}
+
+/**
+ * Count one written agreement (backlog #2b), atomically as takeTicket does:
+ * recorded first, then weighed against the agreements counted before it in
+ * the last day, under the agreement's own two keys. Over the budget it takes
+ * its own count back and is refused. `release()` gives a counted agreement
+ * back: the route calls it when the email then did not go.
+ */
+export async function takeAgreementTicket(
+  store: LimitStore,
+  input: { secret: string; address: string; email: string | null | undefined; now: number }
+): Promise<SubmissionTicket | "missing"> {
+  const addressHash = limitKeyHash(input.secret, "agreement-address", input.address);
+  const email = (input.email ?? "").trim().toLowerCase();
+  const emailHash = email ? limitKeyHash(input.secret, "agreement-email", email) : null;
+  const keys = emailHash ? [addressHash, emailHash] : [addressHash];
+  const ids = await store.insert(keys.map((key_hash) => ({ scope: AGREEMENT_SCOPE, key_hash })));
+  if (ids === "missing") return "missing";
+  const own = new Set(ids);
+  const release = () => store.remove(ids);
+  const dayAgo = input.now - DAY_MS;
+  const before = (await store.readWindow(keys, new Date(dayAgo).toISOString())).filter(
+    (h) => !own.has(h.id) && Date.parse(h.created_at) > dayAgo
+  );
+  const counted = (hash: string) => before.filter((h) => h.key_hash === hash).length;
+  if (
+    counted(addressHash) >= LIMITS.agreement.addressDay ||
+    (emailHash !== null && counted(emailHash) >= LIMITS.agreement.emailDay)
+  ) {
     await release();
     return { allowed: false, release: async () => {} };
   }

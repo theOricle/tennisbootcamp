@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { Resend } from "resend";
 import type { Recommendation } from "@/lib/recommend";
 import { formatResendError, withoutAddresses } from "@/lib/emailResult";
@@ -24,10 +25,13 @@ import {
   buildEnrolledEmail,
   buildAccountSetupEmail,
   buildEtransferPendingAdminEmail,
+  buildEnrollmentAgreementEmail,
   buildPaymentUnmatchedAdminEmail,
   type CohortInviteParams,
   type EmailGroup,
 } from "@/lib/emailBodies";
+
+import type { AgreementTerms } from "@/lib/agreementTerms";
 
 export type { EmailGroup, Subject } from "@/lib/emailBodies";
 
@@ -87,14 +91,18 @@ async function deliver(params: {
   text: string;
   /** Where a reply lands; FROM is a no-reply address. */
   replyTo?: string;
-}): Promise<void> {
+}, options?: { idempotencyKey: string }): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     // Callers stub out before reaching here; this is the safety net.
     throw new EmailSendError("RESEND_API_KEY is not set");
   }
   const resend = new Resend(key);
-  const { error } = await resend.emails.send({ from: FROM, ...params });
+  // `options` is the written agreement's alone (its idempotency key); every
+  // other email is sent as it always was.
+  const { error } = options
+    ? await resend.emails.send({ from: FROM, ...params }, options)
+    : await resend.emails.send({ from: FROM, ...params });
   if (error) throw new EmailSendError(formatResendError(error));
 }
 
@@ -388,6 +396,53 @@ export async function sendAccountSetupEmail(params: {
     return;
   }
   await deliver({ to, ...email });
+}
+
+/**
+ * The written agreement (backlog #2b), one per sign-up, to the account
+ * holder, before the site asks for payment. Its answer is the gate: "sent"
+ * means the mail service accepted it, and only then are the e-transfer
+ * details shown or the card checkout opened (src/lib/agreementSend.ts). A
+ * refused send throws. With no email key (local) it logs that the email was
+ * skipped and answers "skipped", as the other emails do, and the flow goes on.
+ *
+ * An accepted send answers with the subject and the plain text of the very
+ * message the mail service was handed, so the record of the send can keep
+ * what went (src/lib/agreementSend.ts) without building it a second time.
+ */
+export async function sendEnrollmentAgreementEmail(params: {
+  /** The account holder: every email goes to them. */
+  to: string;
+  terms: AgreementTerms;
+}): Promise<AgreementSent | "skipped"> {
+  const email = buildEnrollmentAgreementEmail(params.terms);
+  if (!process.env.RESEND_API_KEY) {
+    // A fixed label: no address, and no subject, in a log line.
+    console.log("[STUB EMAIL — set RESEND_API_KEY] An agreement email was skipped.");
+    return "skipped";
+  }
+  // The mail service is told this exact message once (backlog #2b): a send
+  // that timed out here and is tried again does not reach the family twice.
+  const message = { to: params.to, ...email, replyTo: CONTACT_EMAIL };
+  await deliver(message, { idempotencyKey: agreementIdempotencyKey(message) });
+  return { status: "sent", subject: message.subject, text: message.text };
+}
+
+/** An agreement the mail service accepted: the subject and the plain text it was handed. */
+export type AgreementSent = { status: "sent"; subject: string; text: string };
+
+/**
+ * The key the mail service is given with an agreement: a hash of the exact
+ * message (the address, the subject, the HTML and the text), so the same
+ * agreement to the same address is one email however often it is sent, and
+ * a corrected one is another. The key itself holds no address and no name.
+ */
+export function agreementIdempotencyKey(message: { to: string; subject: string; html: string; text: string }): string {
+  const hash = createHash("sha256");
+  for (const part of [message.to.trim().toLowerCase(), message.subject, message.html, message.text]) {
+    hash.update(String(part.length)).update(":").update(part);
+  }
+  return `agreement-${hash.digest("hex")}`;
 }
 
 /** Inbox notification: a player says their e-transfer is on its way. */

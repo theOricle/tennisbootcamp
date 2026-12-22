@@ -1,5 +1,6 @@
 import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
+import { creditsStillStanding } from "@/lib/assessmentCredit";
 import {
   heldSeats,
   holdIsLive,
@@ -197,6 +198,83 @@ export async function readReservedCredits(input: {
 }
 
 /**
+ * Which of these invitations an open payment has a $20 reserved for (a live
+ * hold tied to the invitation names a booking). Such an invitation keeps
+ * that $20; the credit rule does not weigh it again. Empty when holds are
+ * not set up or the read fails. Never throws.
+ *
+ * The $20 a hold names is that invitation's only while two things are true:
+ * the hold is live (one that lapsed reserves nothing), and the booking still
+ * reads completed, paid and unused, the test every other surface applies
+ * (creditsStillStanding). A booking the coach has since marked unpaid, or
+ * whose card payment was refunded, no longer counts, whatever the hold
+ * says: the invitation is then weighed like any other, so the $20 that is
+ * left goes to the earliest child, as their agreement said.
+ */
+export async function readInvitesWithReservedCredit(inviteIds: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!configured() || inviteIds.length === 0) return out;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, cohort_id, email, seat_key, kind, status, expires_at, paid_at, credit_booking_id, invite_id")
+      .eq("status", "held")
+      .not("credit_booking_id", "is", null)
+      .in("invite_id", [...inviteIds]);
+    if (error) {
+      logFailure("Reserved credits read", error);
+      return out;
+    }
+    const now = new Date();
+    const live = ((data as SeatHold[] | null) ?? []).filter(
+      (hold) => hold.invite_id && inviteIds.includes(hold.invite_id) && reservedCredits([hold], now, []).length > 0
+    );
+    const standing = await creditsStillStanding(live.map((hold) => hold.credit_booking_id as string));
+    for (const hold of live) {
+      if (hold.invite_id && standing.has(hold.credit_booking_id as string)) out.add(hold.invite_id);
+    }
+  } catch (err) {
+    console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return out;
+}
+
+/**
+ * The $20 one invitation's own hold names, or null: a hold tied to the
+ * invitation that is live, or that became its paid seat while it was live.
+ * A hold that lapsed names nothing, and neither does one the coach released
+ * (its time ends at the release). Marking a late transfer paid turns such a
+ * hold into a paid one, but does not give it back the $20 it had lost: it
+ * was paid after its time, so it still names nothing, and the receipt states
+ * the amount the coach's screen showed. Null when holds are not set up or
+ * the read fails. Never throws.
+ */
+export async function readInviteHoldCredit(inviteId: string): Promise<string | null> {
+  if (!configured() || !inviteId) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("seat_holds")
+      .select("id, status, expires_at, paid_at, credit_booking_id, invite_id")
+      .eq("invite_id", inviteId)
+      .not("credit_booking_id", "is", null);
+    if (error) {
+      logFailure("Reserved credits read", error);
+      return null;
+    }
+    const now = new Date();
+    const paidWhileLive = (h: Pick<SeatHold, "status" | "expires_at" | "paid_at">) =>
+      h.status === "paid" && Boolean(h.paid_at) && new Date(h.paid_at as string).getTime() < new Date(h.expires_at).getTime();
+    const hold = (
+      (data as Pick<SeatHold, "status" | "expires_at" | "paid_at" | "credit_booking_id" | "invite_id">[] | null) ?? []
+    ).find((h) => h.invite_id === inviteId && (paidWhileLive(h) || holdIsLive(h, now)));
+    return hold?.credit_booking_id ?? null;
+  } catch (err) {
+    console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return null;
+  }
+}
+
+/**
  * The paid seats whose price took this $20 off (fix round 110b): the holds
  * that became paid seats and name the booking, oldest first. A card payment's
  * hold and an e-transfer's both keep the booking they reserved once they are
@@ -270,7 +348,13 @@ export const seatHoldStore: SeatHoldStore = {
 async function updateHolds(
   what: string,
   patch: Record<string, unknown>,
-  match: { ids?: readonly string[]; inviteId?: string; from: readonly string[] }
+  match: {
+    ids?: readonly string[];
+    inviteId?: string;
+    from: readonly string[];
+    /** With `ids`: only a hold whose invitation is still this one (null: none). */
+    whileInvite?: { id: string | null };
+  }
 ): Promise<void> {
   if (!configured()) return;
   const ids = [...new Set((match.ids ?? []).filter(Boolean))];
@@ -278,6 +362,9 @@ async function updateHolds(
   try {
     let q = createServiceClient().from("seat_holds").update(patch).in("status", [...match.from]);
     q = match.inviteId ? q.eq("invite_id", match.inviteId) : q.in("id", ids);
+    if (!match.inviteId && match.whileInvite) {
+      q = match.whileInvite.id === null ? q.is("invite_id", null) : q.eq("invite_id", match.whileInvite.id);
+    }
     const { error } = await q;
     logFailure(what, error);
   } catch (err) {
@@ -308,9 +395,17 @@ export function markInviteHoldPaid(inviteId: string): Promise<void> {
   );
 }
 
-/** The coach released an e-transfer spot early: its hold counts for nobody from now. */
+/**
+ * The coach released an e-transfer spot early: its hold counts for nobody
+ * from now, and its time ends now too, so a transfer marked paid later is
+ * read as paid after the hold's time (readInviteHoldCredit).
+ */
 export function releaseInviteHold(inviteId: string): Promise<void> {
-  return updateHolds("Invite hold release", { status: "released" }, { inviteId, from: ["held"] });
+  return updateHolds(
+    "Invite hold release",
+    { status: "released", expires_at: new Date().toISOString() },
+    { inviteId, from: ["held"] }
+  );
 }
 
 /** The coach took a paid mark back: the hold stands again until its own time runs out. */
@@ -444,18 +539,31 @@ export async function readOwnLiveHolds(input: {
  * back exactly as it stood, with its time, its invitation and its $20.
  * Before, the renewed hold was released with the rest, and a retry that
  * failed half-way cost the family their held spot and their reserved $20.
+ *
+ * It is put back only while its invitation is still the one it had before
+ * this request (or one this request itself tied it to, `ownInviteIds`), and
+ * that is checked in the write itself. A hold that something else has tied
+ * to another invitation since (the family's other tab recording the same
+ * sign-up) is that record's now, and is left as it stands.
  */
-export async function giveBackSeatHolds(ids: readonly string[], prior: readonly PriorHold[]): Promise<void> {
+export async function giveBackSeatHolds(
+  ids: readonly string[],
+  prior: readonly PriorHold[],
+  ownInviteIds: readonly string[] = []
+): Promise<void> {
   const before = new Map(prior.map((h) => [h.id, h]));
   await releaseSeatHolds(ids.filter((id) => !before.has(id)));
   for (const id of ids) {
     const was = before.get(id);
     if (!was) continue;
-    await updateHolds(
-      "Seat hold restore",
-      { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
-      { ids: [id], from: ["held"] }
-    );
+    const mayStandAt = [...new Set<string | null>([was.invite_id, ...ownInviteIds.filter(Boolean)])];
+    for (const inviteId of mayStandAt) {
+      await updateHolds(
+        "Seat hold restore",
+        { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+        { ids: [id], from: ["held"], whileInvite: { id: inviteId } }
+      );
+    }
   }
 }
 

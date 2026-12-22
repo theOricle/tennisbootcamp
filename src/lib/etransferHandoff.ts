@@ -25,6 +25,12 @@ export type EtransferDetails = {
    * for a family enrolling another player (backlog #88). Absent otherwise.
    */
   somePaid?: true;
+  /**
+   * The written agreement was emailed before these details were shown
+   * (backlog #2b): the page after then says so, with what the 10 days count
+   * from. Absent when no email went (no email key, local).
+   */
+  agreementEmailed?: true;
 };
 
 /** The slice of Storage this reads and writes. */
@@ -54,6 +60,7 @@ export function parseEtransferDetails(raw: string | null | undefined): Etransfer
       memo: v.memo,
       // A flag, and only the one value: anything else reads as nobody paid.
       ...(v.somePaid === true ? { somePaid: true as const } : {}),
+      ...(v.agreementEmailed === true ? { agreementEmailed: true as const } : {}),
     };
   } catch {
     return null;
@@ -186,6 +193,30 @@ export function settledFromAnswer(answer: unknown, playerCount: number): Etransf
     dueCents,
     dueCreditCents: everyone ? 0 : (cents(a.dueCreditCents) ?? 0),
   };
+}
+
+/**
+ * The route's answer on what is due, whether or not anybody is already paid
+ * (backlog #2b). The agreement step answers it before any detail shows, and
+ * "I've sent it" answers it again: the amount on the step, and the one
+ * carried to the page after, is the answer's own, so one the route corrected
+ * is never shown as the page first worked it out. Null when the answer is
+ * not the shape this page expects for its own players; the page then keeps
+ * its own working, as before.
+ */
+export function amountFromAnswer(answer: unknown, playerCount: number): EtransferSettled | null {
+  const somePaid = settledFromAnswer(answer, playerCount);
+  if (somePaid) return somePaid;
+  if (!answer || typeof answer !== "object" || playerCount < 1) return null;
+  const a = answer as { paidPlayers?: unknown; dueCents?: unknown; dueCreditCents?: unknown };
+  const nobodyPaid =
+    Array.isArray(a.paidPlayers) && a.paidPlayers.length === playerCount && a.paidPlayers.every((x) => x === false);
+  const cents = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
+  const dueCents = cents(a.dueCents);
+  if (!nobodyPaid || dueCents === null) return null;
+  const none = Array.from({ length: playerCount }, () => false);
+  return { paid: none, named: none, dueCents, dueCreditCents: cents(a.dueCreditCents) ?? 0 };
 }
 
 /** This tab's session storage, or null where there is none (the server, a locked-down browser). */

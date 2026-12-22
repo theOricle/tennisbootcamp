@@ -121,6 +121,8 @@ async function main() {
         { route: "/api/enroll", where: place.where, send: (name: unknown) => ask(enroll, "POST", { ...protection, cohortId: "c1", ...signup(place.put(name)) }), notText },
         { route: "/api/checkout", where: place.where, send: (name: unknown) => ask(checkout, "POST", { ...protection, cohortId: "c1", enrollmentRowNumber: 2, enrollmentMeta: signup(place.put(name)) }), notText },
         { route: "/api/enroll/etransfer", where: place.where, send: (name: unknown) => ask(etransfer, "POST", { ...protection, cohortId: "c1", enrollmentMeta: signup(place.put(name)) }), notText },
+        // The page's first call, which emails the written agreement: the same rule, before any email.
+        { route: "/api/enroll/etransfer, the agreement step", where: place.where, send: (name: unknown) => ask(etransfer, "POST", { ...protection, stage: "agreement", cohortId: "c1", enrollmentMeta: signup(place.put(name)) }), notText },
       ];
     }),
     { route: "/api/assessment/book", where: "the booker's name", send: (name) => ask(book, "POST", { ...protection, mode: "request", name, email: "maya@example.com" }), notText: FIELD_MESSAGES.nameMissing },

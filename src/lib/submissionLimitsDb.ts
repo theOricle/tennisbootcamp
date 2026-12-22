@@ -5,6 +5,7 @@ import {
   clientAddress,
   isMissingTable,
   limitKeyHash,
+  takeAgreementTicket,
   takeTicket,
   type LimitScope,
   type LimitStore,
@@ -147,6 +148,38 @@ export async function checkSubmissionLimit(
   } catch (err) {
     console.error(
       "[submission limits] check failed; this request is not limited:",
+      err instanceof Error ? err.name : typeof err
+    );
+    return OPEN_TICKET;
+  }
+}
+
+/**
+ * Count one written agreement against its own day's budget (backlog #2b;
+ * takeAgreementTicket), and say whether it may go. A refused one is not
+ * counted. `release()` gives it back when the email then did not go. With
+ * no table, or one that cannot be reached, it is let through uncounted, as
+ * the forms are.
+ */
+export async function checkAgreementLimit(
+  req: { headers: { get(name: string): string | null } },
+  email: string | null | undefined
+): Promise<SubmissionTicket> {
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret) return OPEN_TICKET;
+  try {
+    const ticket = await takeAgreementTicket(limitStore(createServiceClient()), {
+      secret,
+      address: clientAddress(req.headers),
+      email,
+      now: Date.now(),
+    });
+    if (ticket === "missing") return OPEN_TICKET;
+    if (!ticket.allowed) console.warn("[submission limits] agreement: refused");
+    return ticket;
+  } catch (err) {
+    console.error(
+      "[submission limits] agreement count failed; this request is not limited:",
       err instanceof Error ? err.name : typeof err
     );
     return OPEN_TICKET;

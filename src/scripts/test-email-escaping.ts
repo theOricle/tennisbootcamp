@@ -25,6 +25,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { escapeHtml } from "../lib/escapeHtml";
 import type { Recommendation } from "../lib/recommend";
+import { agreementTerms } from "../lib/agreementTerms";
 import {
   type CohortInviteParams,
   type EmailBody,
@@ -39,6 +40,7 @@ import {
   buildSessionCancelledEmail,
   buildAssessmentCompleteEmail,
   buildEtransferInstructionsEmail,
+  buildEnrollmentAgreementEmail,
   buildPaymentReceivedEmail,
   buildEnrolledEmail,
   buildAccountSetupEmail,
@@ -268,6 +270,45 @@ const CASES: Case[] = [
     builder: "buildPaymentUnmatchedAdminEmail",
     render: (v) =>
       buildPaymentUnmatchedAdminEmail({ sessionId: "cs_test_123", cohortLabel: v, cohortId: "c1", playerIndex: 2, playerCount: 2, payerEmail: v }),
+  },
+  {
+    label: "the written agreement, every typed name, the place as typed and the supplier's settings",
+    builder: "buildEnrollmentAgreementEmail",
+    render: (v, w) =>
+      buildEnrollmentAgreementEmail(
+        agreementTerms({
+          cohort: {
+            id: "c1",
+            programId: "youth-programs",
+            locationId: v,
+            label: v,
+            startDate: "2027-01-16",
+            endDate: "2027-02-20",
+            weeks: 6,
+            sessions: [{ day: "Sat", start: "12:00", end: "13:00" }],
+            capacityMin: 3,
+            capacityMax: 6,
+            priceCents: 20000,
+            currency: "CAD",
+            status: "open",
+            levelMin: 1,
+            levelMax: 1.5,
+            visibility: "public",
+            dbStatus: "inviting",
+            paymentMode: "etransfer",
+          },
+          players: [w, v],
+          holderName: w,
+          holderEmail: "dana@example.com",
+          guardianName: v,
+          signedName: v,
+          creditCents: 2000,
+          method: "etransfer",
+          recipientEmail: "info@tennisbootcamp.ca",
+          supplier: { address: v, phone: v },
+          now: new Date("2026-12-08T15:00:00Z"),
+        })
+      ),
   },
 ];
 

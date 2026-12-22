@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { OPEN_DASHBOARD_LABEL } from "@/lib/quizStatus";
 import type { Cohort } from "@/types/cohort";
 import type { Program, ProgramGroup } from "@/types/program";
 import type { AgeBand } from "@/lib/ageBand";
@@ -55,13 +56,23 @@ import {
 } from "@/lib/enrollPlayers";
 import {
   saveEtransferDetails,
-  settledFromAnswer,
+  amountFromAnswer,
   shouldSaveEtransferDetails,
   tabStorage,
   type EtransferDetails,
   type EtransferSettled,
 } from "@/lib/etransferHandoff";
 import { ETRANSFER_ALL_PAID_LINE, otherPlayerLine } from "@/lib/paymentConfirmation";
+import {
+  AGREEMENT_BEFORE_PAYMENT_LINE,
+  AGREEMENT_BUSY_LINE,
+  AGREEMENT_EMAILED_LINE,
+  AGREEMENT_HELD_LEAD,
+  AGREEMENT_HELD_LINE,
+  ETRANSFER_AMOUNT_CHANGED_ERROR,
+  AGREEMENT_RETRY_LABEL,
+  AGREEMENT_SENDING_STATUS,
+} from "@/lib/agreementLines";
 import {
   ETRANSFER_EMAILED_NOTE,
   ETRANSFER_MEMO_NOTE,
@@ -901,6 +912,57 @@ function ConsentStep({
   );
 }
 
+/**
+ * What makes the sign-up on the page the one an agreement was accepted for
+ * (backlog #2b): everything the agreement names. The address, each player,
+ * the account holder, the parent or guardian and the signature. A change to
+ * any of them is a different agreement, so the step asks the route again
+ * before it shows anything to pay with.
+ */
+export function agreementPageKey(input: {
+  email: string;
+  players: readonly { participantId?: string | null; name: string }[];
+  holderName: string;
+  guardianName: string;
+  signedName: string;
+}): string {
+  const tidy = (s: string) => s.trim().replace(/\s+/g, " ");
+  return JSON.stringify([
+    input.email.trim().toLowerCase(),
+    input.players.map((p) => [p.participantId ?? null, tidy(p.name)]),
+    tidy(input.holderName),
+    tidy(input.guardianName),
+    tidy(input.signedName),
+  ]);
+}
+
+/**
+ * The line under a step's title. The payment step says the spot is held only
+ * while it shows the payment details (`agreementReady`); until then, and
+ * again after the amount changed, it says the true thing: nothing is held yet.
+ */
+/**
+ * True on the payment step when nobody on the sign-up owes anything: the
+ * route answered that every player is already paid, so the step has no
+ * details to show. The step then offers no "I've sent the e-transfer".
+ */
+export function nothingLeftToPay(input: {
+  etransfer: boolean;
+  isLastStep: boolean;
+  agreementReady: boolean;
+  details: unknown | null;
+}): boolean {
+  return input.etransfer && input.isLastStep && input.agreementReady && input.details === null;
+}
+
+export function etransferStepSubtitle(input: {
+  step: number;
+  agreementReady: boolean;
+  subtitles: readonly string[];
+}): string {
+  return input.step === ETRANSFER_STEPS - 1 && !input.agreementReady ? AGREEMENT_HELD_LEAD : input.subtitles[input.step];
+}
+
 /** The e-transfer step's amount, address and message, in the words it shows. */
 export function etransferStepDetails(input: {
   /** The block: its price is one seat's. */
@@ -1010,7 +1072,13 @@ export function EtransferStep({
   onPayByCard,
   otherLine = null,
   holdLine = null,
+  agreementLine = null,
 }: {
+  /**
+   * The line that says the written agreement was emailed (backlog #2b);
+   * null when no email went (no email key, local).
+   */
+  agreementLine?: string | null;
   /**
    * How long the spot is held (signupHoldLine, backlog #87). Null while
    * seat holds are not set up: the step then reads as it did.
@@ -1061,6 +1129,8 @@ export function EtransferStep({
       <p className="text-xs text-white/70">
         {ETRANSFER_MEMO_NOTE} {ETRANSFER_EMAILED_NOTE}
       </p>
+
+      {agreementLine && <p className="text-xs text-white/70">{agreementLine}</p>}
 
       {details.somePaid && otherLine && <p className="text-sm leading-relaxed text-white/70">{otherLine}</p>}
 
@@ -1201,9 +1271,23 @@ export function EnrollWizard({
   // Sheet row per player, so the e-transfer step and the credit write can
   // address each seat without appending a second set of rows.
   const [savedRows, setSavedRows] = useState<Record<string, number>>({});
-  // The e-transfer route's answer on who is already paid (backlog #102);
-  // null until it says someone is.
-  const [settled, setSettled] = useState<EtransferSettled | null>(null);
+  // The e-transfer route's answer to "I've sent it" on who is already paid
+  // and what is still due (backlog #102), for the sign-up it answered (`key`).
+  const [settled, setSettled] = useState<{ key: string; answer: EtransferSettled } | null>(null);
+  // The written agreement comes before payment (backlog #2b). `agreement` is
+  // the sign-up the e-transfer route accepted the email for, and whether an
+  // email went (false with no email key, local). `agreementHold` is on while
+  // a route says the email did not go: the payment step then shows the line
+  // with "Try again" and nothing to pay with.
+  // `due` is the route's own answer with it: who is already paid, and what
+  // the others owe, which is the agreement's total. The step shows that
+  // amount from the start, for as long as the sign-up on the page is the one
+  // the route answered for.
+  const [agreement, setAgreement] = useState<{ key: string; emailed: boolean; due: EtransferSettled | null } | null>(null);
+  const [agreementHold, setAgreementHold] = useState(false);
+  // The hold's reason is another request sending the same agreement (a
+  // second tab): the line then says the email is on its way.
+  const [agreementBusy, setAgreementBusy] = useState(false);
 
   useEffect(() => {
     trackEnrollStart(cohort.id, program?.title ?? cohort.programId);
@@ -1402,6 +1486,8 @@ export function EnrollWizard({
       guardianEmail: isMinor ? guardian.email : undefined,
       guardianPhone: isMinor ? guardian.phone : undefined,
       consentSignedName: form.consentSignedName,
+      // The account holder's name: the agreement email greets and names them by it.
+      accountName: holderName,
       consentAgreed: form.consentChecked,
       participants: players.map((p) => ({
         name: p.name,
@@ -1411,6 +1497,19 @@ export function EnrollWizard({
       })),
     };
   }
+
+  // The sign-up the agreement email was accepted for (backlog #2b):
+  // everything the agreement names. The address, the players, the account
+  // holder, the parent or guardian and the signature. The e-transfer details
+  // show only while this matches what is on the page; change any of them
+  // and the agreement step runs again.
+  const signupKey = agreementPageKey({
+    email: contactEmail,
+    players: players.map((p) => ({ participantId: p.participantId, name: p.name })),
+    holderName,
+    guardianName: isMinor ? form.guardianName : "",
+    signedName: form.consentSignedName,
+  });
 
   // Step 1 of payment: save the enrollment to Google Sheets (once).
   async function saveEnrollment(): Promise<{ rowNumber: number | null; rowToken: string | null }> {
@@ -1489,15 +1588,31 @@ export function EnrollWizard({
    */
   async function throwIfRefused(res: Response) {
     if (res.status !== 400 && res.status !== 403 && res.status !== 409 && res.status !== 429 && res.status !== 503) return;
-    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+      agreementHeld?: unknown;
+      agreementBusy?: unknown;
+    } | null;
+    // The agreement email did not go (backlog #2b): the payment step waits.
+    // `agreementBusy`: another request is sending it right now.
+    if (body?.agreementHeld === true) throw new Error(body.agreementBusy === true ? "agreement-busy" : "agreement-held");
     if (body?.error) throw new Error(`refused:${body.error}`);
   }
 
   function reportError(err: unknown) {
     const msg = err instanceof Error ? err.message : "";
-    if (msg.startsWith("refused:")) {
+    if (msg === "agreement-held" || msg === "agreement-busy") {
+      // Its own notice with "Try again", in place of anything to pay with;
+      // the next try asks the route for the agreement email again.
+      setAgreementBusy(msg === "agreement-busy");
+      setAgreementHold(true);
+      setAgreement(null);
+    } else if (msg.startsWith("refused:")) {
       // The route's own words, then the info@ fallback (voice.md, errors).
       setSubmitError(withHumanFallback(msg.slice("refused:".length)));
+      // The amount changed under the agreement: the next try asks for the
+      // agreement again, and the step shows the new amount only after it.
+      if (msg.slice("refused:".length) === ETRANSFER_AMOUNT_CHANGED_ERROR) setAgreement(null);
     } else if (msg === "checkout") {
       setSubmitError(
         "Couldn't reach payment — please try again or email info@tennisbootcamp.ca"
@@ -1517,6 +1632,7 @@ export function EnrollWizard({
   async function submit() {
     setSubmitting(true);
     setSubmitError(null);
+    setAgreementHold(false);
     trackEvent("enroll_continue_to_payment", {
       cohort_id: cohort.id,
       program: program?.title ?? cohort.programId,
@@ -1539,9 +1655,19 @@ export function EnrollWizard({
       program: program?.title ?? cohort.programId,
       payment_method: "etransfer",
     });
+    setAgreementHold(false);
     try {
       await saveEnrollment();
+      // The payment step opens either way; it shows the details only once
+      // the agreement email was accepted, and the line with "Try again"
+      // while it was not.
       setStep(ETRANSFER_STEPS - 1);
+      // A call that never reached the route (no connection) holds the step
+      // the same way; a refusal in the route's own words is shown as said.
+      await emailAgreement().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : "";
+        throw msg.startsWith("refused:") || msg.startsWith("agreement-") ? err : new Error("agreement-held");
+      });
     } catch (err) {
       reportError(err);
     } finally {
@@ -1549,10 +1675,43 @@ export function EnrollWizard({
     }
   }
 
+  /**
+   * Ask the e-transfer route to email the written agreement (backlog #2b),
+   * once for this sign-up: it records nothing else. Until it answers that
+   * the email was accepted, the step shows no amount, address or message.
+   */
+  async function emailAgreement() {
+    if (agreement?.key === signupKey) return;
+    const res = await fetch("/api/enroll/etransfer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        stage: "agreement",
+        cohortId: cohort.id,
+        inviteToken: inviteToken ?? undefined,
+        enrollmentMeta: enrollmentMeta(),
+        ...bot.payload(),
+      }),
+    });
+    await throwIfRefused(res);
+    // Any other failure of this call is the agreement email not going:
+    // nothing was recorded, so the step holds with "Try again". It never
+    // reads as an e-transfer that could not be recorded.
+    if (!res.ok) throw new Error("agreement-held");
+    const answer = (await res.json().catch(() => null)) as { agreement?: unknown } | null;
+    setAgreement({
+      key: signupKey,
+      emailed: answer?.agreement === "sent" || answer?.agreement === "already",
+      // Who is already paid and what the others owe, as the route answered.
+      due: amountFromAnswer(answer, players.length),
+    });
+  }
+
   /** "I've sent it": flag the invite, email the details, land on the held page. */
   async function sendEtransfer() {
     setSubmitting(true);
     setSubmitError(null);
+    setAgreementHold(false);
     try {
       const row = await saveEnrollment();
       const res = await fetch("/api/enroll/etransfer", {
@@ -1579,13 +1738,16 @@ export function EnrollWizard({
       const sent = (await res.json().catch(() => null)) as { alreadyPaid?: unknown } | null;
       // Per player (backlog #102): with some players already paid, the step
       // and the page after show only what the others still owe; with every
-      // player paid nothing is carried, and the page says so.
-      const answered = settledFromAnswer(sent, players.length);
+      // player paid nothing is carried, and the page says so. The amount is
+      // the answer's own (backlog #2b), so one the route corrected while
+      // recording is the one carried to the page after.
+      const answered = amountFromAnswer(sent, players.length);
       const allPaid = sent?.alreadyPaid === true || (answered !== null && answered.paid.every(Boolean));
-      const due = allPaid ? null : answered ? detailsAfter(answered) : etransferDetails;
-      if (answered) setSettled(answered);
+      const due = allPaid ? null : answered ? detailsAfter(answered) : stepDetails;
+      if (answered) setSettled({ key: signupKey, answer: answered });
+      // With the flag, the page after says the agreement was emailed too.
       if (due && shouldSaveEtransferDetails({ signedIn: household.signedIn, alreadyPaid: allPaid })) {
-        saveEtransferDetails(tabStorage(), cohort.id, due);
+        saveEtransferDetails(tabStorage(), cohort.id, agreement?.emailed ? { ...due, agreementEmailed: true } : due);
       }
       const params = new URLSearchParams({ etransfer: "1" });
       // A flag, never a name or an amount: the page after says nothing is
@@ -1620,6 +1782,10 @@ export function EnrollWizard({
     setPressedWithGaps(false);
     if (etransfer) {
       if (step === CARD_STEPS - 1) void continueToEtransfer();
+      // The agreement email has not been accepted yet: "Try again" asks for
+      // it again, and the details stay off the page until it is.
+      else if (step === ETRANSFER_STEPS - 1 && !agreementReady) void continueToEtransfer();
+      else if (step === ETRANSFER_STEPS - 1 && nothingDue) return;
       else if (step === ETRANSFER_STEPS - 1) void sendEtransfer();
       else setStep((s) => s + 1);
       return;
@@ -1647,8 +1813,14 @@ export function EnrollWizard({
 
   function back() {
     setPressedWithGaps(false);
+    setAgreementHold(false);
     setStep((s) => Math.max(s - 1, 0));
   }
+
+  // The e-transfer details may show: the agreement email was accepted for
+  // the sign-up as it stands on the page, and no route has since said it
+  // did not go.
+  const agreementReady = agreement?.key === signupKey && !agreementHold;
 
   const isLastStep = step === totalSteps - 1;
   const isConsentStep = step === CARD_STEPS - 1;
@@ -1674,14 +1846,26 @@ export function EnrollWizard({
       signedIn: household.signedIn,
     });
   }
-  // The step itself follows the route's answer while it is still on screen.
-  const stepDetails = settled ? detailsAfter(settled) : etransferDetails;
+  // The step follows the route's answer for the sign-up on the page: the one
+  // "I've sent it" gave, else the agreement step's (the total the emailed
+  // agreement states, less anyone already paid). Change the household and
+  // neither answer is for this sign-up any more: the step is back to its own
+  // working until the route answers again.
+  const routeAnswer =
+    settled?.key === signupKey ? settled.answer : agreement?.key === signupKey ? agreement.due : null;
+  const stepDetails = routeAnswer ? detailsAfter(routeAnswer) : etransferDetails;
+  // Every player on the sign-up is already paid: the step says so, shows no
+  // amount, and ends with the link to the dashboard. There is nothing to
+  // send, so no "I've sent the e-transfer".
+  const nothingDue = nothingLeftToPay({ etransfer: Boolean(etransfer), isLastStep, agreementReady, details: stepDetails });
 
   // No arrow after a button's words (backlog #88), as on the dashboard since
   // #105: "I've sent the e-transfer" fits one line on a phone.
   let ctaLabel: string;
   if (submitting) {
     ctaLabel = etransfer && isLastStep ? "Sending…" : etransfer && isConsentStep ? "Saving…" : "Redirecting…";
+  } else if (agreementHold || (etransfer && isLastStep && !agreementReady)) {
+    ctaLabel = AGREEMENT_RETRY_LABEL;
   } else if (etransfer && isLastStep) {
     ctaLabel = "I've sent the e-transfer";
   } else if (isConsentStep) {
@@ -1728,7 +1912,13 @@ export function EnrollWizard({
               </span>
               {STEP_TITLES[step]}
             </h1>
-            <p className="mt-2 text-sm text-white/70">{STEP_SUBTITLES[step]}</p>
+            <p className="mt-2 text-sm text-white/70">
+              {/* The spot is held only while the step shows the payment
+                  details. While it waits on the agreement email (held, or
+                  asked again after the amount changed) nothing is held, so
+                  the step's own subtitle would not be true. */}
+              {nothingDue ? null : etransferStepSubtitle({ step, agreementReady, subtitles: STEP_SUBTITLES })}
+            </p>
           </div>
 
           {/* Progress */}
@@ -1820,9 +2010,16 @@ export function EnrollWizard({
           {step === 3 && (
             <ConsentStep form={form} setForm={setForm} isMinor={isMinor} errors={errors} />
           )}
-          {step === 4 && etransfer && (
+          {/* The amount, the address and the message show only once the
+              agreement email was accepted (backlog #2b). Until then the step
+              holds: nothing to pay with, and "Try again" once a try failed. */}
+          {step === 4 && etransfer && !agreementReady && !agreementHold && (
+            <p className="text-sm leading-relaxed text-white/70">{AGREEMENT_BEFORE_PAYMENT_LINE}</p>
+          )}
+          {step === 4 && etransfer && agreementReady && (
             <EtransferStep
               details={stepDetails}
+              agreementLine={agreement?.emailed ? AGREEMENT_EMAILED_LINE : null}
               cardOffer={etransfer.cardOffer === true}
               submitting={submitting}
               onPayByCard={() => void submit()}
@@ -1859,6 +2056,17 @@ export function EnrollWizard({
                   Back
                 </button>
               )}
+              {nothingDue ? (
+                <Link
+                  href="/dashboard"
+                  className={cn(
+                    "ml-auto inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#B4E655] px-6 py-3 text-sm font-semibold text-[#061427] transition hover:brightness-110",
+                    FOCUS_RING
+                  )}
+                >
+                  {OPEN_DASHBOARD_LABEL}
+                </Link>
+              ) : (
               <button
                 type="button"
                 onClick={() => void next()}
@@ -1880,6 +2088,7 @@ export function EnrollWizard({
                 )}
                 {ctaLabel}
               </button>
+              )}
             </div>
             {/* A card group: how long the spot is held once payment starts
                 (backlog #87). An e-transfer group says it on its last step. */}
@@ -1888,6 +2097,8 @@ export function EnrollWizard({
             )}
             {isConsentStep && (
               <p className="text-right text-xs text-white/60">
+                {/* A card group's last step: what the button does first (backlog #2b). */}
+                {!etransfer && <>{AGREEMENT_BEFORE_PAYMENT_LINE} </>}
                 {COOLING_OFF_COPY}{" "}
                 <Link
                   href="/legal/refund-policy"
@@ -1899,11 +2110,14 @@ export function EnrollWizard({
                 </Link>
               </p>
             )}
+            {agreementHold && <FormAlert>{agreementBusy ? AGREEMENT_BUSY_LINE : AGREEMENT_HELD_LINE}</FormAlert>}
             {submitError && <FormAlert>{submitError}</FormAlert>}
             <LiveStatus
               message={
                 submitting
-                  ? etransfer && isLastStep
+                  ? etransfer && isLastStep && !agreementReady
+                    ? AGREEMENT_SENDING_STATUS
+                    : etransfer && isLastStep
                     ? "Recording your e-transfer…"
                     : "Saving your enrollment…"
                   : ""
