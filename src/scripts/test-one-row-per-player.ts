@@ -22,12 +22,14 @@
 //                   never settles onto a named player's invitation;
 //   one email       a second press while the hold lasts sends no second
 //                   instructions email and no second coach notice, and
-//                   answers with the same details.
+//                   answers with the same details; for a family whose
+//                   account is activated it sends no second "spot is on
+//                   your account" email either: no email of any kind.
 //
 // Nothing leaves this process; sample people only (example.com).
 
 import "./stub-server-only";
-import { rowsOf, setAfterQuery, setMigrated, setTables, setWriteFailure } from "./stub-seat-db";
+import { rowsOf, setAfterQuery, setAuthUsers, setMigrated, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
 import { moneyCAD } from "../lib/emailBodies";
@@ -115,6 +117,7 @@ function tables(over: Record<string, unknown[]> = {}) {
   mail.onSend = null;
   setAfterQuery(null);
   setWriteFailure(null);
+  setAuthUsers([]);
 }
 
 type Meta = Record<string, unknown>;
@@ -135,6 +138,7 @@ const AVA_PICKED: Player = { name: "Ava Reyes", participantId: AVA };
 const isAgreement = (m: SentMail) => m.subject.startsWith("Your Tennis Bootcamp agreement");
 const isInstructions = (m: SentMail) => /send your e-transfer/i.test(m.subject);
 const isCoachNotice = (m: SentMail) => m.subject.startsWith("E-transfer pending");
+const isAccountNotice = (m: SentMail) => /spot is on your account/i.test(m.text);
 const count = (pick: (m: SentMail) => boolean) => mail.sent.filter(pick).length;
 const invitesIn = (cohortId: string) => rowsOf("cohort_invites").filter((i) => i.cohort_id === cohortId);
 const invite = (id: string) => rowsOf("cohort_invites").find((i) => i.id === id) as Record<string, unknown>;
@@ -401,6 +405,41 @@ async function main() {
     const first = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
     const second = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
     check("with a $20 taken off: one set of instructions, the same amount both times", first.json.amountCents === PRICE - CREDIT && second.status === 200 && second.json.amountCents === PRICE - CREDIT && count(isInstructions) === 1 && count(isCoachNotice) === 1 && liveHolds(HOLDER.email)[0]?.credit_booking_id === avaCredit.id, { first, second });
+  }
+
+  {
+    // A family whose account is activated (fix round 1): the first press
+    // also sends "spot is on your account". A second press while the hold
+    // lasts sends nothing at all, counted over every email there is.
+    setSignedIn(HOLDER);
+    tables({ participants: [ava] });
+    setAuthUsers([{ id: HOLDER.id, email: HOLDER.email, email_confirmed_at: "2026-10-01T00:00:00.000Z", last_sign_in_at: "2026-11-20T00:00:00.000Z", user_metadata: {} }]);
+    const subjects = () => mail.sent.map((m) => m.subject);
+    const details = (a: Record<string, unknown>) => JSON.stringify([a.ok, a.alreadyPaid, a.amountCents, a.creditCents, a.paidPlayers, a.dueCents, a.dueCreditCents, a.recipientEmail, a.memo]);
+    const first = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    check("an activated family, first press: the instructions, the coach's notice and the account email, once each", first.status === 200 && count(isInstructions) === 1 && count(isCoachNotice) === 1 && count(isAccountNotice) === 1, subjects());
+    const afterFirst = mail.sent.length;
+    const second = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    check("a second press sends no email of any kind, the account email included", second.status === 200 && mail.sent.length === afterFirst && count(isAccountNotice) === 1, subjects().slice(afterFirst));
+    check("…and answers with the same details", details(second.json) === details(first.json) && second.json.amountCents === PRICE, { first, second });
+    const third = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    check("a third press too: still no email of any kind", third.status === 200 && mail.sent.length === afterFirst, subjects().slice(afterFirst));
+
+    // A sibling added on a later press has not been told: every email goes
+    // for them, the account email too, and Ava gets no second instructions.
+    const withBen = await sentIt(signup(HOLDER.email, [AVA_PICKED, BEN]));
+    check("a press that adds a player still sends the account email, with that player's instructions and coach notice", withBen.status === 200 && count(isAccountNotice) === 2 && count(isInstructions) === 2 && count(isCoachNotice) === 2 && Boolean(mail.sent.filter(isCoachNotice)[1]?.text.includes("Ben Reyes")), subjects().slice(afterFirst));
+    const afterBen = mail.sent.length;
+    const both = await sentIt(signup(HOLDER.email, [AVA_PICKED, BEN]));
+    check("…and pressing again for both sends no email of any kind", both.status === 200 && mail.sent.length === afterBen, subjects().slice(afterBen));
+
+    // Once the hold has run out, a press is a new record: told again. (It
+    // is hours later, so the count of recent tries has run out too.)
+    rowsOf("submission_limits").length = 0;
+    for (const hold of rowsOf("seat_holds")) hold.expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+    const later = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    check("after the hold has run out, the account email goes again with the instructions", later.status === 200 && count(isAccountNotice) === 3 && count(isInstructions) === 3, { later, sent: subjects().slice(afterBen) });
+    setAuthUsers([]);
   }
 
   {

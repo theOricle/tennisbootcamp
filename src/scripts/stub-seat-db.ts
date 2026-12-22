@@ -375,10 +375,31 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
   });
 }
 
+type AuthUser = { id: string; email: string } & Row;
+let authUsers: AuthUser[] = [];
+/**
+ * The accounts the auth service knows, for a test that needs one (an
+ * activated family, say). None by default, and then the auth stand-in is
+ * as it always was: an email looked up finds nobody, and nothing more.
+ */
+export function setAuthUsers(next: AuthUser[]): void {
+  authUsers = next.map((u) => ({ ...u }));
+}
+
 /** The stand-in for src/lib/supabase/service.ts. */
 export function createServiceClient() {
   // No accounts: an email looked up among the auth users finds nobody.
-  const auth = { admin: { listUsers: () => Promise.resolve({ data: { users: [], total: 0 }, error: null }) } };
+  if (authUsers.length === 0) {
+    const auth = { admin: { listUsers: () => Promise.resolve({ data: { users: [], total: 0 }, error: null }) } };
+    return { from: query, rpc, auth };
+  }
+  const auth = {
+    admin: {
+      listUsers: () => Promise.resolve({ data: { users: authUsers, total: authUsers.length }, error: null }),
+      getUserById: (id: string) =>
+        Promise.resolve({ data: { user: authUsers.find((u) => u.id === id) ?? null }, error: null }),
+    },
+  };
   return { from: query, rpc, auth };
 }
 

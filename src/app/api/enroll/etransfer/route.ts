@@ -679,6 +679,11 @@ export async function POST(req: NextRequest) {
     // whenever a player still owes, so it must go even when the first
     // player on the request is already paid.
     let accountNoticeSent = false;
+    // Whether a player who still owes is hearing of it for the first time
+    // on this request (backlog #121). A second press while every hold lasts
+    // leaves this false, and the account email, like the instructions and
+    // the coach's notice, is not sent again.
+    let owingPlayerNotYetTold = false;
     const claimedInviteIds: string[] = [];
     // A $20 another open payment has reserved is not this transfer's to use;
     // this transfer's own earlier holds do not count against it.
@@ -689,6 +694,13 @@ export async function POST(req: NextRequest) {
     for (const [i, player] of players.entries()) {
       // This seat's record begins: from here its row is the sign-up's own.
       unrecordedSeats = unrecordedSeats.filter((seat) => seat !== preparedSeats[i]);
+      // A second press while this player's hold lasts (backlog #121): the
+      // instructions and the coach's notice went with the first.
+      const alreadyTold = etransferAlreadyTold({
+        priorHold: priorHolds.find((h) => h.id === holdIdByPlayer[i]) ?? null,
+        invite: preparedSeats[i].invite,
+        creditBookingId: preparedSeats[i].credit?.bookingId ?? null,
+      });
       const result = await recordEtransferIntent({
         ...intentFor(i),
         claimedInviteIds,
@@ -700,13 +712,7 @@ export async function POST(req: NextRequest) {
         // The hold's own end, so the email names when the spot stops being
         // held (backlog #108).
         ...(holdIdByPlayer[i] ? { holdExpiresAt: holdExpiresAt.toISOString() } : {}),
-        // A second press while this player's hold lasts (backlog #121): the
-        // instructions and the coach's notice went with the first.
-        alreadyTold: etransferAlreadyTold({
-          priorHold: priorHolds.find((h) => h.id === holdIdByPlayer[i]) ?? null,
-          invite: preparedSeats[i].invite,
-          creditBookingId: preparedSeats[i].credit?.bookingId ?? null,
-        }),
+        alreadyTold,
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the
@@ -741,6 +747,7 @@ export async function POST(req: NextRequest) {
       }
       if (!result.alreadyPaid) {
         dueNames.push((player.name ?? enrollmentMeta.participantName ?? "").trim());
+        if (!alreadyTold) owingPlayerNotYetTold = true;
       }
       claimedInviteIds.push(result.inviteId);
       if (result.creditBookingId) claimedCreditBookingIds.push(result.creditBookingId);
@@ -784,7 +791,10 @@ export async function POST(req: NextRequest) {
           // The e-transfer instructions themselves went out in
           // recordEtransferIntent. One account email per cohort, whatever
           // is retried. After the response (#84), so its timing never says
-          // whether the email has an account.
+          // whether the email has an account. By then every player on the
+          // request has been recorded, so it reads whether any of them is
+          // newly told: a second press for the same players sends nothing
+          // (backlog #121), and one that adds a player still does.
           const notice = {
             email: enrollmentMeta.contactEmail,
             enrollmentId,
@@ -799,14 +809,15 @@ export async function POST(req: NextRequest) {
               paid: false,
             },
           };
-          after(() =>
-            notifyEnrollmentAccount(notice).catch((err) =>
+          after(async () => {
+            if (!owingPlayerNotYetTold) return;
+            await notifyEnrollmentAccount(notice).catch((err) =>
               console.error(
                 "Activation link after e-transfer intent failed (non-blocking):",
                 err
               )
-            )
-          );
+            );
+          });
         }
       }
     }
