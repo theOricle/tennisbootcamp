@@ -3,6 +3,7 @@ import { ETRANSFER_AMOUNT_CHANGED_ERROR } from "@/lib/agreementLines";
 import {
   PAID_BY_CARD_ERROR,
   discardPreparedEtransferSeat,
+  inviteIsForPlayer,
   prepareEtransferSeat,
   quoteEtransferIntent,
   recordEtransferIntent,
@@ -16,6 +17,7 @@ import {
   claimedInvite,
   closedSinceHold,
   contactEmailRefusal,
+  etransferAlreadyTold,
   gateRefusal,
   priceRefusal,
   requestedParticipantIds,
@@ -386,7 +388,20 @@ export async function POST(req: NextRequest) {
     // claim that errors any other way (`failed`, backlog #110) refuses here:
     // the records could not be reached, so try again.
     const playerSeatKeys = seatKeys(players);
-    const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;
+    // The invitation whose link the family holds, when it is the first
+    // player's (backlog #121): one that names another player is that
+    // player's spot, so it is not tied to this player's hold and is not
+    // left out of the count for them.
+    const linkInvite = claimedInvite(gate.lookup);
+    const claimedInviteId =
+      linkInvite &&
+      (await inviteIsForPlayer(
+        linkInvite,
+        { participantId: players[0]?.participantId, name: players[0]?.name ?? enrollmentMeta.participantName },
+        0
+      ))
+        ? linkInvite.id
+        : null;
 
     const ownSeats = { cohortId, email: String(enrollmentMeta.contactEmail), seatKeys: playerSeatKeys };
     // What "I've sent it" is asked with for one player, for the quote, the
@@ -396,8 +411,11 @@ export async function POST(req: NextRequest) {
       contactEmail: enrollmentMeta.contactEmail,
       participantName: players[i].name ?? enrollmentMeta.participantName ?? "",
       participantId: players[i].participantId ?? null,
-      // The single-use token belongs to the first invite only.
-      inviteToken: i === 0 ? inviteToken || null : null,
+      // The link's invitation is used once, for the player it names, or
+      // for the first player when it names nobody (backlog #121,
+      // inviteServesPlayer): every player is asked with it, and only that
+      // one lands on it.
+      inviteToken: inviteToken || null,
       // A later player with no token and no participant reuses a free
       // e-transfer row for this email, else gets one of their own — never
       // player one's (backlog #38).
@@ -682,6 +700,13 @@ export async function POST(req: NextRequest) {
         // The hold's own end, so the email names when the spot stops being
         // held (backlog #108).
         ...(holdIdByPlayer[i] ? { holdExpiresAt: holdExpiresAt.toISOString() } : {}),
+        // A second press while this player's hold lasts (backlog #121): the
+        // instructions and the coach's notice went with the first.
+        alreadyTold: etransferAlreadyTold({
+          priorHold: priorHolds.find((h) => h.id === holdIdByPlayer[i]) ?? null,
+          invite: preparedSeats[i].invite,
+          creditBookingId: preparedSeats[i].credit?.bookingId ?? null,
+        }),
       });
       // Refused before anything was recorded for this transfer: the try is
       // given back. A later player's refusal keeps it counted, since the

@@ -407,8 +407,11 @@ console.log("3. E-transfer: only what is still due; every player paid says so, w
   const emailStep = actions.slice(actions.indexOf('if (!invite && !matchedByName && plan.includes("email")) {'), actions.indexOf('if (!invite && !matchedByName && plan.includes("reuse")) {'));
   check("before the name is stored, signed out, the first player lands on the email's newest unowned seat, paid or waiting, whatever name was typed", () =>
     emailStep.length > 100 &&
-    emailStep.includes('.in("status", ["invited", "paid"]);') &&
-    emailStep.includes('if (!accountId) q = q.is("user_id", null).is("participant_id", null);') &&
+    emailStep.includes('.in("status", ["invited", "paid"])') &&
+    // Backlog #121: a seat that names an account's player is left out for
+    // everyone, signed in too; signed out, still only a seat nobody owns.
+    /\.in\("status", \["invited", "paid"\]\)\s*(\/\/[^\n]*\s*)*\.is\("participant_id", null\);/.test(emailStep) &&
+    emailStep.includes('if (!accountId) q = q.is("user_id", null);') &&
     /const \{ data \} = await q\s*\.order\("invited_at", \{ ascending: false \}\)\s*\.limit\(1\)\s*\.maybeSingle\(\);\s*invite = \(data as InviteRef \| null\) \?\? null;/.test(emailStep) &&
     !/payment_note|participantName|guestSeatForPlayer|paidSeatNamesPlayer/.test(emailStep)
   );

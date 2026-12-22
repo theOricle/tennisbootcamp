@@ -35,6 +35,8 @@ export type GateInviteLookup =
         cohort_id?: string;
         /** The player the invitation names (migration 0007), when it names one. */
         participant_id?: string | null;
+        /** The typed player the seat names (migration 0014), when it names one. */
+        player_name?: string | null;
         /** The account the invitation was made for, when it has one. */
         user_id?: string | null;
         /** The row's status: getInviteByToken answers "valid" for a paid one too. */
@@ -900,6 +902,66 @@ export function pickEtransferSeat<T extends EtransferSeatRow>(input: {
 
 function seatName(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Whether an invitation may be used for this player (backlog #121): one
+ * that names a player is only ever used for that player.
+ *
+ *   - It names an account's player (`participant_id`): for that player, by
+ *     id; or, for a typed player (signed out, the sign-up page starts on the
+ *     invited player's name), by that player's name on file (`nameOnFile`,
+ *     spaces and case aside). A name that could not be read matches nobody.
+ *   - It names a typed player (`player_name`): for the player of that name.
+ *   - It names nobody (sent to the email alone): for the first player on
+ *     the request, as before.
+ *
+ * Before, the invitation whose link the family held, and the newest open
+ * one for their email, were taken for the first player whoever they named.
+ * A family signing up a second child first then put two children on one
+ * row: one seat and one payment recorded for two.
+ */
+export function inviteServesPlayer(input: {
+  invite: { participant_id?: string | null; player_name?: string | null };
+  /** The name on file of the account's player the invitation names, when read. */
+  nameOnFile?: string | null;
+  player: { participantId?: string | null; name?: string | null };
+  /** 0-based position of the player on the request. */
+  playerIndex: number;
+}): boolean {
+  const named = (input.invite.participant_id ?? "").trim();
+  const typed = seatName(input.player.name);
+  if (named) {
+    const own = (input.player.participantId ?? "").trim();
+    if (own) return own === named;
+    const onFile = seatName(input.nameOnFile);
+    return onFile !== "" && onFile === typed;
+  }
+  const seat = seatName(input.invite.player_name);
+  if (seat) return seat === typed;
+  return input.playerIndex === 0;
+}
+
+/**
+ * Whether "I've sent it" was already recorded and answered for this seat
+ * (backlog #121): the player's own e-transfer hold was live before this
+ * request, tied to this same row and to the same $20, and the row is marked
+ * as an e-transfer. The instructions and the coach's notice went with that
+ * first press, at this amount, so a second press sends neither again. A
+ * hold that ran out, a different row or a different $20 is a new record,
+ * and is told.
+ */
+export function etransferAlreadyTold(input: {
+  /** The player's own hold as it stood before this request renewed it; null for none. */
+  priorHold: { kind: string; invite_id: string | null; credit_booking_id: string | null } | null | undefined;
+  invite: { id: string; payment_method?: string | null };
+  /** The assessment booking this press's amount takes its $20 from, if any. */
+  creditBookingId: string | null;
+}): boolean {
+  const prior = input.priorHold;
+  if (!prior || prior.kind !== "etransfer") return false;
+  if (input.invite.payment_method !== "etransfer") return false;
+  return prior.invite_id === input.invite.id && (prior.credit_booking_id ?? null) === (input.creditBookingId ?? null);
 }
 
 /** A player the level path can read: an id and a coach level. */
