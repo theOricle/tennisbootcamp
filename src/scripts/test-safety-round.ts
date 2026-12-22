@@ -111,11 +111,10 @@ import {
   SIGN_IN_LINK_COOLDOWN_MS,
   SIGN_IN_LINK_DAILY_CAP,
   SIGN_IN_LINK_FAILED,
-  SIGN_IN_LINK_META_KEY,
   SIGN_IN_LINK_SENT,
   SIGN_IN_LINK_SUBJECT,
-  recordSignInLink,
-  signInLinkAllowed,
+  takeSignInLinkTicketInMemory,
+  type SignInLinkMemory,
 } from "../lib/signInLink";
 
 let failures = 0;
@@ -528,17 +527,27 @@ sections.push(function point2() {
     check("no exclamation mark, no 'credited', no dash", words.some((w) => /!|credited|—|–/.test(w)), false);
 
     const t0 = Date.parse("2026-11-23T15:00:00.000Z");
-    check("a first link may go", signInLinkAllowed({}, t0) && signInLinkAllowed(null, t0));
-    let meta: Record<string, unknown> = recordSignInLink({}, t0);
-    check("the send is recorded on the account", meta[SIGN_IN_LINK_META_KEY], { day: "2026-11-23", count: 1, at: "2026-11-23T15:00:00.000Z" });
-    check("not again inside a minute", signInLinkAllowed(meta, t0 + SIGN_IN_LINK_COOLDOWN_MS - 1), false);
-    check("again after a minute", signInLinkAllowed(meta, t0 + SIGN_IN_LINK_COOLDOWN_MS));
-    for (let i = 1; i < SIGN_IN_LINK_DAILY_CAP; i++) meta = recordSignInLink(meta, t0 + i * 2 * SIGN_IN_LINK_COOLDOWN_MS);
+    // The count when the table fails (backlog #128): in the server's memory,
+    // the same rule, and only a scrambled code and the time of each send.
+    const DAY = 24 * 60 * 60 * 1000;
+    const KEY = "a".repeat(64);
+    const memory: SignInLinkMemory = new Map();
+    const ask = (at: number, accountKey = KEY) => takeSignInLinkTicketInMemory(memory, { accountKey, now: at });
+    check("a first link may go", ask(t0));
+    check("the send is counted under the scrambled code, with its time and nothing else", [...memory], [[KEY, [t0]]]);
+    check("not again inside a minute", ask(t0 + SIGN_IN_LINK_COOLDOWN_MS - 1), false);
+    check("a refused ask is not counted", memory.get(KEY)?.length, 1);
+    check("again after a minute", ask(t0 + SIGN_IN_LINK_COOLDOWN_MS));
+    for (let i = 2; i < SIGN_IN_LINK_DAILY_CAP; i++) ask(t0 + i * 2 * SIGN_IN_LINK_COOLDOWN_MS);
     const late = t0 + 3 * 60 * 60 * 1000;
-    check(`not a ${SIGN_IN_LINK_DAILY_CAP + 1}th the same day`, [(meta[SIGN_IN_LINK_META_KEY] as { count: number }).count, signInLinkAllowed(meta, late)], [SIGN_IN_LINK_DAILY_CAP, false]);
-    check("the next day it may go again, counted from one", [signInLinkAllowed(meta, t0 + 24 * 60 * 60 * 1000), (recordSignInLink(meta, t0 + 24 * 60 * 60 * 1000)[SIGN_IN_LINK_META_KEY] as { count: number }).count], [true, 1]);
-    check("a record that cannot be read never locks an account out", signInLinkAllowed({ [SIGN_IN_LINK_META_KEY]: "x" }, t0));
-    check("a stamp ahead of the clock counts as inside the minute", signInLinkAllowed(recordSignInLink({}, t0 + 5000), t0), false);
+    check(`not a ${SIGN_IN_LINK_DAILY_CAP + 1}th inside the day`, [memory.get(KEY)?.length, ask(late), memory.get(KEY)?.length], [SIGN_IN_LINK_DAILY_CAP, false, SIGN_IN_LINK_DAILY_CAP]);
+    check("another account is counted on its own", ask(late, "b".repeat(64)));
+    check("a day after the first send, one more goes", [ask(t0 + DAY - 1), ask(t0 + DAY)], [false, true]);
+    check("…and the send a day old is no longer kept", memory.get(KEY)?.includes(t0), false);
+    check("a send a day old is dropped whoever asks next, and an account with none left is dropped whole", [ask(late + DAY, "c".repeat(64)), memory.has("b".repeat(64))], [true, false]);
+    const skewed: SignInLinkMemory = new Map();
+    takeSignInLinkTicketInMemory(skewed, { accountKey: KEY, now: t0 + 5000 });
+    check("a stamp ahead of the clock counts as inside the minute", takeSignInLinkTicketInMemory(skewed, { accountKey: KEY, now: t0 }), false);
   }
 
   console.log("2. Source — one rule behind the line and every charge");
@@ -591,7 +600,8 @@ sections.push(function point2() {
     const waitAt = route.indexOf("if (view.waiting.length === 0) return");
     const sendAt = route.indexOf("await sendLinkEmail(");
     check("the route needs a signed-in session before anything", userAt !== -1 && /if \(!user\) \{\s*return NextResponse\.json\(\{ error: "Sign in first\." \}, \{ status: 401 \}\);/.test(route) && userAt < route.indexOf("accountCreditView("));
-    check("it sends only while a credit waits, and inside its limits", waitAt !== -1 && waitAt < sendAt && route.indexOf("if (!signInLinkAllowed(meta, now)) return") < sendAt);
+    const limitAt = route.indexOf("if (!(await checkSignInLinkLimit(user.id))) return");
+    check("it sends only while a credit waits, and inside its limits", waitAt !== -1 && waitAt < sendAt && limitAt !== -1 && limitAt < sendAt);
     check("the link goes to the account's own address as Supabase holds it, never one from the request", route.includes("email: account.email,") && route.includes("account.email,\n      SIGN_IN_LINK_SUBJECT,") && !/body\??\.email/.test(route));
     check("where it lands is checked here and by the callback", route.includes("safeNextPath(typeof body?.next === \"string\" ? body.next : null)"));
     check("it is a magic link through /auth/callback, which is the one place bookings link", route.includes('type: "magiclink"') && route.includes("/auth/callback?token_hash=") && !route.includes("linkBookingsToAccount"));

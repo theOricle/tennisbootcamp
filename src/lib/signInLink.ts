@@ -15,8 +15,13 @@
 // account per send, checked and counted in one step (takeSignInLinkTicket).
 // Before, the count sat in the account's user_metadata, which the account's
 // own session can rewrite, and it was read and then written, so two requests
-// at once both passed. Until migration 0015 runs the table refuses the new
-// kind of row, and the route counts in user_metadata as it did.
+// at once both passed.
+//
+// When the table cannot take or give the count (migration 0015 has not run,
+// or the database is in trouble), the send is counted in this server's own
+// memory instead (takeSignInLinkTicketInMemory): the same keyed hash and the
+// time of each send, dropped once a day old, and nothing written anywhere.
+// The link still goes out, and nothing is kept on the account (backlog #128).
 //
 // The words the note shows, and the send rules. The route is
 // src/app/api/auth/sign-in-link/route.ts.
@@ -47,54 +52,11 @@ export const SIGN_IN_LINK_FAILED =
 /** The email's subject; its body is the plain link email, with "sign in". */
 export const SIGN_IN_LINK_SUBJECT = "Your Tennis Bootcamp sign-in link";
 
-/** Where the sends are recorded, on the user's own metadata. */
-export const SIGN_IN_LINK_META_KEY = "tb_signin_links";
-
 /** At most one link a minute. */
 export const SIGN_IN_LINK_COOLDOWN_MS = 60_000;
 
-/** At most this many links a day (UTC). */
+/** At most this many links in a rolling day. */
 export const SIGN_IN_LINK_DAILY_CAP = 5;
-
-type SendRecord = { day: string; count: number; at: string };
-
-function sendRecord(meta: Record<string, unknown> | null | undefined): SendRecord | null {
-  const raw = meta?.[SIGN_IN_LINK_META_KEY];
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const { day, count, at } = raw as Record<string, unknown>;
-  if (typeof day !== "string" || typeof at !== "string" || typeof count !== "number") return null;
-  return { day, count, at };
-}
-
-const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
-
-/**
- * Whether one more link may go out now: not inside a minute of the last one,
- * and under the day's cap. A record that cannot be read allows the send, so
- * an account is never locked out by its own metadata. A stamp ahead of `now`
- * (clock skew) counts as inside the minute.
- */
-export function signInLinkAllowed(
-  meta: Record<string, unknown> | null | undefined,
-  now: number
-): boolean {
-  const record = sendRecord(meta);
-  if (!record) return true;
-  const last = Date.parse(record.at);
-  if (!Number.isNaN(last) && now - last < SIGN_IN_LINK_COOLDOWN_MS) return false;
-  return record.day !== utcDay(now) || record.count < SIGN_IN_LINK_DAILY_CAP;
-}
-
-/** The metadata patch that records this send. */
-export function recordSignInLink(
-  meta: Record<string, unknown> | null | undefined,
-  now: number
-): Record<string, unknown> {
-  const record = sendRecord(meta);
-  const day = utcDay(now);
-  const count = record && record.day === day ? record.count + 1 : 1;
-  return { [SIGN_IN_LINK_META_KEY]: { day, count, at: new Date(now).toISOString() } };
-}
 
 // ─── The count, in the server's own table ─────────────────────────────────────
 
@@ -122,11 +84,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * at the same moment each sees the other and at most one link goes out. A
  * send inside the minute, or past the day's five, takes its own record back
  * and is refused, so asking again while refused never pushes the wait out.
+ * A read that fails takes the record back too, before the failure is passed
+ * on: the caller then counts in memory, and a record nobody weighed never
+ * stays to count against the account once the table answers again.
  *
  * The count is a rolling day, and nothing the account's own session can
  * write is read. `accountKey` is a keyed hash of the account's id, never the
  * id itself. "missing": the table cannot take the row yet (migration 0015 has
- * not run); the caller counts as it did before.
+ * not run); the caller counts in memory (takeSignInLinkTicketInMemory).
  */
 export async function takeSignInLinkTicket(
   store: SignInLinkStore,
@@ -136,7 +101,13 @@ export async function takeSignInLinkTicket(
   const ids = await store.insert([{ scope: SIGN_IN_LINK_SCOPE, key_hash: key }]);
   if (ids === "missing") return "missing";
   const own = new Set(ids);
-  const window = await store.readWindow([key], new Date(input.now - DAY_MS).toISOString());
+  let window: SignInLinkHit[];
+  try {
+    window = await store.readWindow([key], new Date(input.now - DAY_MS).toISOString());
+  } catch (err) {
+    await store.remove(ids).catch(() => {});
+    throw err;
+  }
   const earlier = window
     .filter((hit) => !own.has(hit.id) && hit.scope === SIGN_IN_LINK_SCOPE && hit.key_hash === key)
     .map((hit) => Date.parse(hit.created_at))
@@ -148,4 +119,50 @@ export async function takeSignInLinkTicket(
     return { allowed: false };
   }
   return { allowed: true };
+}
+
+// ─── The count, when the table fails ──────────────────────────────────────────
+
+/** The sends counted in memory: the account's keyed hash → the time of each send. */
+export type SignInLinkMemory = Map<string, number[]>;
+
+/**
+ * Drop every send a day old from the memory, and every account left with
+ * none. Run on every ask for a link, whether the table or the memory counts
+ * it, so what an outage left in memory is gone a day on even if the table
+ * has answered ever since.
+ */
+export function dropDayOldSignInLinks(memory: SignInLinkMemory, now: number): void {
+  for (const [key, sends] of memory) {
+    const kept = sends.filter((at) => at > now - DAY_MS);
+    if (kept.length === 0) memory.delete(key);
+    else if (kept.length !== sends.length) memory.set(key, kept);
+  }
+}
+
+/**
+ * Count one send for this account in memory and say whether it may go: the
+ * same rule as the table's, once a minute and five in a rolling day, and a
+ * refused ask is not counted. For when the table fails, so a family is never
+ * locked out of signing in by the table's trouble and the sends are still
+ * limited.
+ *
+ * It keeps what the table keeps and no more: `accountKey`, a keyed hash of
+ * the account's id (never the id), and the time of each send. Every send a
+ * day old is dropped on each ask, whoever asks (dropDayOldSignInLinks), and
+ * an account with none left is dropped whole. Nothing is written anywhere: the memory is this server
+ * instance's own and goes when it does. Each instance counts on its own, so
+ * across instances the limit is looser than the table's.
+ */
+export function takeSignInLinkTicketInMemory(
+  memory: SignInLinkMemory,
+  input: { accountKey: string; now: number }
+): boolean {
+  dropDayOldSignInLinks(memory, input.now);
+  const earlier = memory.get(input.accountKey) ?? [];
+  // A stamp ahead of `now` (clock skew) counts as inside the minute.
+  const insideMinute = earlier.some((at) => input.now - at < SIGN_IN_LINK_COOLDOWN_MS);
+  if (insideMinute || earlier.length >= SIGN_IN_LINK_DAILY_CAP) return false;
+  memory.set(input.accountKey, [...earlier, input.now]);
+  return true;
 }
