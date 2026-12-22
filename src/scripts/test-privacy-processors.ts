@@ -4,19 +4,24 @@
 // every service the site sends personal information to, each tied below to
 // the module that sends it there. It fails when:
 //  1. the page's PROCESSORS list stops naming one of these services, or
-//     names one with nothing said about it;
+//     names one with nothing said about it; an entry that is commented out
+//     names nothing (#128);
 //  2. a tied module no longer shows its service: move the row with the code,
 //     so the table never vouches for a module that has stopped sending;
 //  3. the site takes on a new service the table does not know: a runtime
-//     package that is not one of these services' own, or a credential
+//     package that is not one of these services' own, a credential
 //     (a *_KEY, *_SECRET, *_TOKEN, *_DSN or *_PASSWORD read in src/) that
-//     belongs to none of them;
+//     belongs to none of them, or a host the Content-Security-Policy in
+//     next.config.ts allows that belongs to no service the page names
+//     (#128: a service loaded with only a public ID, such as a pixel, reads
+//     no key, but a page can load it only from a host the policy allows);
 //  4. the page stops saying a name can still reach Sentry while the scrubber
 //     (src/lib/errorScrub.ts) still says it cannot find a name in free text.
 // A new service is a new row here and a new line on the page, in one change.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { contentSecurityPolicyDirectives, type CspInput } from "../../next.config";
 
 const ROOT = process.cwd();
 const PAGE = "src/app/legal/privacy/page.tsx";
@@ -34,6 +39,16 @@ function check(name: string, ok: boolean, fix = "") {
 
 function read(path: string): string {
   return readFileSync(join(ROOT, path), "utf8");
+}
+
+/**
+ * Code with its comments taken out, as test-hardening-headers.ts reads
+ * next.config.ts: whatever sits in a block comment, then every line that
+ * starts with //. A line of code that ends in a comment is kept whole, so a
+ * web address inside a string stays.
+ */
+function withoutComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
 type Service = {
@@ -127,6 +142,40 @@ const SERVICES: Service[] = [
 /** Runtime packages that send nothing to an outside service. */
 const NOT_A_SERVICE = ["next", "react", "react-dom", "three"];
 
+/** The Supabase project's own origin, which the policy reads from NEXT_PUBLIC_SUPABASE_URL: a stand-in here. */
+const SUPABASE_ORIGIN = "https://abcdefgh.supabase.co";
+
+/**
+ * Each host the Content-Security-Policy (next.config.ts) allows, and the
+ * service it belongs to. A service the site loads with only a public ID, such
+ * as a pixel, reads no key and needs no package, but a page can load it only
+ * from a host the policy allows.
+ */
+const POLICY_HOSTS: Record<string, string> = {
+  [SUPABASE_ORIGIN]: "Supabase",
+  "https://www.googletagmanager.com": "Google Analytics",
+  "https://*.googletagmanager.com": "Google Analytics",
+  "https://*.google-analytics.com": "Google Analytics",
+  "https://*.analytics.google.com": "Google Analytics",
+  // Vercel's comments toolbar, on a preview deployment only, and the socket it talks over.
+  "https://vercel.live": "Vercel",
+  "https://vercel.com": "Vercel",
+  "https://assets.vercel.com": "Vercel",
+  "wss://ws-us3.pusher.com": "Vercel",
+};
+
+/**
+ * Every setting the policy is built from, switched on, so it holds every host
+ * it can allow. Typed Required<CspInput>: a new setting fails the type check
+ * until it is switched on here.
+ */
+const EVERY_SETTING: Required<CspInput> = {
+  supabaseUrl: SUPABASE_ORIGIN,
+  gaId: "G-TEST",
+  dev: true,
+  vercelPreview: true,
+};
+
 /** Every source file under src/, the tests and their stubs aside. */
 function sourceFiles(dir = "src"): string[] {
   const out: string[] = [];
@@ -143,8 +192,9 @@ function sourceFiles(dir = "src"): string[] {
 
 const page = read(PAGE);
 const list = page.match(/const PROCESSORS\b[^=]*=\s*\[([\s\S]*?)\n\];/);
+// An entry that is commented out names nothing.
 const entries = list
-  ? [...list[1].matchAll(/name:\s*"([^"]+)",\s*use:\s*"([^"]*)"/g)].map((m) => ({ name: m[1], use: m[2] }))
+  ? [...withoutComments(list[1]).matchAll(/name:\s*"([^"]+)",\s*use:\s*"([^"]*)"/g)].map((m) => ({ name: m[1], use: m[2] }))
   : [];
 const named = (name: string) => entries.some((e) => e.name === name);
 
@@ -194,6 +244,32 @@ for (const key of [...credentials].sort()) {
     `name the service ${key} is for on ${PAGE} and add the key to its row here`
   );
 }
+
+console.log("Every host the security policy allows belongs to a service the page names");
+// A host source: not a keyword ('self', 'none', …) and not a scheme alone (data:, blob:, ws:).
+const policyHosts = new Set(
+  Object.values(contentSecurityPolicyDirectives(EVERY_SETTING))
+    .flat()
+    .filter((source) => !source.startsWith("'") && !/^[a-z][a-z0-9+.-]*:$/i.test(source))
+);
+check(
+  "the policy is read with every setting on: the Supabase project, analytics and Vercel's preview toolbar",
+  policyHosts.has(SUPABASE_ORIGIN) && policyHosts.has("https://www.googletagmanager.com") && policyHosts.has("https://vercel.live")
+);
+for (const host of [...policyHosts].sort()) {
+  const service = POLICY_HOSTS[host];
+  check(
+    service ? `policy host ${host} belongs to ${service}, which the page names` : `policy host ${host} belongs to a known service`,
+    Boolean(service && named(service)),
+    `name the service ${host} is for on ${PAGE} and add the host to POLICY_HOSTS here`
+  );
+}
+const unnamedServices = [...new Set(Object.values(POLICY_HOSTS))].filter((service) => !named(service));
+check(
+  "every service POLICY_HOSTS gives a host to is named on the page",
+  unnamedServices.length === 0,
+  `not named: ${unnamedServices.join(", ")}. Name it on ${PAGE}, or take its hosts out of the policy and out of POLICY_HOSTS`
+);
 
 console.log("The Sentry line promises no more than the scrubber keeps");
 {

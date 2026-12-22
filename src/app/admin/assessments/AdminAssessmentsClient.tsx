@@ -7,6 +7,9 @@ import { LEVEL_OPTIONS, formatTierLevel } from "@/lib/tiers";
 import { BOOKING_STATUS_LABELS, selfEstimateLine, statusLabel } from "@/lib/adminLabels";
 import { AdminLoadProblem } from "@/components/admin/LoadProblem";
 import { LocationField, newLocationId } from "@/components/admin/LocationField";
+import { TimeLocation } from "@/components/admin/TimeLocation";
+import { todayIso } from "@/lib/cohortVisibility";
+import { familiesBooked } from "@/lib/savePlace";
 import { adminRead, couldNotLoad, keepOnFailure, problemOf, signedOutAmong, type LoadProblem } from "@/lib/adminLoad";
 import { KEEP_PAID, MARK_UNPAID, UNDO_PAID, unmarkPaidLine } from "@/lib/assessmentPaid";
 import { SLOT_TAKEN_ADMIN_LINE, paidWithoutSlot } from "@/lib/stripeOutcome";
@@ -36,6 +39,8 @@ export type Block = {
 
 export type Booking = {
   id: string;
+  /** The time the booking holds a slot in. */
+  block_id?: string | null;
   slot_start: string;
   name: string;
   email: string;
@@ -1058,6 +1063,8 @@ export function AdminAssessmentsClient() {
   // The rows on screen, for the next read to keep where it fails.
   const shown = useRef<AssessmentLists>(EMPTY_LISTS);
   const { blocks, bookings, requests, openSlots } = lists;
+  // Toronto's date: a time's place can change until its day has passed.
+  const today = todayIso();
 
   // Each list's read is judged on its own (backlog #104): the one that failed
   // says so under its own heading and keeps its rows; the rest refresh.
@@ -1112,18 +1119,24 @@ export function AdminAssessmentsClient() {
               .map((b) => (
               <li
                 key={b.id}
-                className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-4 py-3"
+                className="rounded-xl border border-white/10 bg-white/5 px-4 py-3"
               >
-                <div>
-                  <p className="text-sm font-semibold text-white">
-                    {fmtDate(b.block_date)}
-                  </p>
-                  <p className="text-xs text-white/60">
-                    {fmtTime(b.start_time)}–{fmtTime(b.end_time)} · {b.slot_minutes}
-                    -min slots
-                    {b.location_label ? ` · ${b.location_label}` : ""}
-                  </p>
-                </div>
+                <p id={`time-${b.id}-date`} className="text-sm font-semibold text-white">
+                  {fmtDate(b.block_date)}
+                </p>
+                <p id={`time-${b.id}-hours`} className="text-xs text-white/60">
+                  {fmtTime(b.start_time)}–{fmtTime(b.end_time)} · {b.slot_minutes}
+                  -min slots
+                </p>
+                {/* Its place, as a group's page shows one, and "Change location" until its day has passed (backlog #125). */}
+                <TimeLocation
+                  time={b}
+                  today={today}
+                  places={lists.places}
+                  booked={problems.bookings ? null : familiesBooked(bookings, b.id)}
+                  describedBy={`time-${b.id}-date time-${b.id}-hours`}
+                  onSaved={refresh}
+                />
               </li>
             ))}
           </ul>

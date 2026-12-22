@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/legal/privacy" },
 };
 
-const EFFECTIVE_DATE = "December 21, 2026";
+const EFFECTIVE_DATE = "December 22, 2026";
 
 function Email() {
   return (
@@ -124,8 +124,8 @@ export default function PrivacyPolicyPage() {
                 <p className="mt-1">
                   To stop abuse, the site counts how often a form is sent from one IP address or
                   with one email address, and how many sign-in links go to one account. It keeps
-                  a scrambled code in place of each address, with the form and the time. Each one
-                  is deleted once it is a day old, as new forms come in.
+                  a scrambled code in place of each address or account, with the form and the
+                  time. Each one is deleted once it is a day old, as new forms come in.
                 </p>
               </div>
             </div>
