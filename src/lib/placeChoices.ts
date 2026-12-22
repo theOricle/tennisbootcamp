@@ -56,6 +56,24 @@ export function timePlaceOpen(blockDate: string | null | undefined, today: strin
   return Boolean(blockDate) && (blockDate as string) >= today;
 }
 
+// The server keeps the same rule (backlog #130): a place sent where the page
+// shows no "Change location" is refused, in a line the page shows as it shows
+// any refused save. The page only hides the button.
+
+/** The refusal for a group that is cancelled or completed (groupPlaceOpen), or null while its place can change. */
+export function groupPlaceRefusal(status: string | null | undefined): string | null {
+  if (groupPlaceOpen(status)) return null;
+  return `This group is ${status === "cancelled" ? "cancelled" : "completed"}, so its location can no longer be changed. Refresh the page.`;
+}
+
+/** The refusal for an assessment time whose day has passed in Toronto (timePlaceOpen). */
+export const TIME_PLACE_CLOSED = "This block's day has passed, so its location can no longer be changed. Refresh the page.";
+
+/** TIME_PLACE_CLOSED for a time whose day has passed, or null while its place can change. `today` is Toronto's date (todayIso). */
+export function timePlaceRefusal(blockDate: string | null | undefined, today: string): string | null {
+  return timePlaceOpen(blockDate, today) ? null : TIME_PLACE_CLOSED;
+}
+
 /**
  * The places, in the order the field lists them: the clubs, then every other
  * stored place once, the most recently used first (the newest group or time

@@ -5,6 +5,7 @@
 
 import type { Cohort } from "@/types/cohort";
 import { PLACE_TO_BE_ANNOUNCED } from "@/content/locations";
+import { transferIsWaiting } from "@/lib/adminDesk";
 import { isCohortPublic, isCohortRenderable } from "@/lib/cohortVisibility";
 import { blockHasPrice, isBootcampBlock } from "@/lib/groupBlocks";
 import { placeSaveStep, type PlaceDraft } from "@/lib/placeChoices";
@@ -120,11 +121,13 @@ function holdsSpot(invite: InviteSeat, now: number): boolean {
 /**
  * Who the coach is to tell once a group's place is saved, from what its page
  * read (backlog #125). Signed up: a seat paid (by invitation, card or the
- * Sheet: paidCount) or an e-transfer on its way. Holding an invitation: an
- * invitation still waiting on the family at `now`, whose email named the
- * place as it was. Each family counts once, by its email, however many of
- * its players are invited, and not at all when it has signed up already: the
- * line names it with those. A lapsed or declined invitation is none.
+ * Sheet: paidCount) or an e-transfer sent and not yet marked received, its
+ * hold running or lapsed (transferIsWaiting, the desk's rule: backlog #130).
+ * Holding an invitation: an invitation still waiting on the family at `now`,
+ * whose email named the place as it was. Each family counts once, by its
+ * email, however many of its players are invited, and not at all when it has
+ * signed up already: the line names it with those. A lapsed or declined
+ * invitation with no e-transfer waiting is none.
  */
 export function whoToTell(
   seats: { paidCount: number; invites: readonly InviteSeat[]; payments?: readonly PaymentSeat[] },
@@ -132,7 +135,7 @@ export function whoToTell(
 ): WhoToTell {
   const signedUp = new Set<string>();
   for (const invite of seats.invites) {
-    if (invite.status === "paid" || (holdsSpot(invite, now) && invite.payment_method === "etransfer")) {
+    if (invite.status === "paid" || transferIsWaiting(invite)) {
       signedUp.add(familyOf(invite.email));
     }
   }
