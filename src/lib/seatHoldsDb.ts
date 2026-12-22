@@ -241,16 +241,20 @@ export async function readInvitesWithReservedCredit(inviteIds: readonly string[]
 
 /**
  * The $20 one invitation's own hold names, or null: a hold tied to the
- * invitation that is live, or that became its paid seat. A hold that lapsed
- * names nothing. Null when holds are not set up or the read fails. Never
- * throws.
+ * invitation that is live, or that became its paid seat while it was live.
+ * A hold that lapsed names nothing, and neither does one the coach released
+ * (its time ends at the release). Marking a late transfer paid turns such a
+ * hold into a paid one, but does not give it back the $20 it had lost: it
+ * was paid after its time, so it still names nothing, and the receipt states
+ * the amount the coach's screen showed. Null when holds are not set up or
+ * the read fails. Never throws.
  */
 export async function readInviteHoldCredit(inviteId: string): Promise<string | null> {
   if (!configured() || !inviteId) return null;
   try {
     const { data, error } = await createServiceClient()
       .from("seat_holds")
-      .select("id, status, expires_at, credit_booking_id, invite_id")
+      .select("id, status, expires_at, paid_at, credit_booking_id, invite_id")
       .eq("invite_id", inviteId)
       .not("credit_booking_id", "is", null);
     if (error) {
@@ -258,9 +262,11 @@ export async function readInviteHoldCredit(inviteId: string): Promise<string | n
       return null;
     }
     const now = new Date();
-    const hold = ((data as Pick<SeatHold, "status" | "expires_at" | "credit_booking_id" | "invite_id">[] | null) ?? []).find(
-      (h) => h.invite_id === inviteId && (h.status === "paid" || holdIsLive(h, now))
-    );
+    const paidWhileLive = (h: Pick<SeatHold, "status" | "expires_at" | "paid_at">) =>
+      h.status === "paid" && Boolean(h.paid_at) && new Date(h.paid_at as string).getTime() < new Date(h.expires_at).getTime();
+    const hold = (
+      (data as Pick<SeatHold, "status" | "expires_at" | "paid_at" | "credit_booking_id" | "invite_id">[] | null) ?? []
+    ).find((h) => h.invite_id === inviteId && (paidWhileLive(h) || holdIsLive(h, now)));
     return hold?.credit_booking_id ?? null;
   } catch (err) {
     console.error("Reserved credits read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
@@ -389,9 +395,17 @@ export function markInviteHoldPaid(inviteId: string): Promise<void> {
   );
 }
 
-/** The coach released an e-transfer spot early: its hold counts for nobody from now. */
+/**
+ * The coach released an e-transfer spot early: its hold counts for nobody
+ * from now, and its time ends now too, so a transfer marked paid later is
+ * read as paid after the hold's time (readInviteHoldCredit).
+ */
 export function releaseInviteHold(inviteId: string): Promise<void> {
-  return updateHolds("Invite hold release", { status: "released" }, { inviteId, from: ["held"] });
+  return updateHolds(
+    "Invite hold release",
+    { status: "released", expires_at: new Date().toISOString() },
+    { inviteId, from: ["held"] }
+  );
 }
 
 /** The coach took a paid mark back: the hold stands again until its own time runs out. */
