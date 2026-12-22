@@ -286,7 +286,7 @@ console.log("Source — each route does its signed-out account work after the re
   check("e-transfer: the owner is the session, never the email's account", etransfer.includes("const ownerId = enrollmentOwner(signedIn?.id)"));
   check("e-transfer: no email lookup for an owner", etransfer.includes("resolveEnrollmentUserId("), false);
   check("e-transfer: the invite is the session's or nobody's", etransfer.includes("accountId: ownerId"));
-  check("e-transfer: the account email runs after the response", /after\(\(\) =>\s*notifyEnrollmentAccount\(/.test(etransfer));
+  check("e-transfer: the account email runs after the response", /after\(async \(\) => \{\s*if \(!owingPlayerNotYetTold\) return;\s*await notifyEnrollmentAccount\(/.test(etransfer));
 
   const hook = read("src/app/api/webhooks/stripe/route.ts");
   check("webhook: the owner is whoever owns the session's rows, never a lookup by email", hook.includes("enrollmentRowsOwner(paidEnrollmentIds)") && !hook.includes("resolveEnrollmentUserId("));

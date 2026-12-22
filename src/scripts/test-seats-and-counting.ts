@@ -498,7 +498,7 @@ async function main() {
     check("an invitee under a different email is never refused by their own invitation", invitee.status === "held");
     const checkout = read("src/app/api/checkout/route.ts");
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
-    check("both payment routes hand the claim the invitation whose link the payer holds", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && etransfer.includes("const claimedInviteId = claimedInvite(gate.lookup)?.id ?? null;") && etransfer.includes("inviteIds: claimedInviteId ? [claimedInviteId] : [],"));
+    check("both payment routes hand the claim the invitation whose link the payer holds", checkout.includes("inviteIds: inviteId ? [inviteId] : [],") && etransfer.includes("const linkInvite = claimedInvite(gate.lookup);") && /const claimedInviteId =\s+linkInvite &&\s+\(await inviteIsForPlayer\(/.test(etransfer) && etransfer.includes("inviteIds: claimedInviteId ? [claimedInviteId] : [],"));
     // Backlog #108: the claim itself ties the hold to the invitation; the route's second write is gone.
     check("a card checkout's hold stands for the invitation while they pay, tied by the claim itself", rowsOf("seat_holds").some((h) => h.status === "held" && h.invite_id === "i-again") && !checkout.includes("linkSeatHold("));
     // A family paying by card under the invited email: the hold is the spot, counted once.

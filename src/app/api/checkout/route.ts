@@ -3,7 +3,7 @@ import { CARD_PAYMENT_UNAVAILABLE, cardPaymentIsLive, createCheckoutSession, pay
 import { saveEnrollmentToSupabase } from "@/lib/supabase/enrollmentActions";
 import { getCohortById, readCohortOrThrow } from "@/lib/cohortsDb";
 import { creditsForSeats } from "@/lib/assessmentCredit";
-import { findInviteRefByToken } from "@/lib/cohortActions";
+import { findInviteRefByToken, inviteIsForPlayer } from "@/lib/cohortActions";
 import {
   COHORT_FULL_ERROR,
   RECORDS_UNAVAILABLE_ERROR,
@@ -462,6 +462,24 @@ export async function POST(req: NextRequest) {
         );
       }
       ({ inviteId, setResumeCookie } = decision);
+      // The invitation is the first player's only when it names them, or
+      // names nobody (backlog #121). One that names another player is not
+      // handed to Stripe for this payment and is not tied to this player's
+      // hold: that player's own payment settles it, by their id. Before, a
+      // second child paid for first was settled onto the invited child's
+      // invitation, one seat and one payment for two.
+      const linked = lookup.state === "valid" ? lookup.invite : rowByToken;
+      if (
+        inviteId &&
+        linked &&
+        !(await inviteIsForPlayer(
+          linked,
+          { participantId: players[0]?.participantId, name: players[0]?.name ?? enrollmentMeta?.participantName },
+          0
+        ))
+      ) {
+        inviteId = undefined;
+      }
     }
 
     // The seat hold (backlog #87), the last check before anything is created:

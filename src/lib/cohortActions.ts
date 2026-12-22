@@ -79,7 +79,13 @@ import {
 } from "@/lib/paymentTransitions";
 import { setEnrollmentStatusByEmail, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { DECLINED_INVITE_ERROR, type CheckoutInviteRow } from "@/lib/checkoutInvite";
-import { etransferCardUrl, etransferRowPlan, pickEtransferSeat, seatNamesStored } from "@/lib/enrollGate";
+import {
+  etransferCardUrl,
+  etransferRowPlan,
+  inviteServesPlayer,
+  pickEtransferSeat,
+  seatNamesStored,
+} from "@/lib/enrollGate";
 import { ilikePattern, rowsWithEmail } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { INVALID_EMAIL_ERROR, isValidEmail } from "@/lib/botCheck";
@@ -762,15 +768,37 @@ async function findInviteById(cohortId: string, inviteId: string): Promise<Invit
 export async function findInviteRefByToken(
   cohortId: string,
   token: string
-): Promise<CheckoutInviteRow | null> {
+): Promise<(CheckoutInviteRow & { participant_id?: string | null; player_name?: string | null }) | null> {
   const supabase = createServiceClient();
   const { data } = await supabase
     .from("cohort_invites")
-    .select("id, status")
+    // The whole row: the checkout route also reads who the invitation names
+    // (backlog #121). `*` and not the columns by name, so a database from
+    // before a column's migration still answers.
+    .select("*")
     .eq("token", token)
     .eq("cohort_id", cohortId)
     .maybeSingle();
-  return (data as CheckoutInviteRow | null) ?? null;
+  return (data as (CheckoutInviteRow & { participant_id?: string | null; player_name?: string | null }) | null) ?? null;
+}
+
+/**
+ * Whether an invitation may be used for this player (backlog #121): one that
+ * names a player is only ever used for that player. The rule is
+ * inviteServesPlayer (src/lib/enrollGate.ts); this reads the one thing it
+ * may need, the name on file of the account's player the invitation names,
+ * and only for a typed player. A read that fails matches nobody: the player
+ * gets a row of their own, never a share of someone else's.
+ */
+export async function inviteIsForPlayer(
+  invite: { participant_id?: string | null; player_name?: string | null },
+  player: { participantId?: string | null; name?: string | null },
+  playerIndex: number
+): Promise<boolean> {
+  const named = (invite.participant_id ?? "").trim();
+  const typedPlayer = !(player.participantId ?? "").trim();
+  const onFile = named && typedPlayer ? await getParticipant(named).catch(() => null) : null;
+  return inviteServesPlayer({ invite, nameOnFile: onFile?.full_name ?? null, player, playerIndex });
 }
 
 /**
@@ -859,12 +887,17 @@ export async function markInvitePaidAndMaybeConfirm(params: {
     } else if (address && !participantId) {
       // Invites store the address lowercased: an exact match, so a wildcard
       // in a typed address lands on nobody else's invite (backlog #84).
+      // Never an invitation that names an account's player (backlog #121):
+      // a payment that names no player is not that player's, so it used to
+      // settle a second child's payment onto the first child's invitation.
+      // That player's own payment finds it by their id, above.
       const { data } = await supabase
         .from("cohort_invites")
         .select("*")
         .eq("cohort_id", cohortId)
         .eq("email", address)
         .in("status", PAYABLE_STATUSES)
+        .is("participant_id", null)
         .order("invited_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -946,7 +979,10 @@ export async function markInvitePaidAndMaybeConfirm(params: {
       .select("*")
       .eq("cohort_id", cohortId)
       .eq("status", "paid");
-    q = participantId ? q.eq("participant_id", participantId) : q.eq("email", address);
+    // By the email, only a seat that names no account's player (backlog
+    // #121), as the lookup above: a sibling's paid invitation does not make
+    // this payment "already paid".
+    q = participantId ? q.eq("participant_id", participantId) : q.eq("email", address).is("participant_id", null);
     const { data } = await q.order("paid_at", { ascending: false }).limit(1).maybeSingle();
     const paid = (data as InviteRef | null) ?? null;
     alreadyPaid = Boolean(paid);
@@ -1991,6 +2027,13 @@ export type EtransferIntentParams = {
    * the hold's real end. Left out (no holds yet), the email reads as before.
    */
   holdExpiresAt?: string | null;
+  /**
+   * "I've sent it" was already recorded and answered for this seat while its
+   * hold lasts (backlog #121, etransferAlreadyTold): the instructions email
+   * and the coach's notice went with that first press, so this one sends
+   * neither again. The answer is the same.
+   */
+  alreadyTold?: boolean;
 };
 
 /**
@@ -2064,13 +2107,29 @@ async function findEtransferSeat(
       .eq("cohort_id", cohortId)
       .maybeSingle();
     invite = (data as InviteRef | null) ?? null;
-    tokenInvite = invite;
     // A declined invite is refused here exactly as the card route refuses it
     // (#34/#38): it never becomes an e-transfer hold, and it never falls
     // through to a sibling's invite by email.
     if (invite?.status === "declined") {
       return { ok: false, error: DECLINED_INVITE_ERROR, status: 409 };
     }
+    // The invitation is used only for the player it names (backlog #121),
+    // and once: for anyone else on the request the link is not theirs, and
+    // they are matched to their own seat by the steps below. Before, the
+    // first player took it whoever it named, so a second child signed up
+    // first shared the invited child's row.
+    if (
+      invite &&
+      (claimedInvites.includes(invite.id) ||
+        !(await inviteIsForPlayer(
+          invite,
+          { participantId: params.participantId, name: params.participantName },
+          params.playerIndex ?? 0
+        )))
+    ) {
+      invite = null;
+    }
+    tokenInvite = invite;
   }
   if (!invite && params.participantId) {
     // Several players on one account: match this player's own invite first.
@@ -2118,10 +2177,15 @@ async function findEtransferSeat(
       .select("*")
       .eq("cohort_id", cohortId)
       .eq("email", email)
-      .in("status", ["invited", "paid"]);
+      .in("status", ["invited", "paid"])
+      // Never an invitation that names an account's player (backlog #121):
+      // this player carries no such id, so it is not theirs. Signed in, the
+      // newest one for the email used to be taken here, and a child with no
+      // record yet landed on the invitation made for a sibling.
+      .is("participant_id", null);
     // Signed out (#84), only an invite nobody owns: a typed email never
     // lands on the invite of the account that exists for it.
-    if (!accountId) q = q.is("user_id", null).is("participant_id", null);
+    if (!accountId) q = q.is("user_id", null);
     const { data } = await q
       .order("invited_at", { ascending: false })
       .limit(1)
@@ -2446,6 +2510,12 @@ async function commitEtransferSeat(
       ? { token: tokenInvite.token ?? "", cohortId: tokenInvite.cohort_id ?? "", email: tokenInvite.email }
       : null,
   });
+  // A second press while the hold lasts (backlog #121): the row is marked
+  // and the answer is the same, and the instructions and the coach's notice,
+  // which went with the first press at this amount, are not sent again.
+  if (params.alreadyTold && invite.payment_method === "etransfer") {
+    return { ok: true, ...settled, alreadyPaid: false, paidNamesPlayer: false };
+  }
   await sendEtransferInstructionsEmail({
     to: email,
     firstName,
