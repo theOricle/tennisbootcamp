@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/legal/privacy" },
 };
 
-const EFFECTIVE_DATE = "December 8, 2026";
+const EFFECTIVE_DATE = "December 21, 2026";
 
 function Email() {
   return (
@@ -23,7 +23,7 @@ const PROCESSORS: { name: string; use: string }[] = [
   { name: "Vercel", use: "Hosts this website." },
   {
     name: "Resend",
-    use: "Sends account links, quiz results, bookings, invitations and receipts.",
+    use: "Sends account links, quiz results, bookings, invitations, written agreements and receipts.",
   },
   { name: "MailerLite", use: "Sends the newsletter, only if you opt in." },
   {
@@ -32,6 +32,7 @@ const PROCESSORS: { name: string; use: string }[] = [
   },
   { name: "Google Analytics", use: "Measures how the site is used." },
   { name: "Stripe", use: "Processes card payments." },
+  { name: "Sentry", use: "Tells us when something on the site breaks, once we turn it on." },
 ];
 
 export default function PrivacyPolicyPage() {
@@ -88,9 +89,10 @@ export default function PrivacyPolicyPage() {
               <div className="rounded-xl border border-white/10 bg-white/5 p-4">
                 <p className="font-semibold text-white">Booking, enrollment and payment records</p>
                 <p className="mt-1">
-                  What you booked or enrolled in, when, and whether it has been paid. We never
-                  see or store card numbers: card payments go through Stripe, and e-transfers
-                  arrive at our bank.
+                  What you booked or enrolled in, when, and whether it has been paid. Before you
+                  pay to enroll, we email you the written agreement and keep a copy, with the
+                  time we sent it. We never see or store card numbers: card payments go through
+                  Stripe, and e-transfers arrive at our bank.
                 </p>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/5 p-4">
@@ -117,6 +119,15 @@ export default function PrivacyPolicyPage() {
                   Analytics section below.
                 </p>
               </div>
+              <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+                <p className="font-semibold text-white">How often a form is sent</p>
+                <p className="mt-1">
+                  To stop abuse, the site counts how often a form is sent from one IP address or
+                  with one email address, and how many sign-in links go to one account. It keeps
+                  a scrambled code in place of each address, with the form and the time. Each one
+                  is deleted once it is a day old, as new forms come in.
+                </p>
+              </div>
             </div>
           </section>
 
@@ -129,6 +140,13 @@ export default function PrivacyPolicyPage() {
                 </li>
               ))}
             </ul>
+            <p className="mt-3">
+              A report to Sentry holds the error message, where in our code it happened, the
+              page it was on and the time. It never holds your IP address or your cookies.
+              Before a report goes, we take out any email address, phone number, date or postal
+              code we find in the message. We can&apos;t always spot a name, so a name in the
+              message can still reach Sentry.
+            </p>
             <p className="mt-3">
               Some of these services store data outside Canada.
             </p>
@@ -148,9 +166,12 @@ export default function PrivacyPolicyPage() {
             <h2 className="mb-3 text-base font-semibold text-white">How long we keep it</h2>
             <p>
               We keep your information while your account is open. Newsletter and
-              program-interest sign-ups without an account are kept until you unsubscribe or
-              ask us to delete them. Ask us and we delete your information, except payment
-              records, which we must keep for six years for tax purposes.
+              program-interest sign-ups without an account are kept until you ask us to delete
+              them. Unsubscribing stops the newsletter but does not delete your sign-up. We keep
+              the copy of the written agreement we emailed you even if you never pay or your
+              account is closed. Nothing deletes it on its own. Ask us and we delete your
+              information, except payment records, which we must keep for six years for tax
+              purposes.
             </p>
           </section>
 
