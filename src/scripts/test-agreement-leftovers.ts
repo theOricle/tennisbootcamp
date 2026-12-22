@@ -21,7 +21,7 @@
 // process; sample people only (example.com).
 
 import "./stub-server-only";
-import { rowsOf, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
+import { createServiceClient, rowsOf, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
 import { readFileSync } from "node:fs";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
@@ -524,10 +524,94 @@ async function main() {
     setAuthUsers([]);
   }
 
+  // ─── 10 ────────────────────────────────────────────────────────────────────
+  console.log("10. A sign-up with no row yet reads no hold by a made-up id");
+  {
+    // A row that does not exist yet is weighed under a placeholder id. That
+    // id went into a read of a uuid column; the database refuses such a
+    // read whole, and with reads that fail closed every new sign-up on an
+    // e-transfer block was answered 503.
+    household([null]);
+    const refused = await createServiceClient().from("seat_holds").select("id").in("invite_id", ["~new"]);
+    check("the stand-in database refuses a value that is no id on a uuid column, as Postgres does (22P02)", refused.error?.code === "22P02" && refused.data === null, refused);
+    const plain = await createServiceClient().from("seat_holds").select("id").in("invite_id", ["i-ana", "0b0e7c1e-5a52-4c8e-9a43-0d6c6a2f7b11"]);
+    check("…and takes an id", plain.error === null, plain);
+    address++;
+    const walkIn = await send({ stage: "agreement", cohortId: "et", enrollmentMeta: metaFor([0]) });
+    check(`a family with no invitation gets the agreement step, at ${moneyCAD(OFF)} with their $20 off (it answered 503)`, walkIn.status === 200 && walkIn.json.dueCents === OFF, walkIn);
+    household([]);
+    setSignedIn(null);
+    address++;
+    const guest = await send({ stage: "agreement", cohortId: "et", enrollmentMeta: { ...metaFor([0], "walkin@example.com"), participants: [{ name: "Ana Reyes", dob: "1990-05-01" }] } });
+    check(`…and so does a visitor who is not signed in, at ${moneyCAD(PRICE)}`, guest.status === 200 && guest.json.dueCents === PRICE, guest);
+    const { readAgreementHolds } = await import("../lib/seatHoldsDb");
+    const read = await quiet(() => readAgreementHolds(["~new", "i-ana"]).then(() => "read", () => "threw"));
+    check("the read itself leaves out an id that is no row's", read === "read", read);
+  }
+
+  // ─── 11 ────────────────────────────────────────────────────────────────────
+  console.log("11. A read that fails does not stop the coach's invitations");
+  {
+    const { createInvites } = await import("../lib/cohortActions");
+    const isInvite = (m: SentMail) => !isAgreement(m) && !isInstructions(m);
+    const account = [{ id: HOLDER.id, email: HOLDER.email, email_confirmed_at: "2026-10-01T00:00:00.000Z", last_sign_in_at: "2026-11-01T00:00:00.000Z" }] as Parameters<typeof setAuthUsers>[0];
+    setAuthUsers(account);
+    household([null]);
+    mail.sent = [];
+    const fine = await quiet(() => createInvites("et", [HOLDER.email, HOLDER.email], ["p1", "p2"]));
+    const lines = mail.sent.filter(isInvite).map((m) => m.text.includes("assessment credit"));
+    check("with the records readable: two invitations, and the family's one $20 is on one of them", fine.sent === 2 && lines.length === 2 && lines.filter(Boolean).length === 1, { fine, lines });
+    for (const table of ["assessment_bookings", "seat_holds"]) {
+      household([null]);
+      mail.sent = [];
+      // The invitation's own writes and the seat count read go through; the reads behind the $20 fail.
+      let reads = 0;
+      setReadFailure((t) => (t === table && (table !== "seat_holds" || ++reads > 1) ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+      let outcome: { sent: number; emailed: number; errors: string[] } | "threw";
+      try {
+        outcome = await quiet(() => createInvites("et", [HOLDER.email, HOLDER.email], ["p1", "p2"]));
+      } catch {
+        outcome = "threw";
+      }
+      setReadFailure(null);
+      const invites = mail.sent.filter(isInvite);
+      check(`${table} unreadable: both players are invited and both emails go (it stopped at the first, with no email)`, outcome !== "threw" && outcome.sent === 2 && outcome.emailed === 2 && invites.length === 2 && rowsOf("cohort_invites").length === 2, { outcome, mails: invites.length, rows: rowsOf("cohort_invites").length });
+      check(`…and neither states a $20 that could not be checked: the price, with no credit line`, invites.length === 2 && invites.every((m) => !m.text.includes("assessment credit") && !m.text.includes(moneyCAD(OFF)) && m.text.includes(moneyCAD(PRICE))), invites.map((m) => m.text.slice(0, 300)));
+    }
+  }
+
+  setAuthUsers([]);
+
+  // ─── 12 ────────────────────────────────────────────────────────────────────
+  console.log("12. An abandoned sign-up takes nothing from a newer one paid late");
+  {
+    // Ana's sign-up takes the family's one $20 off and is abandoned: it
+    // lapses. Ben then signs up, and his agreement takes that $20 off. His
+    // sign-up lapses too, and his transfer arrives late.
+    household([null]);
+    await signUp([0]);
+    lapse("p1", true);
+    const ben = await signUp([1]);
+    check(`Ben's agreement states ${moneyCAD(OFF)}`, ben.step.json.dueCents === OFF, ben.step.json.dueCents);
+    lapse("p2", true);
+    check(`both lapsed: Ben, the newer sign-up, is shown ${moneyCAD(OFF)}, and Ana's abandoned one ${moneyCAD(PRICE)} (the older one took the $20)`, (await shown("p2")) === OFF && (await shown("p1")) === PRICE, { ana: await shown("p1"), ben: await shown("p2") });
+    const paid = await markPaid("p2");
+    check(`Ben's late transfer marked paid: the receipt states ${moneyCAD(OFF)}, as his agreement did, and the $20 is used`, paid.result.ok && paid.stated === OFF && used().join() === "c1", { paid, used: used() });
+    const ana = await markPaid("p1");
+    check(`…and Ana's, if it ever comes, is ${moneyCAD(PRICE)}`, ana.stated === PRICE && used().length === 1, { ana, used: used() });
+    // The rule on its own.
+    const now = new Date();
+    const dead = (id: string, pid: string, minute: number): CreditRow => ({ id, participantId: pid, status: "expired", invitedAt: new Date(Date.parse("2026-12-01T10:00:00.000Z") + minute * 60000).toISOString(), expiresAt: past(), recorded: true });
+    const gone = (id: string, inviteId: string): CreditHold => ({ id, invite_id: inviteId, status: "released", expires_at: past(), paid_at: null, credit_booking_id: "c1" } as CreditHold);
+    const booking = { id: "c1", user_id: "u1", participant_id: null, email: HOLDER.email, name: "Dana Reyes", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" };
+    const ask = (target: CreditRow, other: CreditRow) => creditForInvite({ target, others: [other], holds: [gone("h1", "a"), gone("h2", "b")], liveCreditHolds: [], bookings: [booking], accountId: "u1", claimed: [], now })?.bookingId ?? null;
+    check("the rule: of two lapsed sign-ups naming one $20, the newer has it", ask(dead("b", "p2", 2), dead("a", "p1", 1)) === "c1" && ask(dead("a", "p1", 1), dead("b", "p2", 2)) === null);
+  }
+
   // ─── wiring ────────────────────────────────────────────────────────────────
   {
     const pkg = readFileSync("package.json", "utf8");
-    check("npm test runs this file, last", /test-agreement-leftovers\.ts"\s*,?\s*$/m.test(pkg.split("\n").find((l) => l.includes('"test":')) ?? ""));
+    check("npm test runs this file", (pkg.split("\n").find((l) => l.includes('"test":')) ?? "").includes("npx tsx src/scripts/test-agreement-leftovers.ts"));
     const sql = readFileSync("supabase/migrations/0018_invite_credit_booking.sql", "utf8");
     check("migration 0018 only adds the column, and can be run twice", /add column if not exists credit_booking_id uuid/i.test(sql) && !/drop |delete |truncate |update /i.test(sql.replace(/--.*$/gm, "")) && /-- verify:/.test(sql));
   }

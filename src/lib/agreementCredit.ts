@@ -117,7 +117,11 @@ export function creditForInvite(input: {
   const tier = (row: CreditRow) => (rowIsPending(row, now) ? 0 : row.recorded ? 1 : 2);
   const order = [...input.others.filter((row) => row.id !== target.id), target].sort((a, b) => {
     if (tier(a) !== tier(b)) return tier(a) - tier(b);
-    return a.invitedAt === b.invitedAt ? a.id.localeCompare(b.id) : a.invitedAt.localeCompare(b.invitedAt);
+    const byTime = a.invitedAt === b.invitedAt ? a.id.localeCompare(b.id) : a.invitedAt.localeCompare(b.invitedAt);
+    // Pending rows in the order they were made. Among rows that have lapsed
+    // or been released, the newest first: a sign-up the family abandoned
+    // earlier takes nothing from the one they made after it and paid late.
+    return tier(a) === 0 ? byTime : -byTime;
   });
   const ids = new Set(order.map((row) => row.id));
   const agreements = new Map(

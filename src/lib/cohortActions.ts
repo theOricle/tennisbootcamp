@@ -408,9 +408,17 @@ export async function createInvites(
 
     // The invited player's credit, by the rule the amount due reads (#84):
     // an account's $20 is quoted to one invitation, never to each sibling's.
+    // A read that fails (inviteCredit throws then, backlog #127) must not
+    // lose this email or skip the players after it: the row is written and
+    // the spot is held. The email then goes without a credit line. It never
+    // states a $20 that could not be checked; the amount the family is
+    // shown when they sign up is worked out then.
     const credit = await inviteCredit(
       (created as InviteRef | null) ?? { email, user_id: userId, participant_id: participantId }
-    );
+    ).catch((err) => {
+      console.error("Invite credit read failed; the email goes without a credit line:", err instanceof Error ? err.name : typeof err);
+      return null;
+    });
     const enrollUrl = `${siteUrl()}/enroll/${cohortId}?invite=${token}`;
     try {
       await sendCohortInviteEmail({
@@ -1159,7 +1167,12 @@ async function inviteCredit(
     expiresAt: invite.expires_at ?? new Date(now.getTime() + 3600 * 1000).toISOString(),
     recorded: invite.payment_method === "etransfer",
   };
-  const holds = await readAgreementHolds([...siblings.map((row) => row.id), ...(invite.id ? [invite.id] : [])]);
+  // A row that does not exist yet has no hold tied to it, and its
+  // placeholder id is no uuid: Postgres refuses the whole read for one
+  // value that is not (22P02), and a refused read here is a 503.
+  const holds = await readAgreementHolds(
+    [...siblings.map((row) => row.id), ...(invite.id && invite.id !== PROSPECTIVE_INVITE_ID ? [invite.id] : [])]
+  );
   const seats = opts.exceptSeats;
   const ownEmail = seats?.email.trim().toLowerCase();
   const bookings = await loadCreditBookingsOrThrow({

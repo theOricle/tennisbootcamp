@@ -210,9 +210,17 @@ export async function readReservedCredits(input: {
  * with an error instead of an amount. Only "holds are not set up" (migration
  * 0014 has not run) reads as no holds, as everywhere else.
  */
+/** Letters, digits and hyphens only, as a uuid is: anything else is no row's id. */
+function couldBeRowId(id: string): boolean {
+  return /^[0-9a-zA-Z-]+$/.test(id);
+}
+
 export async function readAgreementHolds(inviteIds: readonly string[]): Promise<{ tied: SeatHold[]; live: SeatHold[] }> {
   if (!configured()) return { tied: [], live: [] };
-  const ids = [...new Set(inviteIds.filter(Boolean))];
+  // `invite_id` is a uuid column: one value that cannot be a uuid and
+  // Postgres refuses the whole read. Such a value ties no hold, so it is
+  // left out.
+  const ids = [...new Set(inviteIds.filter((id) => Boolean(id) && couldBeRowId(id)))];
   const columns = "id, cohort_id, email, seat_key, kind, status, expires_at, paid_at, credit_booking_id, invite_id, created_at";
   const read = async (what: string, run: () => PromiseLike<{ data: unknown; error: { code?: string | null; message?: string | null } | null }>) => {
     let answer: Awaited<ReturnType<typeof run>>;

@@ -35,10 +35,24 @@ import {
 
 type DeskInviteRow = Pick<
   InviteRow,
-  "id" | "cohort_id" | "email" | "user_id" | "participant_id" | "status" | "payment_method" | "expires_at"
+  | "id"
+  | "cohort_id"
+  | "email"
+  | "user_id"
+  | "participant_id"
+  | "status"
+  | "payment_method"
+  | "expires_at"
+  | "invited_at"
+  | "credit_booking_id"
 >;
 
-const INVITE_COLUMNS = "id, cohort_id, email, user_id, participant_id, status, payment_method, expires_at";
+// The whole row, as the cohort's page reads it: the amount goes by when the
+// row was made (invited_at) and by the $20 its payment used
+// (credit_booking_id, migration 0018), and with either missing the desk's
+// amount could differ from the cohort page's. Not a column list: naming a
+// column that is not there yet (0018 not run) would fail the read.
+const INVITE_COLUMNS = "*";
 
 /** The answer of one read, as the Supabase client gives it. */
 type Answer = { data: unknown[] | null; error: unknown; count?: number | null };
