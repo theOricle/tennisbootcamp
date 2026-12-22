@@ -1012,6 +1012,18 @@ export async function getBlockTimes(id: string): Promise<{ start_time: string; e
   return (data as { start_time: string; end_time: string } | null) ?? null;
 }
 
+/** A block's stored day, "YYYY-MM-DD", or null when there is no such block (backlog #130). */
+export async function getBlockDate(id: string): Promise<string | null> {
+  const supabase = createServiceClient();
+  const { data, error } = await supabase
+    .from("assessment_blocks")
+    .select("block_date")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error("The block's day could not be read.");
+  return (data as { block_date: string } | null)?.block_date ?? null;
+}
+
 export async function updateBlock(
   id: string,
   input: {
