@@ -32,6 +32,7 @@ import { closePaymentFlag, listOpenPaymentFlags } from "@/lib/paymentFlagsDb";
 import { inviteSeatName } from "@/lib/paidSeats";
 import { adminId, cohortActionRefusal, cohortUpdatePatch, cohortUpdateRefusal } from "@/lib/adminInput";
 import { listPlaces } from "@/lib/placesDb";
+import { groupPlaceRefusal } from "@/lib/placeChoices";
 
 // Admin cohort detail: invites, sessions, and the state-changing actions —
 // invite (by email, or by player: audit M28), cancel_session (→ make-up
@@ -379,6 +380,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const refusedEdit = cohortUpdateRefusal(body, stored);
       if (refusedEdit) {
         return NextResponse.json({ error: refusedEdit }, { status: 400 });
+      }
+      // A place only until the group is cancelled or completed, the rule
+      // its page shows "Change location" by (backlog #130).
+      const placeClosed = body.locationLabel !== undefined ? groupPlaceRefusal(stored.dbStatus) : null;
+      if (placeClosed) {
+        return NextResponse.json({ error: placeClosed }, { status: 400 });
       }
       // The values the check weighed, trimmed and numbered the same way,
       // are the ones written: never the raw ones.

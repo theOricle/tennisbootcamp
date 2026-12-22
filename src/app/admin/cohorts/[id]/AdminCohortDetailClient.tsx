@@ -58,6 +58,7 @@ import {
 } from "@/lib/paymentFlags";
 import { COHORT_NOT_FOUND, adminRead, type LoadProblem } from "@/lib/adminLoad";
 import { placesFrom } from "@/lib/placeChoices";
+import { transferIsWaiting } from "@/lib/adminDesk";
 
 type PaymentMode = "card" | "etransfer";
 
@@ -1217,14 +1218,16 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
   });
   // Does anyone hold a spot, or has anyone paid for one, on the same
   // records? Then a new place comes with the line that says who to tell
-  // (backlog #72).
+  // (backlog #72). An e-transfer awaiting receipt counts, its hold lapsed or
+  // not (transferIsWaiting, backlog #130).
   const spotTaken =
     paidCount > 0 ||
     seatHeldOrPaid({
       inviteStatuses: invites.map((i) => i.status),
       enrollmentStatuses: (detail.payments ?? []).map((p) => p.status),
       sheetPaidRows: null,
-    });
+    }) ||
+    invites.some(transferIsWaiting);
   const paidPlayers = detail.paidPlayers ?? [];
   const selected = pool
     .filter((p) => ticked.has(p.id))

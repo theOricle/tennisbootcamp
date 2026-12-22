@@ -82,7 +82,7 @@ function cohortIsLive(cohort: DeskCohort | undefined): cohort is DeskCohort {
  * and its payment method is e-transfer. The cohort page reads these rows
  * "E-transfer sent, awaiting receipt" and offers "Mark paid…" on both.
  */
-export function transferIsWaiting(invite: { status: string; payment_method?: string | null }): boolean {
+export function transferIsWaiting(invite: { status: string | null; payment_method?: string | null }): boolean {
   return (invite.status === "invited" || invite.status === "expired") && invite.payment_method === "etransfer";
 }
 
