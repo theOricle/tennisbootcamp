@@ -63,8 +63,6 @@ function cohortRow(id: string, over: Record<string, unknown> = {}) {
 }
 import {
   SIGN_IN_LINK_DAILY_CAP,
-  recordSignInLink,
-  signInLinkAllowed,
   takeSignInLinkTicket,
   type SignInLinkHit,
   type SignInLinkStore,
@@ -455,8 +453,6 @@ async function main() {
     check("…and the very next ask after the minute goes", (await ask(racing, T0 + MIN + 1, "c".repeat(64))) === true);
 
     // What the account's own session can rewrite is not read.
-    const wiped = recordSignInLink({}, T0);
-    check("the old count sat in metadata the account can rewrite", signInLinkAllowed({}, T0 + 1) === true && signInLinkAllowed(wiped, T0 + 1) === false);
     const counted = memoryStore();
     await ask(counted, T0);
     check("the new count takes no metadata, so wiping it resets nothing", takeSignInLinkTicket.length === 2 && (await ask(counted, T0 + 1)) === false);
@@ -464,11 +460,12 @@ async function main() {
     check("before migration 0015 the table refuses the row and the answer is 'not set up'", (await ask(memoryStore({ takes: false }), T0)) === "missing");
 
     const route = read("src/app/api/auth/sign-in-link/route.ts");
-    const tableFirst = route.indexOf("checkSignInLinkLimit(user.id)");
-    check("the route counts in the table first", tableFirst > 0 && tableFirst < route.indexOf("signInLinkAllowed(meta, now)"));
-    check("…and reads or writes the account's metadata only when the table is not set up", /if \(counted === "missing"\) \{[\s\S]*?signInLinkAllowed\(meta, now\)[\s\S]*?updateUserById/.test(route) && route.split("updateUserById").length === 2);
     const db = read("src/lib/submissionLimitsDb.ts");
-    check("the account reaches the table only as a keyed hash", db.includes('accountKey: limitKeyHash(secret, "account", accountId)'));
+    const tableFirst = db.indexOf("await takeSignInLinkTicket(limitStore(createServiceClient()), { accountKey, now })");
+    check("the route asks the server's count before it sends", route.includes("if (!(await checkSignInLinkLimit(user.id))) return") && route.indexOf("checkSignInLinkLimit(user.id)") < route.indexOf("await sendLinkEmail("));
+    check("…which counts in the table first, and in memory only when the table fails", tableFirst > 0 && tableFirst < db.indexOf("return takeSignInLinkTicketInMemory(signInLinkMemory, { accountKey, now })"));
+    check("…and the route neither reads nor writes the account's metadata", !/user_metadata|updateUserById/.test(route));
+    check("the account reaches the count only as a keyed hash", db.includes('const accountKey = limitKeyHash(secret, "account", accountId);'));
     check("a row the table's check refuses reads as not set up, never an error", db.includes('error.code === "23514"'));
     const migration = read("supabase/migrations/0015_payment_flags.sql");
     check("migration 0015 lets the table take the sign-in link's rows, and every kind it took before", ["intake", "book", "enroll", "checkout", "etransfer", "newsletter", "interest", "sign_in_link"].every((scope) => new RegExp(`check \\(scope in \\([^)]*'${scope}'`).test(migration)));

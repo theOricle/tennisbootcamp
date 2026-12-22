@@ -5,7 +5,8 @@
 // the module that sends it there. It fails when:
 //  1. the page's PROCESSORS list stops naming one of these services, or
 //     names one with nothing said about it; an entry that is commented out
-//     names nothing (#128);
+//     names nothing, on a line of its own or after code on the same line
+//     (#128);
 //  2. a tied module no longer shows its service: move the row with the code,
 //     so the table never vouches for a module that has stopped sending;
 //  3. the site takes on a new service the table does not know: a runtime
@@ -14,7 +15,12 @@
 //     belongs to none of them, or a host the Content-Security-Policy in
 //     next.config.ts allows that belongs to no service the page names
 //     (#128: a service loaded with only a public ID, such as a pixel, reads
-//     no key, but a page can load it only from a host the policy allows);
+//     no key, but a page can load it only from a host the policy allows).
+//     The policy is read two ways: as it is built with every setting on, and
+//     as next.config.ts is written, every https:// or wss:// address in the
+//     file, so a host behind a setting this test cannot switch on, or one
+//     added to the header after the policy is built, is read too. A scheme
+//     alone (https:, wss:) allows every host, so it belongs to no service;
 //  4. the page stops saying a name can still reach Sentry while the scrubber
 //     (src/lib/errorScrub.ts) still says it cannot find a name in free text.
 // A new service is a new row here and a new line on the page, in one change.
@@ -42,13 +48,67 @@ function read(path: string): string {
 }
 
 /**
- * Code with its comments taken out, as test-hardening-headers.ts reads
- * next.config.ts: whatever sits in a block comment, then every line that
- * starts with //. A line of code that ends in a comment is kept whole, so a
- * web address inside a string stays.
+ * Code with its comments taken out: whatever sits in a block comment, and
+ * whatever follows // to the end of its line, whether the line starts there
+ * or code comes first. A // or a slash and star inside a string is the
+ * string's own, so a web address in one stays whole. Read one character at a
+ * time, since a pattern cannot tell a string's // from a comment's. It knows
+ * strings and comments only, which is all the list it reads holds.
  */
 function withoutComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    const next = src[i + 1];
+    if (quote) {
+      out += c;
+      if (c === "\\" && next !== undefined) {
+        out += next;
+        i++;
+      } else if (c === quote || (c === "\n" && quote !== "`")) {
+        // Closed, or a line ended inside it: only a template runs over lines.
+        quote = null;
+      }
+    } else if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      out += c;
+    } else if (c === "/" && next === "/") {
+      while (i + 1 < src.length && src[i + 1] !== "\n") i++;
+    } else if (c === "/" && next === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end === -1 ? src.length : end + 1;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/** The services a PROCESSORS list names, each with what it says of it. An entry that is commented out names nothing. */
+function namedEntries(listSrc: string): { name: string; use: string }[] {
+  return [...withoutComments(listSrc).matchAll(/name:\s*"([^"]+)",\s*use:\s*"([^"]*)"/g)].map((m) => ({ name: m[1], use: m[2] }));
+}
+
+/**
+ * The sources of a policy that let a page reach somewhere else: every source
+ * but the keywords ('self', 'none', …) and the three schemes that name no
+ * host and reach none outside the page or the dev machine (data:, blob:, and
+ * ws:, the dev server's reload socket). https: and wss: alone stay in: each
+ * allows every host there is, so neither belongs to a service.
+ */
+function hostSources(sources: string[]): string[] {
+  return sources.filter((source) => !source.startsWith("'") && !["data:", "blob:", "ws:"].includes(source));
+}
+
+/**
+ * Every https:// or wss:// address written in a file, wherever it sits: in a
+ * list behind a setting, in a line added to the header after the policy is
+ * built, or in a comment. The text is read as it is: with comments taken out
+ * by pattern, "https://*." reads as the start of one.
+ */
+function writtenAddresses(src: string): string[] {
+  return [...new Set([...src.matchAll(/\b(?:https|wss):\/\/[^\s"'`;,]*/g)].map((m) => m[0]))];
 }
 
 type Service = {
@@ -142,8 +202,12 @@ const SERVICES: Service[] = [
 /** Runtime packages that send nothing to an outside service. */
 const NOT_A_SERVICE = ["next", "react", "react-dom", "three"];
 
-/** The Supabase project's own origin, which the policy reads from NEXT_PUBLIC_SUPABASE_URL: a stand-in here. */
-const SUPABASE_ORIGIN = "https://abcdefgh.supabase.co";
+/**
+ * The Supabase project's own origin, which the policy reads from
+ * NEXT_PUBLIC_SUPABASE_URL: a stand-in here, and the one next.config.ts gives
+ * as its example of an origin, since every address written there is read.
+ */
+const SUPABASE_ORIGIN = "https://abc.supabase.co";
 
 /**
  * Each host the Content-Security-Policy (next.config.ts) allows, and the
@@ -192,11 +256,44 @@ function sourceFiles(dir = "src"): string[] {
 
 const page = read(PAGE);
 const list = page.match(/const PROCESSORS\b[^=]*=\s*\[([\s\S]*?)\n\];/);
-// An entry that is commented out names nothing.
-const entries = list
-  ? [...withoutComments(list[1]).matchAll(/name:\s*"([^"]+)",\s*use:\s*"([^"]*)"/g)].map((m) => ({ name: m[1], use: m[2] }))
-  : [];
+const entries = list ? namedEntries(list[1]) : [];
 const named = (name: string) => entries.some((e) => e.name === name);
+
+console.log("The test reads a list, a policy and a file as they are");
+{
+  const names = (listSrc: string) => namedEntries(listSrc).map((e) => e.name);
+  check(
+    "an entry commented out names nothing: on its own line, in a block, or after code on the same line",
+    names(
+      [
+        '  { name: "Kept", use: "a" },',
+        '  // { name: "Own line", use: "b" },',
+        '  /* { name: "Block", use: "c" }, */',
+        '  { name: "Before", use: "d" }, // { name: "After code", use: "e" },',
+        '  { name: "Last", use: "f" }, /* { name: "After code, in a block", use: "g" }, */',
+      ].join("\n")
+    ).join("|") === "Kept|Before|Last"
+  );
+  check(
+    "a // inside a string is not a comment, so an entry after one on the same line is still read",
+    names('  { name: "First", use: "See https://example.com/a" }, { name: "Second", use: "It\'s // here" },').join("|") === "First|Second"
+  );
+  check(
+    "a scheme alone is a source that allows every host: only data:, blob: and ws: are let by",
+    hostSources(["'self'", "'unsafe-inline'", "data:", "blob:", "ws:", "https:", "wss:", "http:", "https://a.example"]).join(" ") ===
+      "https: wss: http: https://a.example"
+  );
+  check(
+    "an address is read wherever it is written: behind a setting, added to the built policy, or beside a wildcard",
+    writtenAddresses(
+      [
+        '...(process.env.NEXT_PUBLIC_PIXEL_ID ? ["https://pixel.example"] : []),',
+        'export const POLICY = build() + "; img-src https://late.example; connect-src wss://socket.example";',
+        '["https://*.wild.example", "https://pixel.example"] // "https://*.also.example"',
+      ].join("\n")
+    ).join(" ") === "https://pixel.example https://late.example wss://socket.example https://*.wild.example https://*.also.example"
+  );
+}
 
 console.log("The privacy page lists who processes your information");
 check(
@@ -246,22 +343,30 @@ for (const key of [...credentials].sort()) {
 }
 
 console.log("Every host the security policy allows belongs to a service the page names");
-// A host source: not a keyword ('self', 'none', …) and not a scheme alone (data:, blob:, ws:).
-const policyHosts = new Set(
-  Object.values(contentSecurityPolicyDirectives(EVERY_SETTING))
-    .flat()
-    .filter((source) => !source.startsWith("'") && !/^[a-z][a-z0-9+.-]*:$/i.test(source))
-);
+const builtHosts = new Set(hostSources(Object.values(contentSecurityPolicyDirectives(EVERY_SETTING)).flat()));
 check(
   "the policy is read with every setting on: the Supabase project, analytics and Vercel's preview toolbar",
-  policyHosts.has(SUPABASE_ORIGIN) && policyHosts.has("https://www.googletagmanager.com") && policyHosts.has("https://vercel.live")
+  builtHosts.has(SUPABASE_ORIGIN) && builtHosts.has("https://www.googletagmanager.com") && builtHosts.has("https://vercel.live")
 );
-for (const host of [...policyHosts].sort()) {
+// As the file is written, too: a host behind a setting EVERY_SETTING does not
+// hold (one read from process.env inside the function, say), or one added to
+// CONTENT_SECURITY_POLICY after it is built, is in no built policy here.
+const writtenHosts = new Set(writtenAddresses(read("next.config.ts")));
+check(
+  "…and as next.config.ts is written: every https:// and wss:// address in the file",
+  [...builtHosts].filter((host) => host !== SUPABASE_ORIGIN && /^(?:https|wss):\/\//.test(host)).every((host) => writtenHosts.has(host)) &&
+    writtenHosts.has("wss://ws-us3.pusher.com") &&
+    writtenHosts.has("https://*.google-analytics.com")
+);
+for (const host of [...new Set([...builtHosts, ...writtenHosts])].sort()) {
   const service = POLICY_HOSTS[host];
+  const everyHost = /^[a-z][a-z0-9+.-]*:$/i.test(host);
   check(
     service ? `policy host ${host} belongs to ${service}, which the page names` : `policy host ${host} belongs to a known service`,
     Boolean(service && named(service)),
-    `name the service ${host} is for on ${PAGE} and add the host to POLICY_HOSTS here`
+    everyHost
+      ? `${host} alone allows every host, so the page could not name who gets what: list the hosts in next.config.ts`
+      : `name the service ${host} is for on ${PAGE} and add the host to POLICY_HOSTS here`
   );
 }
 const unnamedServices = [...new Set(Object.values(POLICY_HOSTS))].filter((service) => !named(service));

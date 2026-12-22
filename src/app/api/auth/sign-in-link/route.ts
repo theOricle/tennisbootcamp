@@ -6,12 +6,7 @@ import { accountCreditView } from "@/lib/assessmentCredit";
 import { sendLinkEmail } from "@/lib/email";
 import { safeNextPath } from "@/lib/authFlow";
 import { bodyTooLarge, REQUEST_TOO_LARGE } from "@/lib/botCheck";
-import {
-  SIGN_IN_LINK_FAILED,
-  SIGN_IN_LINK_SUBJECT,
-  recordSignInLink,
-  signInLinkAllowed,
-} from "@/lib/signInLink";
+import { SIGN_IN_LINK_FAILED, SIGN_IN_LINK_SUBJECT } from "@/lib/signInLink";
 import { checkSignInLinkLimit } from "@/lib/submissionLimitsDb";
 
 // The sign-in link behind "Email me the sign-in link" (backlog #84, safety
@@ -24,7 +19,8 @@ import { checkSignInLinkLimit } from "@/lib/submissionLimitsDb";
 //     own address as Supabase holds it: the request names no address;
 //   - it is sent only while such a credit waits, at most once a minute and
 //     five times a day, counted in the server's own table (backlog #108;
-//     src/lib/signInLink.ts);
+//     src/lib/signInLink.ts), or in the server's memory when the table
+//     fails (backlog #128): never on the account;
 //   - where the link lands is a site-relative path, checked here and again
 //     by the callback.
 
@@ -65,19 +61,11 @@ export async function POST(req: NextRequest) {
     // Inside the minute or over the day's cap: the earlier link is in the
     // inbox already, so the answer is the same and nothing more is sent.
     // Counted in the server's own table, in one step (backlog #108): nothing
-    // the account's session can rewrite is read.
-    const counted = await checkSignInLinkLimit(user.id);
-    if (counted === false) return NextResponse.json({ ok: true });
-    if (counted === "missing") {
-      // Migration 0015 has not run: the count as it was, in the account's
-      // metadata.
-      const now = Date.now();
-      const meta = (account.user_metadata ?? {}) as Record<string, unknown>;
-      if (!signInLinkAllowed(meta, now)) return NextResponse.json({ ok: true });
-      await supabase.auth.admin.updateUserById(user.id, {
-        user_metadata: { ...meta, ...recordSignInLink(meta, now) },
-      });
-    }
+    // the account's session can rewrite is read. A table that fails never
+    // stops the link: the send is then counted in the server's memory, as a
+    // scrambled code and a time, and nothing is kept on the account
+    // (backlog #128).
+    if (!(await checkSignInLinkLimit(user.id))) return NextResponse.json({ ok: true });
 
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://tennisbootcamp-seven.vercel.app";
     const landing = encodeURIComponent(next);

@@ -386,6 +386,11 @@ export function setAuthUsers(next: AuthUser[]): void {
   authUsers = next.map((u) => ({ ...u }));
 }
 
+/** One account as the auth service holds it now, so a test can see whether anything was written to it. */
+export function authUserOf(id: string): AuthUser | null {
+  return authUsers.find((u) => u.id === id) ?? null;
+}
+
 /** The stand-in for src/lib/supabase/service.ts. */
 export function createServiceClient() {
   // No accounts: an email looked up among the auth users finds nobody.
@@ -398,6 +403,19 @@ export function createServiceClient() {
       listUsers: () => Promise.resolve({ data: { users: authUsers, total: authUsers.length }, error: null }),
       getUserById: (id: string) =>
         Promise.resolve({ data: { user: authUsers.find((u) => u.id === id) ?? null }, error: null }),
+      // A write to an account: kept, so a test can see it (authUserOf).
+      updateUserById: (id: string, patch: Row) => {
+        const found = authUsers.find((u) => u.id === id);
+        if (found) Object.assign(found, patch);
+        return Promise.resolve({ data: { user: found ?? null }, error: found ? null : { status: 404, message: "stand-in: no such account" } });
+      },
+      // A sign-in link for an account it knows: a stand-in token, never a real one.
+      generateLink: (params: { type: string; email: string }) =>
+        Promise.resolve(
+          authUsers.some((u) => u.email === params.email)
+            ? { data: { properties: { hashed_token: "stand-in-token" } }, error: null }
+            : { data: { properties: null }, error: { status: 404, message: "stand-in: no such account" } }
+        ),
     },
   };
   return { from: query, rpc, auth };
