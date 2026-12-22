@@ -1259,6 +1259,7 @@ export function AdminCohortDetailClient({ cohortId }: { cohortId: string }) {
           cohort={cohort}
           places={placesFrom(detail.places)}
           spotTaken={spotTaken}
+          seats={{ paidCount, invites, payments: detail.payments ?? [] }}
           onSaved={refresh}
         />
       </header>

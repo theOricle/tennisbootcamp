@@ -12,7 +12,7 @@ import { isValidEmail } from "@/lib/formValidation";
 
 /** The longest and largest values the admin routes take. */
 export const ADMIN_LIMITS = {
-  /** A cohort's label and its location note. */
+  /** A cohort's label and its location. */
   label: 120,
   /** A payment note (the page's own maxLength), a block's note. */
   note: 500,
@@ -136,7 +136,7 @@ function cohortFieldRefusal(body: Rec): string | null {
     if (body.label.trim().length > ADMIN_LIMITS.label) return `Keep the label to ${ADMIN_LIMITS.label} characters or fewer.`;
   }
   if (body.locationLabel !== undefined && !optionalText(body.locationLabel, ADMIN_LIMITS.label)) {
-    return `Keep the location note to ${ADMIN_LIMITS.label} characters or fewer.`;
+    return `Keep the location to ${ADMIN_LIMITS.label} characters or fewer.`;
   }
   if (body.startDate !== undefined && !isCalendarDate(body.startDate)) return "Pick a start date.";
   if (body.weeks !== undefined) {
@@ -239,7 +239,7 @@ const CREATE_FIELDS = [
 /**
  * A new cohort: every field checked, then the pairs. The fields a cohort
  * cannot be made without are asked for here; the optional ones (the
- * location note, the levels, visibility, the hold, the make-up weeks and
+ * location, the levels, visibility, the hold, the make-up weeks and
  * the payment mode) are checked only when they are sent.
  */
 export function cohortCreateRefusal(body: unknown): string | null {
@@ -420,7 +420,7 @@ export function playerUpdateRefusal(body: unknown): string | null {
 
 /**
  * An assessment block, new (`requireAll`) or edited: the date, the two
- * times, the slot length, the location note and the note.
+ * times, the slot length, the location and the note.
  */
 export function assessmentBlockRefusal(body: unknown, { requireAll }: { requireAll: boolean }): string | null {
   if (!isPlainObject(body)) return ADMIN_UNREADABLE;
@@ -441,7 +441,7 @@ export function assessmentBlockRefusal(body: unknown, { requireAll }: { requireA
     }
   }
   if (!optionalText(body.locationLabel, ADMIN_LIMITS.label)) {
-    return `Keep the location note to ${ADMIN_LIMITS.label} characters or fewer.`;
+    return `Keep the location to ${ADMIN_LIMITS.label} characters or fewer.`;
   }
   if (!optionalText(body.notes, ADMIN_LIMITS.note)) return `Keep the note to ${ADMIN_LIMITS.note} characters or fewer.`;
   return null;

@@ -5,8 +5,9 @@
 // A place is the text stored on a group or an assessment time
 // (location_label), and nothing else: a new one is saved the moment a group
 // or a time is made with it, and the list is read back from those same rows
-// (src/lib/placesDb.ts). A club on our list (src/content/locations.ts) is
-// stored by its name, so placeForCohort finds it as it does a typed note.
+// while their place can still be changed (src/lib/placesDb.ts, backlog #125).
+// A club on our list (src/content/locations.ts) is stored by its name, so
+// placeForCohort finds it as it does a typed note.
 //
 // Pure, with no React and no database: the server read, the admin pages (all
 // "use client") and the tests share it.
@@ -32,6 +33,28 @@ export function keyOfPlace(text: string | null | undefined): string {
 
 /** A place as one group or one assessment time stores it, and when that row was made. */
 export type StoredPlace = { label: string | null; madeAt: string | null };
+
+// ─── Where a place can still be changed ───────────────────────────────────────
+//
+// One rule for the button and the list (backlog #125): a place shows
+// "Change location" while its group or assessment time can still be changed,
+// and the list offers a typed place only from such a row. So every typed
+// place on the list can be put right where it is stored, and a mistyped one
+// leaves the list once no group or time that can change still carries it.
+
+/** A group's place can be changed until the group is cancelled or completed. */
+export function groupPlaceOpen(status: string | null | undefined): boolean {
+  return status !== "cancelled" && status !== "completed";
+}
+
+/**
+ * An assessment time's place can be changed until its day has passed in
+ * Toronto. `today` is Toronto's date, "YYYY-MM-DD" (todayIso,
+ * src/lib/cohortVisibility.ts).
+ */
+export function timePlaceOpen(blockDate: string | null | undefined, today: string): boolean {
+  return Boolean(blockDate) && (blockDate as string) >= today;
+}
 
 /**
  * The places, in the order the field lists them: the clubs, then every other
@@ -108,6 +131,23 @@ export function readPlace(draft: PlaceDraft): { ok: true; label: string | null }
  */
 export function placeUnchanged(draft: PlaceDraft, label: string | null, current: string | null | undefined): boolean {
   return draft.choice === ADD_PLACE ? label === (current ?? "").trim() : keyOfPlace(label) === keyOfPlace(current);
+}
+
+/** What Save does with the field (placeSaveStep). */
+export type PlaceSaveStep = { step: "refuse"; error: string } | { step: "keep" } | { step: "store"; label: string | null };
+
+/**
+ * What Save does with the field as it stands, against the place stored now:
+ * refuse what was typed (readPlace), keep the place as it is when saving
+ * would leave it so (placeUnchanged: nothing is sent and no line says who to
+ * tell), or store this place. Opened on "newtonbrook, court 3" and saved
+ * untouched, the field shows its club and keeps the note as it was typed.
+ */
+export function placeSaveStep(draft: PlaceDraft, current: string | null | undefined): PlaceSaveStep {
+  const next = readPlace(draft);
+  if (!next.ok) return { step: "refuse", error: next.error };
+  if (placeUnchanged(draft, next.label, current)) return { step: "keep" };
+  return { step: "store", label: next.label };
 }
 
 // ─── The words ────────────────────────────────────────────────────────────────

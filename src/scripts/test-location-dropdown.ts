@@ -494,7 +494,7 @@ async function main() {
     ...over,
   });
   const header = (over: Partial<Cohort>) =>
-    words(render(createElement(CohortLocation, { cohort: cohort(over), places: SEEDED, spotTaken: true, onSaved: noop })));
+    words(render(createElement(CohortLocation, { cohort: cohort(over), places: SEEDED, spotTaken: true, seats: { paidCount: 1, invites: [], payments: [] }, onSaved: noop })));
   check(
     "it shows the place and the button, and says nothing more before a save: none yet, the club a note names, a note as typed",
     header({}) === `Location: ${PLACE_TO_BE_ANNOUNCED} ${CHANGE_LOCATION}` &&
@@ -569,7 +569,7 @@ async function main() {
   const page = read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx");
   check(
     "the page shows it in its header, with the list its own read brought, and reads the group again after a save",
-    /\{\/\* Header \*\/\}\s*<header>[\s\S]*<CohortLocation\s+cohort=\{cohort\}\s+places=\{placesFrom\(detail\.places\)\}\s+spotTaken=\{spotTaken\}\s+onSaved=\{refresh\}\s+\/>[\s\S]*<\/header>/.test(page) &&
+    /\{\/\* Header \*\/\}\s*<header>[\s\S]*<CohortLocation\s+cohort=\{cohort\}\s+places=\{placesFrom\(detail\.places\)\}\s+spotTaken=\{spotTaken\}\s+seats=\{\{ paidCount, invites, payments: detail\.payments \?\? \[\] \}\}\s+onSaved=\{refresh\}\s+\/>[\s\S]*<\/header>/.test(page) &&
       /const spotTaken =\s*paidCount > 0 \|\|\s*seatHeldOrPaid\(\{/.test(page)
   );
 
@@ -603,8 +603,11 @@ async function main() {
   check(
     "that line shows only when a spot is held or paid; a screen reader hears that it saved either way",
     LOCATION_SAVED === "Location saved." &&
-      /message=\{tell \? placeSavedLine\(cohort, label\) : justSaved \? LOCATION_SAVED : ""\}\s*visible=\{tell\}/.test(read("src/components/admin/CohortLocation.tsx")) &&
-      read("src/components/admin/CohortLocation.tsx").includes("const tell = justSaved && spotTaken && !ended;")
+      // The shared place-and-button (PlaceChange, backlog #125) shows the line
+      // a save leaves; on a group's page that is this one, while a spot is taken.
+      /message=\{tell \? \(line \?\? ""\) : justSaved \? LOCATION_SAVED : ""\}\s*visible=\{tell\}/.test(read("src/components/admin/PlaceChange.tsx")) &&
+      read("src/components/admin/PlaceChange.tsx").includes("const tell = justSaved && line !== null && changeable;") &&
+      read("src/components/admin/CohortLocation.tsx").includes("afterSave={(label) => (spotTaken ? placeSavedLine(cohort, label, whoToTell(seats)) : null)}")
   );
 
   console.log(failed === 0 ? "\nAll location checks passed." : `\n${failed} check(s) failed.`);
