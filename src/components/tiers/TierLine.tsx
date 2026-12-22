@@ -7,9 +7,9 @@
 // groups are sized by their pip count, so every pip is the same width. It
 // shows a player's position (lit up to the current pip, a caret above it), a
 // provisional estimate (the likely tier outlined), a span (lit inside the
-// band), a set of tiers (one per group of a program), a span with a named
-// marker, or nothing (ghost). It never scrolls: every pip stays at least 14px
-// wide at 272px.
+// band), a set of tiers (one per group of a program), a span or a set with
+// a named marker, or nothing (ghost). It never scrolls: every pip stays at
+// least 14px wide at 272px.
 //
 // `ladder`: the five emblems on a connected line, horizontal (five columns)
 // or vertical (High Performance on top, DOM order Beginner-first), with node
@@ -61,7 +61,7 @@ export type TierLineProps = {
    * three and leaves Intermediate and Advanced unlit.
    */
   tiers?: readonly TierId[] | null;
-  /** A named player marker on a span rail ("You", "Maya"). */
+  /** A named player marker on a span or set rail ("You", "Maya"). */
   marker?: { level: number; label: string } | null;
   /** Rail: pip heights. */
   size?: "xs" | "sm" | "md";
@@ -166,10 +166,14 @@ function Rail(props: TierLineProps) {
   const set = mode === "set" ? setIds(props.tiers) : [];
 
   const current = mode === "position" && level !== null ? stepIndex(level) : -1;
-  const markerIndex = mode === "span" && marker ? stepIndex(marker.level) : -1;
-  const markerTier = mode === "span" && marker ? tierForLevel(marker.level) : null;
+  // A marker sits on a span (inside or outside its band) or on a set (one of
+  // its tiers or not: the signed-in panel, backlog #123).
+  const marked = (mode === "span" || mode === "set") && marker !== null;
+  const markerIndex = marked && marker ? stepIndex(marker.level) : -1;
+  const markerTier = marked && marker ? tierForLevel(marker.level) : null;
   const markerInRange =
     markerTier !== null && range !== null && markerTier.id >= range.min.id && markerTier.id <= range.max.id;
+  const markerInSet = markerTier !== null && set.includes(markerTier.id);
 
   // Room above the pips for a caret, and for a marker's label.
   const headroom = markerIndex >= 0 ? "pt-7" : current >= 0 ? "pt-2.5" : "";
@@ -193,12 +197,13 @@ function Rail(props: TierLineProps) {
 
   // The marker's sentence goes into the track's accessible name: children of
   // role="img" are presentational, so an sr-only span inside it is never read.
+  const markerWho = marker && markerTier ? `${marker.label === "You" ? "Your tier" : `${marker.label}'s tier`}, ${markerTier.name},` : null;
   const markerSentence =
-    mode === "span" && marker && markerTier
-      ? `${marker.label === "You" ? "Your tier" : `${marker.label}'s tier`}, ${markerTier.name}, ${
-          markerInRange ? "is in this range." : "is outside this range."
-        }`
-      : null;
+    mode === "span" && markerWho
+      ? `${markerWho} ${markerInRange ? "is in this range." : "is outside this range."}`
+      : mode === "set" && markerWho
+        ? `${markerWho} ${markerInSet ? "is one of them." : "is not one of them."}`
+        : null;
 
   // Accessible name for the track; the pips themselves are hidden.
   let a11y: Record<string, string | number>;
@@ -225,7 +230,7 @@ function Rail(props: TierLineProps) {
       }`,
     };
   } else if (mode === "set") {
-    a11y = { role: "img", "aria-label": `Built for ${listNames(set)}` };
+    a11y = { role: "img", "aria-label": `Built for ${listNames(set)}${markerSentence ? `. ${markerSentence}` : ""}` };
   } else {
     a11y = { role: "img", "aria-label": `Unranked. ${LADDER_SENTENCE}` };
   }

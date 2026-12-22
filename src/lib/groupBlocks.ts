@@ -517,6 +517,18 @@ export type AgePlayer = { age_band?: string | null; is_minor: boolean };
 const ADULT_LINE_MIN_AGE = 16;
 
 /**
+ * The ages a player may be: their band's (junior 7–13, teen 14–17, adult 18
+ * and up, the catalog's own), or, with no band, under 18 or 18 and up.
+ */
+function playerAgeRange(player: AgePlayer): { min: number; max: number | null } {
+  return isAgeBand(player.age_band)
+    ? AGE_BAND_QUERIES[player.age_band]
+    : player.is_minor
+      ? { min: 0, max: 17 }
+      : { min: 18, max: null };
+}
+
+/**
  * Does a group's age range take this player? Ages only, never the level: the
  * player's band as an age range (junior 7–13, teen 14–17, adult 18 and up,
  * the catalog's own), or, with no band, under 18 or 18 and up.
@@ -530,15 +542,31 @@ const ADULT_LINE_MIN_AGE = 16;
  * sign-up page's date-of-birth check settles the finer split.
  */
 export function groupTakesPlayerAge(g: Pick<ProgramGroup, "ageMin" | "ageMax">, player: AgePlayer): boolean {
-  const range = isAgeBand(player.age_band)
-    ? AGE_BAND_QUERIES[player.age_band]
-    : player.is_minor
-      ? { min: 0, max: 17 }
-      : { min: 18, max: null };
+  const range = playerAgeRange(player);
   if (g.ageMin !== null && g.ageMin >= ADULT_LINE_MIN_AGE && range.min < g.ageMin) return false;
   const aboveMin = g.ageMin === null || range.max === null || g.ageMin <= range.max;
   const belowMax = g.ageMax === null || g.ageMax >= range.min;
   return aboveMin && belowMax;
+}
+
+/**
+ * How far a group's ages take a player (backlog #123): "all" when every age
+ * their band allows is inside the group's range (an adult and a 16-and-up
+ * group, a teen and the 12–17 one), "some" when the group takes them by
+ * groupTakesPlayerAge but only part of their band does fit (a junior, 7–13,
+ * and the 7–10 group), "none" when it does not take them. It never says
+ * more than groupTakesPlayerAge: "none" exactly when that is false. The
+ * signed-in panel on a program page names a group's ages only on "some",
+ * where the family's own age decides.
+ */
+export type AgeFit = "all" | "some" | "none";
+
+export function groupAgeFit(g: Pick<ProgramGroup, "ageMin" | "ageMax">, player: AgePlayer): AgeFit {
+  if (!groupTakesPlayerAge(g, player)) return "none";
+  const range = playerAgeRange(player);
+  const fromMin = g.ageMin === null || range.min >= g.ageMin;
+  const toMax = g.ageMax === null || (range.max !== null && range.max <= g.ageMax);
+  return fromMin && toMax ? "all" : "some";
 }
 
 /**
