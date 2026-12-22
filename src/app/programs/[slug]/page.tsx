@@ -2,7 +2,15 @@ import { notFound, permanentRedirect } from "next/navigation";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { ASK_ABOUT_LESSONS_HREF, CONTACT_EMAIL, groupsForProgram, priceLineFor, programs } from "@/content/programs";
+import {
+  ASK_ABOUT_LESSONS_HREF,
+  CONTACT_EMAIL,
+  groupsForProgram,
+  listedPrograms,
+  priceLineFor,
+  programGroups,
+  programs,
+} from "@/content/programs";
 import { EmailCapture } from "@/components/sections/EmailCapture";
 import { GoodToKnow } from "@/components/sections/GoodToKnow";
 import { JoinClosing } from "@/components/sections/JoinClosing";
@@ -40,6 +48,7 @@ import {
   programLevelRange,
   programLevelTags,
 } from "@/lib/programCatalog";
+import { panelFit } from "@/lib/panelFit";
 import { TIER_COUNT_WORD, TIER_LADDER_SPAN, tierById } from "@/lib/tiers";
 import { LevelTag, TierLine } from "@/components/tiers";
 import { TEXT_LINK_LIME } from "@/components/ui/TextLink";
@@ -154,10 +163,18 @@ export default async function ProgramDetailPage({ params }: PageProps) {
   const priceLine = cardsPriceText
     ? priceLineFor(`${cardsPriceText.charAt(0).toUpperCase()}${cardsPriceText.slice(1)}`)
     : program.priceLine;
-  // The numeric span the program's groups together cover (the viewer panel's
-  // fit check) and the level tags the cards carry (owner, 2026-10-13): one
-  // per group, and one more for a block at a level the lineup has none for.
+  // The numeric span the program's groups together cover (the levels
+  // section's ladder, where a group takes every level) and the level tags the
+  // cards carry (owner, 2026-10-13): one per group, and one more for a block
+  // at a level the lineup has none for.
   const range = programLevelRange(program);
+  // What a signed-in holder's panel compares each player with (backlog
+  // #123): the level tag and the ages of every group this page shows, open
+  // blocks included, and of every other listed program's, so a player with
+  // no group here is told where one is. Never the span above: Youth
+  // Bootcamps runs from Beginner to High Performance with no Intermediate
+  // group, and the Adult groups are for 16 and up.
+  const fit = panelFit(program, groupCards(programGroups, publicCohorts), listedPrograms);
   const tags = cards.length > 0 ? cardsLevelTags(cards) : groups.length > 0 ? programLevelTags(groups) : [];
   const tagNames =
     tags === null
@@ -309,9 +326,10 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                 on the program's row on /programs. Then the
                 optional assessment as an outline pill at 44px, not 12px
                 grey text (audit M12), for a scheduled program. A signed-in
-                holder is already on our list: the panel shows them their
-                players' tiers against this span instead (M32). */}
-            <ProgramViewerPanel span={range}>
+                holder is already on our list: the panel shows them whether
+                this program has a group for each player's level and age
+                instead (M32, backlog #123). */}
+            <ProgramViewerPanel fit={fit}>
               {groupListHref ? (
                 <>
                   <Button variant="primary" href={groupListHref} className="mt-4 w-full" data-main-cta>
@@ -400,7 +418,7 @@ export default async function ProgramDetailPage({ params }: PageProps) {
                 guest={null}
                 member={
                   <div className={`mt-6 ${PRICE_BOX} md:hidden`}>
-                    <ProgramViewerPanel span={range} ruled={false} />
+                    <ProgramViewerPanel fit={fit} ruled={false} />
                   </div>
                 }
               />
