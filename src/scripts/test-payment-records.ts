@@ -452,6 +452,20 @@ async function main() {
     check("two asks at the same moment never both send (read-then-write let both through)", sent <= 1, both);
     check("…and the very next ask after the minute goes", (await ask(racing, T0 + MIN + 1, "c".repeat(64))) === true);
 
+    // A read that fails leaves no record behind to count against the account.
+    const outage = memoryStore();
+    outage.at = T0;
+    const healthyRead = outage.readWindow;
+    outage.readWindow = async () => {
+      throw new Error("stand-in: the read failed");
+    };
+    const threw: boolean[] = [];
+    for (let i = 0; i < 6; i++) threw.push(await takeSignInLinkTicket(outage, { accountKey: "d".repeat(64), now: T0 + i }).then(() => false, () => true));
+    check("a read that fails is passed on, so the caller can count another way", threw.every(Boolean), threw);
+    check("…and each ask takes its own record back (six asks left six, and the day's five were spent)", outage.rows.length === 0, outage.rows.length);
+    outage.readWindow = healthyRead;
+    check("the table answering again two hours on, the link goes", (await ask(outage, T0 + 120 * MIN, "d".repeat(64))) === true);
+
     // What the account's own session can rewrite is not read.
     const counted = memoryStore();
     await ask(counted, T0);

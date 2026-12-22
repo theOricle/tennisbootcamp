@@ -13,6 +13,7 @@ import {
   type SubmissionTicket,
 } from "@/lib/submissionLimits";
 import {
+  dropDayOldSignInLinks,
   takeSignInLinkTicket,
   takeSignInLinkTicketInMemory,
   type SignInLinkMemory,
@@ -83,6 +84,11 @@ function limitStore(supabase: ReturnType<typeof createServiceClient>): LimitStor
 /** The sign-in links counted in this server's memory while the table fails: keyed hashes and times only. */
 const signInLinkMemory: SignInLinkMemory = new Map();
 
+/** How many accounts' sends the memory holds now: a number only, for `npm test` to see that day-old ones go. */
+export function signInLinksHeldInMemory(): number {
+  return signInLinkMemory.size;
+}
+
 /**
  * Count one sign-in link for this account, and say whether it may go: once a
  * minute and five a day (backlog #108; takeSignInLinkTicket). The count is in
@@ -91,7 +97,8 @@ const signInLinkMemory: SignInLinkMemory = new Map();
  * (backlog #128; takeSignInLinkTicketInMemory), so the link still goes out,
  * the sends stay limited, and nothing is kept on the account. Either way the
  * account is counted only as a keyed hash, with the time, and no count
- * outlives a day.
+ * outlives a day: what the memory holds a day on is dropped on every call,
+ * whichever of the two counts this one.
  */
 export async function checkSignInLinkLimit(accountId: string): Promise<boolean> {
   const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -99,6 +106,7 @@ export async function checkSignInLinkLimit(accountId: string): Promise<boolean> 
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !secret || !accountId) return true;
   const accountKey = limitKeyHash(secret, "account", accountId);
   const now = Date.now();
+  dropDayOldSignInLinks(signInLinkMemory, now);
   try {
     const ticket = await takeSignInLinkTicket(limitStore(createServiceClient()), { accountKey, now });
     if (ticket !== "missing") return ticket.allowed;

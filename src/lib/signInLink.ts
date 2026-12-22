@@ -84,6 +84,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * at the same moment each sees the other and at most one link goes out. A
  * send inside the minute, or past the day's five, takes its own record back
  * and is refused, so asking again while refused never pushes the wait out.
+ * A read that fails takes the record back too, before the failure is passed
+ * on: the caller then counts in memory, and a record nobody weighed never
+ * stays to count against the account once the table answers again.
  *
  * The count is a rolling day, and nothing the account's own session can
  * write is read. `accountKey` is a keyed hash of the account's id, never the
@@ -98,7 +101,13 @@ export async function takeSignInLinkTicket(
   const ids = await store.insert([{ scope: SIGN_IN_LINK_SCOPE, key_hash: key }]);
   if (ids === "missing") return "missing";
   const own = new Set(ids);
-  const window = await store.readWindow([key], new Date(input.now - DAY_MS).toISOString());
+  let window: SignInLinkHit[];
+  try {
+    window = await store.readWindow([key], new Date(input.now - DAY_MS).toISOString());
+  } catch (err) {
+    await store.remove(ids).catch(() => {});
+    throw err;
+  }
   const earlier = window
     .filter((hit) => !own.has(hit.id) && hit.scope === SIGN_IN_LINK_SCOPE && hit.key_hash === key)
     .map((hit) => Date.parse(hit.created_at))
@@ -118,6 +127,20 @@ export async function takeSignInLinkTicket(
 export type SignInLinkMemory = Map<string, number[]>;
 
 /**
+ * Drop every send a day old from the memory, and every account left with
+ * none. Run on every ask for a link, whether the table or the memory counts
+ * it, so what an outage left in memory is gone a day on even if the table
+ * has answered ever since.
+ */
+export function dropDayOldSignInLinks(memory: SignInLinkMemory, now: number): void {
+  for (const [key, sends] of memory) {
+    const kept = sends.filter((at) => at > now - DAY_MS);
+    if (kept.length === 0) memory.delete(key);
+    else if (kept.length !== sends.length) memory.set(key, kept);
+  }
+}
+
+/**
  * Count one send for this account in memory and say whether it may go: the
  * same rule as the table's, once a minute and five in a rolling day, and a
  * refused ask is not counted. For when the table fails, so a family is never
@@ -126,8 +149,8 @@ export type SignInLinkMemory = Map<string, number[]>;
  *
  * It keeps what the table keeps and no more: `accountKey`, a keyed hash of
  * the account's id (never the id), and the time of each send. Every send a
- * day old is dropped on each ask, whoever asks, and an account with none left
- * is dropped whole. Nothing is written anywhere: the memory is this server
+ * day old is dropped on each ask, whoever asks (dropDayOldSignInLinks), and
+ * an account with none left is dropped whole. Nothing is written anywhere: the memory is this server
  * instance's own and goes when it does. Each instance counts on its own, so
  * across instances the limit is looser than the table's.
  */
@@ -135,11 +158,7 @@ export function takeSignInLinkTicketInMemory(
   memory: SignInLinkMemory,
   input: { accountKey: string; now: number }
 ): boolean {
-  for (const [key, sends] of memory) {
-    const kept = sends.filter((at) => at > input.now - DAY_MS);
-    if (kept.length === 0) memory.delete(key);
-    else if (kept.length !== sends.length) memory.set(key, kept);
-  }
+  dropDayOldSignInLinks(memory, input.now);
   const earlier = memory.get(input.accountKey) ?? [];
   // A stamp ahead of `now` (clock skew) counts as inside the minute.
   const insideMinute = earlier.some((at) => input.now - at < SIGN_IN_LINK_COOLDOWN_MS);

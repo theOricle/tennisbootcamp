@@ -14,7 +14,10 @@
 //                      still limited to one a minute and five a day, and
 //                      nothing is written to the account or to the table;
 //   what is kept       a keyed hash and times, in the server's memory, each
-//                      dropped once a day old.
+//                      dropped once a day old, whether or not the table has
+//                      answered since;
+//   after an outage    a read that failed leaves no row behind, so the link
+//                      goes again as soon as the table answers.
 //
 // Nothing leaves this process; sample people only (example.com).
 
@@ -24,6 +27,7 @@ import "./stub-server-only";
 import { authUserOf, rowsOf, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, setSignedIn } from "./stub-route-run";
 import { limitKeyHash } from "../lib/submissionLimits";
+import { signInLinksHeldInMemory } from "../lib/submissionLimitsDb";
 import {
   SIGN_IN_LINK_COOLDOWN_MS,
   SIGN_IN_LINK_DAILY_CAP,
@@ -60,7 +64,7 @@ const account = (n: number): Account => ({
   email: `family${n}@example.com`,
   user_metadata: { full_name: "Dana Reyes" },
 });
-const ACCOUNTS = [1, 2, 3, 4, 5, 6].map(account);
+const ACCOUNTS = [1, 2, 3, 4, 5, 6, 7].map(account);
 
 /** A paid assessment booked under the account's address while nobody was signed in: its $20 waits. */
 const waitingCredit = (a: Account, n: number) => ({
@@ -195,7 +199,26 @@ async function main() {
     check("the table answering again, the link goes and is counted in the table", (await at(T0 + DAY_MS + 1, ask)).status === 200 && linksTo(a).length === 1 && counted(a).length === 1);
   }
 
-  console.log("4. What is kept is what the privacy page says");
+  console.log("4. An outage leaves nothing behind that counts against the family, or that outlives a day");
+  {
+    const a = ACCOUNTS[6];
+    reset(a);
+    setReadFailure((table) => (table === "submission_limits" ? { code: "57014", message: "stand-in: timeout" } : null));
+    for (let i = 0; i < 6; i++) await ask();
+    check("six asks while the table cannot be read: one link, as inside any minute", linksTo(a).length === 1, linksTo(a).length);
+    check("…and no row is left in the table (each ask left one, and they spent the day's five)", rowsOf("submission_limits").length === 0, rowsOf("submission_limits").length);
+    setReadFailure(null);
+    const later = await at(realNow() + 2 * 60 * 60 * 1000, ask);
+    check("two hours on, the table answering again, the link goes", later.status === 200 && linksTo(a).length === 2 && counted(a).length === 1, { later, sent: linksTo(a).length });
+
+    // The memory still holds what the outages above left. The table answers from here on.
+    check("the memory holds the outages' sends, as codes and times", signInLinksHeldInMemory() > 0, signInLinksHeldInMemory());
+    reset(ACCOUNTS[0]);
+    const dayOn = await at(realNow() + 3 * DAY_MS, ask);
+    check("a day on, an ask the table counts still drops them: none is kept past a day", dayOn.status === 200 && linksTo(ACCOUNTS[0]).length === 1 && signInLinksHeldInMemory() === 0, signInLinksHeldInMemory());
+  }
+
+  console.log("5. What is kept is what the privacy page says");
   {
     const page = read("src/app/legal/privacy/page.tsx").replace(/\s+/g, " ");
     check(
@@ -210,6 +233,7 @@ async function main() {
     const db = read("src/lib/submissionLimitsDb.ts");
     const fn = db.slice(db.indexOf("export async function checkSignInLinkLimit"), db.indexOf("export async function checkSubmissionLimit"));
     check("the memory is handed the keyed hash, never the account's id", fn.includes('const accountKey = limitKeyHash(secret, "account", accountId);') && fn.includes("takeSignInLinkTicketInMemory(signInLinkMemory, { accountKey, now })") && !/takeSignInLinkTicketInMemory\([^)]*accountId/.test(fn));
+    check("day-old memory is dropped before the table is asked, so on every call", fn.includes("dropDayOldSignInLinks(signInLinkMemory, now);") && fn.indexOf("dropDayOldSignInLinks(signInLinkMemory, now);") < fn.indexOf("await takeSignInLinkTicket("));
     check("a failing table is never answered with a refusal", !/catch[^}]*return false/.test(fn) && !fn.includes('"missing";'));
     const lib = read("src/lib/signInLink.ts");
     check("no count is kept under the account's own data any more", !/user_metadata|tb_signin_links|SIGN_IN_LINK_META_KEY/.test(lib.replace(/^\s*\/\/.*$/gm, "")));

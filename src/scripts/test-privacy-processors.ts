@@ -20,14 +20,25 @@
 //     as next.config.ts is written, every https:// or wss:// address in the
 //     file, so a host behind a setting this test cannot switch on, or one
 //     added to the header after the policy is built, is read too. A scheme
-//     alone (https:, wss:) allows every host, so it belongs to no service;
+//     alone (https:, wss:) allows every host, so it belongs to no service.
+//     And the built policy is the whole policy: the function that builds it
+//     reads no setting of its own (process.env is read once, where the four
+//     settings are handed to it), and the header carries what it built with
+//     nothing added, so no source of any kind, a scheme, a bare host or *,
+//     gets in a way this test does not switch on;
 //  4. the page stops saying a name can still reach Sentry while the scrubber
 //     (src/lib/errorScrub.ts) still says it cannot find a name in free text.
 // A new service is a new row here and a new line on the page, in one change.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentSecurityPolicyDirectives, type CspInput } from "../../next.config";
+import nextConfig, {
+  CONTENT_SECURITY_POLICY,
+  SECURITY_HEADERS,
+  contentSecurityPolicy,
+  contentSecurityPolicyDirectives,
+  type CspInput,
+} from "../../next.config";
 
 const ROOT = process.cwd();
 const PAGE = "src/app/legal/privacy/page.tsx";
@@ -99,6 +110,24 @@ function namedEntries(listSrc: string): { name: string; use: string }[] {
  */
 function hostSources(sources: string[]): string[] {
   return sources.filter((source) => !source.startsWith("'") && !["data:", "blob:", "ws:"].includes(source));
+}
+
+/**
+ * Where a config file reads the build's settings (`process`, however it is
+ * reached), outside the one statement that hands the four settings to the
+ * policy: the lines, numbered. A setting read anywhere else, inside the
+ * function that builds the policy say, can switch on a source this test's
+ * EVERY_SETTING never does. The statement is blanked line for line, so the
+ * numbers stay the file's own.
+ */
+function settingsReadElsewhere(src: string): string[] {
+  const handOver =
+    /export const CONTENT_SECURITY_POLICY = contentSecurityPolicy\(\{\s*supabaseUrl: process\.env\.NEXT_PUBLIC_SUPABASE_URL,\s*gaId: process\.env\.NEXT_PUBLIC_GA_ID,\s*dev: process\.env\.NODE_ENV === "development",\s*vercelPreview: process\.env\.VERCEL_ENV === "preview",\s*\}\);/;
+  return src
+    .replace(handOver, (statement) => statement.replace(/[^\n]/g, ""))
+    .split("\n")
+    .map((line, i) => (/\bprocess\b|\benv\b|\bglobalThis\b/.test(line) ? `${i + 1}: ${line.trim()}` : ""))
+    .filter(Boolean);
 }
 
 /**
@@ -293,6 +322,23 @@ console.log("The test reads a list, a policy and a file as they are");
       ].join("\n")
     ).join(" ") === "https://pixel.example https://late.example wss://socket.example https://*.wild.example https://*.also.example"
   );
+  const handOver = [
+    "export const CONTENT_SECURITY_POLICY = contentSecurityPolicy({",
+    "  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,",
+    "  gaId: process.env.NEXT_PUBLIC_GA_ID,",
+    '  dev: process.env.NODE_ENV === "development",',
+    '  vercelPreview: process.env.VERCEL_ENV === "preview",',
+    "});",
+  ];
+  check(
+    "a setting read anywhere but where the four are handed to the policy is found, by line",
+    settingsReadElsewhere(handOver.join("\n")).length === 0 &&
+      settingsReadElsewhere(['...(process.env.NEXT_PUBLIC_PIXEL_ID ? ["https:"] : []),', ...handOver, "const { env } = process;", 'const open = env.OPEN ? ["*"] : [];'].join("\n"))
+        .map((line) => line.split(":")[0])
+        .join(" ") === "1 8 9" &&
+      settingsReadElsewhere([...handOver.slice(0, 4), "  pixel: process.env.NEXT_PUBLIC_PIXEL_ID,", ...handOver.slice(4)].join("\n")).length === 5 &&
+      settingsReadElsewhere(handOver.join("\n").replace("});", '}) + "; img-src *";')).length === 4
+  );
 }
 
 console.log("The privacy page lists who processes your information");
@@ -358,6 +404,50 @@ check(
     writtenHosts.has("wss://ws-us3.pusher.com") &&
     writtenHosts.has("https://*.google-analytics.com")
 );
+// The built policy is the whole policy. A scheme alone, a host with no scheme
+// or * is no address the reading above can find, so nothing may reach the
+// header but what contentSecurityPolicyDirectives returns for the four
+// settings, all of which EVERY_SETTING switches on.
+const elsewhere = settingsReadElsewhere(read("next.config.ts"));
+check(
+  "next.config.ts reads the build's settings in one place only: where the four are handed to the policy",
+  elsewhere.length === 0,
+  `read elsewhere at next.config.ts line ${elsewhere.join("; line ")}. Make it a setting of CspInput, handed over with the other four, so EVERY_SETTING switches it on here`
+);
+const builtLine = (input: CspInput) =>
+  Object.entries(contentSecurityPolicyDirectives(input))
+    .map(([directive, sources]) => `${directive} ${sources.join(" ")}`)
+    .join("; ");
+const thisBuild: CspInput = {
+  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  gaId: process.env.NEXT_PUBLIC_GA_ID,
+  dev: process.env.NODE_ENV === "development",
+  vercelPreview: process.env.VERCEL_ENV === "preview",
+};
+check(
+  "the policy's one line is its directives and nothing more, with every setting on and with none",
+  contentSecurityPolicy(EVERY_SETTING) === builtLine(EVERY_SETTING) && contentSecurityPolicy({}) === builtLine({}),
+  "contentSecurityPolicy adds to what contentSecurityPolicyDirectives returns: put the source in a directive there"
+);
+check(
+  "the policy this build sends is that line for its own settings, with nothing added after it is built",
+  CONTENT_SECURITY_POLICY === builtLine(thisBuild),
+  "CONTENT_SECURITY_POLICY is not contentSecurityPolicy(…) alone: put the source in a directive, behind a CspInput setting"
+);
+const sentPolicies = SECURITY_HEADERS.filter((h) => /^content-security-policy/i.test(h.key));
+check(
+  "the header carries exactly that policy, once, and no report-only twin",
+  sentPolicies.length === 1 && sentPolicies[0].key === "Content-Security-Policy" && sentPolicies[0].value === CONTENT_SECURITY_POLICY
+);
+// The rules are read through a promise: the rest of the test waits for them.
+void (async () => {
+const routeHeaders = (await nextConfig.headers?.()) ?? [];
+const routePolicies = routeHeaders.flatMap((rule) => rule.headers.filter((h) => /^content-security-policy/i.test(h.key)));
+check(
+  "…and the site's routes are sent no other: one rule, every path, that same header",
+  routeHeaders.length === 1 && routeHeaders[0].source === "/:path*" && routePolicies.length === 1 && routePolicies[0].value === CONTENT_SECURITY_POLICY,
+  "a route is sent a Content-Security-Policy of its own: this test reads only the one SECURITY_HEADERS carries"
+);
 for (const host of [...new Set([...builtHosts, ...writtenHosts])].sort()) {
   const service = POLICY_HOSTS[host];
   const everyHost = /^[a-z][a-z0-9+.-]*:$/i.test(host);
@@ -389,3 +479,7 @@ if (failures > 0) {
   process.exit(1);
 }
 console.log("\nAll privacy-processor checks passed.");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
