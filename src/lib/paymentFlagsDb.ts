@@ -151,6 +151,55 @@ export async function openCreditFlagBooking(inviteId: string): Promise<string | 
   }
 }
 
+/**
+ * The lines of these kinds whose once-only name matches a pattern, open or
+ * closed, oldest first: every line of one $20 (`booking|%`), or every line
+ * of one seat (`%|invitation`). The ids are uuids, so neither half holds a
+ * character the pattern reads as a wildcard. Empty when flags are not set
+ * up or the read fails. Never throws.
+ */
+export async function listPaymentFlagsByRef(kinds: readonly PaymentFlagKind[], pattern: string): Promise<PaymentFlag[]> {
+  if (!configured() || kinds.length === 0 || !pattern) return [];
+  try {
+    const { data, error } = await createServiceClient()
+      .from("payment_flags")
+      .select("id, kind, ref, cohort_id, email, player_name, detail, stripe_session_id, created_at, resolved_at")
+      .in("kind", [...kinds])
+      .like("ref", pattern)
+      .order("created_at", { ascending: true });
+    if (error) {
+      if (!tableMissing(error)) console.error("Payment flags read failed (non-blocking):", error.code ?? "unknown");
+      return [];
+    }
+    return (data as PaymentFlag[] | null) ?? [];
+  } catch (err) {
+    console.error("Payment flags read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return [];
+  }
+}
+
+/**
+ * Open or close one flag by its id, or change the fact kept with it. A line
+ * is never deleted: one that no longer holds is closed, and opened again if
+ * it holds again. Never throws.
+ */
+export async function patchPaymentFlag(
+  flagId: string,
+  patch: { open?: boolean; detail?: string | null }
+): Promise<void> {
+  if (!configured() || !flagId) return;
+  const write: { resolved_at?: string | null; detail?: string | null } = {};
+  if (patch.open !== undefined) write.resolved_at = patch.open ? null : new Date().toISOString();
+  if (patch.detail !== undefined) write.detail = patch.detail;
+  if (Object.keys(write).length === 0) return;
+  try {
+    const { error } = await createServiceClient().from("payment_flags").update(write).eq("id", flagId);
+    if (error && !tableMissing(error)) console.error("Payment flag not changed (non-blocking):", error.code ?? "unknown");
+  } catch (err) {
+    console.error("Payment flag not changed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
 /** Close flags: a payment's own (its refund or dispute arrived), or one by its kind and ref. Never throws. */
 export async function resolvePaymentFlags(
   match: { stripeSessionId: string } | { kind: PaymentFlagKind; ref: string } | { kind: PaymentFlagKind; detail: string }

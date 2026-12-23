@@ -34,8 +34,11 @@
 // the rule above finds no $20 for it today, because a brother's or sister's
 // pending sign-up has it or another payment has used it, the agreement's $20
 // still comes off. The $20 is then honoured a second time, and the coach is
-// told once for each time (honouredBefore), and decides. Before, such a
-// receipt read the full price against an agreement that said $20 off.
+// told once for each paid seat after the first (honouredSeats), and decides.
+// Before, such a receipt read the full price against an agreement that said
+// $20 off. The same holds when that $20 was withdrawn since (its assessment
+// marked unpaid or refunded): the family was told the amount in writing, so
+// it stands, nothing is marked used, and the coach gets a line of its own.
 //
 // Every child is weighed in one order, so no two are ever shown the same
 // $20. Pure: the reads are in src/lib/cohortActions.ts (inviteCredit), and
@@ -222,7 +225,7 @@ export function agreementBooking(
   return (agreementHoldOf(row.id, holds, now)?.hold.credit_booking_id ?? "").trim() || null;
 }
 
-/** A paid invitation, as honouredBefore reads it. */
+/** A paid invitation, as honouredSeats reads it. */
 export type PaidCreditRow = {
   id: string;
   paidAt: string | null;
@@ -231,23 +234,38 @@ export type PaidCreditRow = {
 };
 
 /**
- * The other paid seats whose amount took the same $20 off (backlog #132):
- * how many, and the one paid first. Null when this seat is the only one.
+ * The paid seats whose amount took one $20 off (backlog #132): the one paid
+ * first, then each one after it in the order they were paid. Null when no
+ * paid seat names it. Each seat after the first is one more time the $20 was
+ * honoured, and has its own line for the coach.
+ *
+ * It is worked out from the whole paid set every time, never from a count
+ * taken at one mark. Before, a line was named by that count: two marks made
+ * in the same moment after a first one read the same count and left one line
+ * for two seats, and a seat marked after another's mark was taken back read
+ * the count the earlier line already had, and got none.
  *
  * It is read from each paid row's own record of its $20 and nothing else. A
  * paid hold keeps the $20 it had reserved whatever its payment came to, so a
- * hold is no proof that a payment used one. Before, a hold was read that way,
- * and a seat paid at the full price was counted as a first use.
+ * hold is no proof that a payment used one. A seat receipted its agreement's
+ * amount after its $20 was withdrawn names none, so it is never counted.
+ * Seats paid in the same millisecond are ordered by their ids: the same
+ * answer on every read.
  */
-export function honouredBefore(input: {
-  inviteId: string;
+export function honouredSeats(input: {
   bookingId: string;
   paid: readonly PaidCreditRow[];
-}): { count: number; firstInviteId: string } | null {
+}): { firstInviteId: string; extraInviteIds: string[] } | null {
   const booking = input.bookingId.trim();
   if (!booking) return null;
-  const others = input.paid
-    .filter((row) => row.id !== input.inviteId && (row.creditBookingId ?? "").trim() === booking)
-    .sort((a, b) => (a.paidAt ?? "").localeCompare(b.paidAt ?? "") || a.id.localeCompare(b.id));
-  return others.length > 0 ? { count: others.length, firstInviteId: others[0].id } : null;
+  const when = (row: PaidCreditRow) => {
+    const time = row.paidAt ? Date.parse(row.paidAt) : NaN;
+    return Number.isNaN(time) ? 0 : time;
+  };
+  const seats = input.paid
+    .filter((row) => (row.creditBookingId ?? "").trim() === booking)
+    .sort((a, b) => when(a) - when(b) || a.id.localeCompare(b.id))
+    .map((row) => row.id);
+  const [first, ...extra] = [...new Set(seats)];
+  return first ? { firstInviteId: first, extraInviteIds: extra } : null;
 }

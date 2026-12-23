@@ -572,7 +572,7 @@ sections.push(function point2() {
     // reach), then for this one.
     check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await etransferSeatCredit\(/g) ?? []).length === 3 && actions.includes("return inviteCredit(invite, {") && (actions.match(/return creditForInvite\(\{/g) ?? []).length === 1 && (actions.match(/creditForInvite\(/g) ?? []).length === 1 && !/creditsForSeats\(|decideCredits\(/.test(actions));
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
-    check("…and mark-paid by the same invite", actions.includes("seatCredit = await inviteCredit(invite);") && actions.includes("settleEtransferEnrollment(cohortId, invite, seatCredit)"));
+    check("…and mark-paid by the same invite", actions.includes("seatCredit = await inviteCredit(invite);") && actions.includes("settleEtransferEnrollment(cohortId, invite, seatCredit, offCents)"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
     check("the sign-up page reads the same rule", page.includes("accountCreditView({") && page.includes("await creditsForSeats({") && !/findUnusedCredit|listUnusedCreditsForAccount/.test(page));
     const dash = read("src/app/dashboard/page.tsx");

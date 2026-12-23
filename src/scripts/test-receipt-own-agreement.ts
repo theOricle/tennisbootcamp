@@ -12,7 +12,9 @@
 // amount its own written agreement states, on the receipt, the coach's
 // screen and the family's pages alike. Whenever that means one $20 has come
 // off more than one paid seat, the coach gets one "Needs a look" line for
-// each time it is honoured again.
+// each paid seat after the first (fix round 132b: the line is named by the
+// $20 and the seat, worked out from every paid seat on every mark and every
+// mark taken back).
 //
 //   1  one child, two lapsed sign-ups: both receipts state their own
 //      agreement's amount, the $20 is used once and reserved for nobody, and
@@ -22,6 +24,11 @@
 //      that was renewed, a mark taken back, two marks in the same moment
 //   3  what does not change: an agreement at the full price, and a new quote
 //   4  the rule and the words on their own
+//   5  one line for each paid seat after the first: two marks in the same
+//      moment after a first one, a mark taken back and then a brother's or
+//      sister's, a line the coach has checked
+//   6  a $20 withdrawn after an agreement took it off: the amount stands,
+//      nothing is marked used, and the coach gets a line
 //
 // The e-transfer route and the coach's actions are run whole against the
 // stand-in database, as in test-agreement-leftovers.ts. Nothing leaves this
@@ -33,13 +40,20 @@ import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-
 import { npmTestRuns } from "./run-tests.mjs";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
 import { moneyCAD } from "../lib/emailBodies";
-import { agreementBooking, honouredBefore, type CreditHold, type PaidCreditRow } from "../lib/agreementCredit";
+import { agreementBooking, honouredSeats, type CreditHold, type PaidCreditRow } from "../lib/agreementCredit";
 import {
   CREDIT_QUOTED_TWICE_KIND,
+  CREDIT_WITHDRAWN_KIND,
   PAYMENT_FLAGS_HEADING,
+  creditLineDetailSetAside,
+  creditLineOf,
+  creditLineSetAside,
   creditQuotedTwiceDetail,
   creditQuotedTwiceRef,
+  creditWithdrawnRef,
   paymentFlagLine,
+  planCreditTwiceLines,
+  type CreditTwiceLine,
   type PaymentFlag,
 } from "../lib/paymentFlags";
 
@@ -106,7 +120,9 @@ async function main() {
   const { adminMarkInvitePaid, adminMarkInviteUnpaid, inviteAmountDueCents, inviteAmountDue, listInvitesForAccount } = actions;
   const { etransferTotalCents } = await import("../lib/dashboardState");
   const { getCohortById } = await import("../lib/cohortsDb");
-  const { listOpenPaymentFlags } = await import("../lib/paymentFlagsDb");
+  const { closePaymentFlag, listOpenPaymentFlags } = await import("../lib/paymentFlagsDb");
+  const { setBookingPaid } = await import("../lib/assessments");
+  const { bookingReversalPatch } = await import("../lib/stripeOutcome");
 
   let address = 0;
   let stamp = 0;
@@ -176,8 +192,19 @@ async function main() {
   const coachSees = async (cohortId: string, pid: string) => quiet(async () => inviteAmountDueCents(rowOf(cohortId, pid) as Asked, await cohort(cohortId)));
   /** What the family's own pages show as due for it. */
   const familySees = async (cohortId: string, pid: string) => quiet(async () => (await inviteAmountDue(rowOf(cohortId, pid) as Asked, await cohort(cohortId))).amountDueCents);
+  /**
+   * The coach's marks are made one after the other, and seats paid in the
+   * same millisecond are ordered by their ids. Here two marks can share one
+   * (it failed 2 runs in 29), so each waits for the clock to pass the last
+   * mark's: the order of the marks is then the order of the seats.
+   */
+  const afterLastMark = async () => {
+    const last = Math.max(0, ...rowsOf("cohort_invites").map((i) => Date.parse(String(i.paid_at ?? "")) || 0));
+    while (Date.now() <= last) await new Promise((done) => setTimeout(done, 1));
+  };
   /** Mark a child's transfer received; answers the amount on the receipt. */
   const markPaid = async (cohortId: string, pid: string) => {
+    await afterLastMark();
     mail.sent = [];
     const result = await quiet(() => adminMarkInvitePaid(cohortId, String(rowOf(cohortId, pid).id)));
     await quiet(() => runAfter());
@@ -192,7 +219,11 @@ async function main() {
     for (const hold of rowsOf("seat_holds").filter((h) => h.invite_id === row.id && h.status === "held")) hold.expires_at = past();
     row.expires_at = past();
   };
-  const flags = () => rowsOf("payment_flags").filter((f) => f.kind === CREDIT_QUOTED_TWICE_KIND);
+  /** Every line for a $20 that came off two agreements, open or closed. */
+  const lineRows = () => rowsOf("payment_flags").filter((f) => f.kind === CREDIT_QUOTED_TWICE_KIND);
+  /** The open ones: what the coach's pages show. */
+  const flags = () => lineRows().filter((f) => !f.resolved_at);
+  const unmark = (cohortId: string, pid: string) => quiet(() => adminMarkInviteUnpaid(cohortId, String(rowOf(cohortId, pid).id)));
   /** Holds that reserve a $20 today: held, and their time still running. */
   const reserving = () => rowsOf("seat_holds").filter((h) => h.status === "held" && h.credit_booking_id && Date.parse(String(h.expires_at)) > Date.now());
   /** Ana signs up for A, it lapses; she signs up for B, it lapses too. */
@@ -237,7 +268,7 @@ async function main() {
       // The mark taken back and made again: the same amount, and no second line.
       await quiet(() => adminMarkInviteUnpaid(late, String(rowOf(late, "p1").id)));
       const again = await markPaid(late, "p1");
-      check(`${tag}: marked unpaid and paid again, it is ${moneyCAD(OFF)} again, with still one line and one $20 used`, again.result.ok && (again.stated === OFF || again.receipts === 0) && flags().length === 1 && used().join() === "c1" && reserving().length === 0, { again, flags: flags().length });
+      check(`${tag}: marked unpaid and paid again, it is ${moneyCAD(OFF)} again, with still one line, the same one, and one $20 used`, again.result.ok && (again.stated === OFF || again.receipts === 0) && flags().length === 1 && lineRows().length === 1 && used().join() === "c1" && reserving().length === 0, { again, flags: flags().length, rows: lineRows().length });
     }
   }
   {
@@ -402,16 +433,20 @@ async function main() {
     const again = await markPaid(A, "p1");
     const lines = await linesOn(A);
     check(`…marked again it is ${moneyCAD(OFF)} again, and the coach gets the one line, on its page, naming the other`, again.result.ok && (again.stated === OFF || again.receipts === 0) && flags().length === 1 && lines.length === 1 && lines[0].body.includes("this spot and the one in Winter B.") && used().join() === "c1", { again, flags: flags(), lines });
-    // The first seat's mark taken back and made again, with both paid: the
-    // same line, never a second one.
-    await quiet(() => adminMarkInviteUnpaid(B, String(rowOf(B, "p1").id)));
+    // The first seat's mark taken back, with both paid: the seat that is
+    // left is the only paid one, so its line is closed. Marked again, the
+    // first seat is now the later of the two, and the one line is its own.
+    await unmark(B, "p1");
+    check("…the first seat's mark taken back: one paid seat is left, and no line is open", flags().length === 0 && lineRows().length === 1, lineRows());
     await markPaid(B, "p1");
-    check("…and whichever mark is taken back and made again after that, it is still one line", flags().length === 1 && used().join() === "c1", flags());
+    const after = await linesOn(B);
+    check("…marked again it is the later seat: one open line, on its own page, naming the other", flags().length === 1 && after.length === 1 && after[0].body.includes("this spot and the one in Winter A.") && (await linesOn(A)).length === 0 && used().join() === "c1", { flags: flags(), after });
   }
   {
     // Both marked in the same moment: each reads the records before the
     // other has written. Before: both receipts at $20 off, and no line.
     await twoLapsed();
+    await afterLastMark();
     mail.sent = [];
     const [a, b] = await quiet(() => Promise.all([adminMarkInvitePaid(A, String(rowOf(A, "p1").id)), adminMarkInvitePaid(B, String(rowOf(B, "p1").id))]));
     await quiet(() => runAfter());
@@ -473,13 +508,30 @@ async function main() {
     check("another invitation's hold says nothing about this one", agreementBooking(row, [hold("h1", { invite_id: "a" })], now) === null && agreementBooking(row, [], now) === null);
 
     const paid = (id: string, over: Partial<PaidCreditRow> = {}): PaidCreditRow => ({ id, paidAt: hourAgo, creditBookingId: "c1", ...over });
-    const ask = (rows: PaidCreditRow[]) => honouredBefore({ inviteId: "b", bookingId: "c1", paid: rows });
-    check("another paid seat whose own row names the $20: it came off before", JSON.stringify(ask([paid("a"), paid("b", { paidAt: now.toISOString() })])) === JSON.stringify({ count: 1, firstInviteId: "a" }), ask([paid("a"), paid("b")]));
-    check("a paid seat whose row names no $20 is never a first use, whatever its hold kept (it was read from the hold)", ask([paid("a", { creditBookingId: null })]) === null);
-    check("a paid seat that used another $20 is never it", ask([paid("a", { creditBookingId: "c2" })]) === null);
-    check("the seat's own row is never another seat", ask([paid("b")]) === null && ask([]) === null);
-    check("with two others, both are counted and the one paid first is named", JSON.stringify(ask([paid("z", { paidAt: now.toISOString() }), paid("a")])) === JSON.stringify({ count: 2, firstInviteId: "a" }));
-    check("no $20, nothing to count", honouredBefore({ inviteId: "b", bookingId: " ", paid: [paid("a", { creditBookingId: " " })] }) === null);
+    const seats = (rows: PaidCreditRow[]) => JSON.stringify(honouredSeats({ bookingId: "c1", paid: rows }));
+    const answer = (firstInviteId: string, extraInviteIds: string[]) => JSON.stringify({ firstInviteId, extraInviteIds });
+    check("two paid seats whose own rows name the $20: the one paid first, and the other after it", seats([paid("b", { paidAt: now.toISOString() }), paid("a")]) === answer("a", ["b"]), seats([paid("b", { paidAt: now.toISOString() }), paid("a")]));
+    check("one paid seat is the first, with none after it", seats([paid("a")]) === answer("a", []) && seats([]) === "null");
+    check("a paid seat whose row names no $20 is never counted, whatever its hold kept (it was read from the hold)", seats([paid("a", { creditBookingId: null }), paid("b")]) === answer("b", []));
+    check("a paid seat that used another $20 is never counted", seats([paid("a", { creditBookingId: "c2" }), paid("b")]) === answer("b", []));
+    check("with three, every seat after the first is named, in the order they were paid", seats([paid("z", { paidAt: now.toISOString() }), paid("m", { paidAt: new Date(now.getTime() - 1000).toISOString() }), paid("a")]) === answer("a", ["m", "z"]));
+    check("seats paid in the same millisecond are ordered by their ids, the same way on every read", seats([paid("b"), paid("a"), paid("c")]) === answer("a", ["b", "c"]) && seats([paid("c"), paid("b"), paid("a")]) === answer("a", ["b", "c"]));
+    check("no $20, nothing to count", honouredSeats({ bookingId: " ", paid: [paid("a", { creditBookingId: " " })] }) === null);
+
+    // The lines of one $20, worked out whole.
+    const line = (seat: string, over: Partial<CreditTwiceLine> = {}): CreditTwiceLine => ({ id: `f-${seat}`, ref: creditQuotedTwiceRef("c1", seat), detail: null, resolved_at: null, ...over });
+    const plan = (extraSeats: string[], lines: CreditTwiceLine[]) => planCreditTwiceLines({ bookingId: "c1", extraSeats, lines });
+    const asideDetail = creditLineDetailSetAside(creditQuotedTwiceDetail({ cohort: "Winter A", player: null }));
+    check("the line's once-only name is the $20 and the seat", creditQuotedTwiceRef("c1", "b") === "c1|b" && JSON.stringify(creditLineOf("c1|b")) === JSON.stringify({ bookingId: "c1", inviteId: "b" }) && creditLineOf("c1") === null && creditLineOf("") === null);
+    check("each paid seat after the first with no line gets one", JSON.stringify(plan(["b", "c"], []).write) === JSON.stringify(["b", "c"]));
+    check("a seat that has its open line gets no second one, whatever another seat's line says", plan(["b", "c"], [line("b")]).write.join() === "c" && plan(["b", "c"], [line("b")]).refresh.map((l) => l.inviteId).join() === "b");
+    check("a line the coach checked stays closed while its seat stays a paid seat after the first, and hides no other seat", (() => { const p = plan(["b", "c"], [line("b", { resolved_at: hourAgo })]); return p.write.join() === "c" && p.reopen.length === 0 && p.refresh.length === 0 && p.setAside.length === 0; })());
+    check("a line whose seat is no longer one of them is closed and set aside", (() => { const p = plan(["c"], [line("b"), line("c")]); return p.setAside.length === 1 && p.setAside[0].id === "f-b" && p.setAside[0].open && p.write.length === 0; })());
+    check("…a checked one too, so it opens again if its seat is marked again", (() => { const p = plan([], [line("b", { resolved_at: hourAgo })]); return p.setAside.length === 1 && !p.setAside[0].open; })());
+    check("a line set aside opens again when its seat is a paid seat after the first again", (() => { const p = plan(["b"], [line("b", { resolved_at: hourAgo, detail: asideDetail })]); return p.reopen.length === 1 && p.reopen[0].id === "f-b" && p.write.length === 0 && p.setAside.length === 0; })());
+    check("…and is left as it is while its seat is not", (() => { const p = plan([], [line("b", { resolved_at: hourAgo, detail: asideDetail })]); return p.setAside.length + p.reopen.length + p.write.length === 0; })());
+    check("another $20's line is never touched", (() => { const p = plan(["b"], [{ ...line("b"), ref: creditQuotedTwiceRef("c2", "b") }]); return p.write.join() === "b" && p.setAside.length === 0; })());
+    check("the set-aside mark keeps what the line said, and the line reads the same", creditLineSetAside(asideDetail) && !creditLineSetAside(creditQuotedTwiceDetail({ cohort: "Winter A", player: null })) && !creditLineSetAside(null) && !creditLineSetAside("not this kind's detail") && paymentFlagLine({ kind: CREDIT_QUOTED_TWICE_KIND, player_name: "Ana Reyes", email: null, detail: asideDetail }).body.includes("this spot and the one in Winter A."));
 
     // The words.
     const flag = (detail: string | null, player: string | null = null): Pick<PaymentFlag, "kind" | "player_name" | "email" | "detail"> => ({ kind: CREDIT_QUOTED_TWICE_KIND, player_name: player, email: "p@example.com", detail });
@@ -497,7 +549,192 @@ async function main() {
     check("every form of the line gives the coach both choices and says nothing has moved", lines.every((l) => l.body.includes("You can honour both, or ask the family for the second $20.") && l.body.endsWith("Nothing has been charged or refunded.")), lines);
     check("no form of it says \"settle the extra $20\", or when either was paid", !lines.some((l) => /settle|extra|ran out|late/i.test(`${l.title} ${l.body}`)), lines);
     check("the line carries no exclamation mark and no dash", !lines.some((l) => /[!—–]/.test(`${l.title} ${l.body}`)));
-    check("the line's once-only name is the $20 and how many paid seats had it off before", creditQuotedTwiceRef("c1", 1) === "c1|1" && creditQuotedTwiceRef("c1", 2) === "c1|2");
+    // The line for a $20 that was withdrawn.
+    const gone = paymentFlagLine({ kind: CREDIT_WITHDRAWN_KIND, player_name: "Ana Reyes", email: "p@example.com", detail: null });
+    check(
+      "the whole line for a withdrawn $20: the child, what happened to the assessment, both choices, and that nothing has moved",
+      gone.title === "Ana Reyes: the $20 came from an assessment now unpaid or refunded" &&
+        gone.body ===
+          "Ana Reyes's agreement for this spot took $20 off, and the assessment that $20 came from is now marked unpaid or refunded. The family paid the amount the agreement stated. You can keep the agreement's amount, or ask the family for the $20. Nothing has been charged or refunded.",
+      gone
+    );
+    check("…with no exclamation mark and no dash, and its own once-only name", !/[!—–]/.test(`${gone.title} ${gone.body}`) && creditWithdrawnRef("c1", "b") === "c1|b");
+  }
+
+  // ─── 5 ─────────────────────────────────────────────────────────────────────
+  console.log("5. One line for each paid seat after the first, whatever the order of the marks");
+  /** Ana's Winter A and Winter B sign-ups and Ben's Winter A one, all lapsed, each agreement with the one $20 off. */
+  const threeLapsed = async () => {
+    household();
+    const all = [await signUp(A, 0)];
+    lapse(A, "p1");
+    all.push(await signUp(B, 0));
+    lapse(B, "p1");
+    all.push(await signUp(A, 1));
+    lapse(A, "p2");
+    return all.every((x) => x.step.json.dueCents === OFF && x.sent.status === 200);
+  };
+  const nameOf = (cohortId: string, pid: string) => creditQuotedTwiceRef("c1", String(rowOf(cohortId, pid).id));
+  const openNames = () => flags().map((f) => String(f.ref)).sort().join();
+  /** The coach chooses "Mark checked" on a cohort's one open line. */
+  const markChecked = async (cohortId: string) => {
+    const open = (await quiet(() => listOpenPaymentFlags(cohortId))).filter((f) => f.kind === CREDIT_QUOTED_TWICE_KIND);
+    return open.length === 1 && (await quiet(() => closePaymentFlag(cohortId, open[0].id)));
+  };
+  {
+    // One seat is paid, then two more in the same moment. Before, both read
+    // "two seats had it off" and wrote the same name: one line for two
+    // extra $20s.
+    const quoted = await threeLapsed();
+    const first = await markPaid(A, "p1");
+    await afterLastMark();
+    mail.sent = [];
+    const [b, c] = await quiet(() => Promise.all([adminMarkInvitePaid(B, String(rowOf(B, "p1").id)), adminMarkInvitePaid(A, String(rowOf(A, "p2").id))]));
+    await quiet(() => runAfter());
+    const receipts = mail.sent.filter((m) => !isAgreement(m) && !isInstructions(m));
+    check(`one seat paid, then two more in the same moment: all three receipts state ${moneyCAD(OFF)}`, quoted && first.stated === OFF && b.ok && c.ok && receipts.length === 2 && receipts.every((m) => m.text.includes(moneyCAD(OFF)) && !m.text.includes(moneyCAD(PRICE))), { quoted, first, b, c });
+    check("…and the coach has two lines, one for each of the two later seats (it was one)", flags().length === 2 && openNames() === [nameOf(B, "p1"), nameOf(A, "p2")].sort().join(), flags().map((f) => f.ref));
+    const onA = await linesOn(A);
+    const onB = await linesOn(B);
+    check(
+      "…each on its own seat's page, naming the seat paid first, with the $20 used once",
+      onA.length === 1 && onB.length === 1 &&
+        onA[0].title.startsWith("Ben Reyes:") && onA[0].body.includes("Ben Reyes's spot here and Ana Reyes's spot in this cohort.") &&
+        onB[0].title.startsWith("Ana Reyes:") && onB[0].body.includes("two of Ana Reyes's agreements: this spot and the one in Winter A.") &&
+        used().join() === "c1",
+      { onA, onB, used: used() }
+    );
+  }
+  {
+    // The second seat's mark is taken back, then a brother's is marked.
+    // Before, the brother's mark read the count the old line was named by:
+    // he was receipted $20 off with no line, and the old line stayed on the
+    // other cohort's page, naming a seat that was not paid.
+    await threeLapsed();
+    await markPaid(A, "p1");
+    await markPaid(B, "p1");
+    check("two paid seats: one line, on the later seat's page", flags().length === 1 && (await linesOn(B)).length === 1 && (await linesOn(A)).length === 0, flags());
+    await unmark(B, "p1");
+    check("the later seat's mark taken back: its line is closed, and nothing is deleted", flags().length === 0 && lineRows().length === 1 && (await linesOn(B)).length === 0, lineRows());
+    const ben = await markPaid(A, "p2");
+    const onA = await linesOn(A);
+    check(`then a brother is marked: his receipt states ${moneyCAD(OFF)}, and he has a line of his own (he had none)`, ben.stated === OFF && flags().length === 1 && openNames() === nameOf(A, "p2") && onA.length === 1 && onA[0].title.startsWith("Ben Reyes:") && onA[0].body.includes("Ben Reyes's spot here and Ana Reyes's spot in this cohort."), { ben, onA, flags: flags() });
+    check("…and no line on the other cohort's page names the seat that is not paid (the old one stayed)", (await linesOn(B)).length === 0);
+    const again = await markPaid(B, "p1");
+    check(`…that seat marked again states ${moneyCAD(OFF)} and its own line opens again: two lines for the two later seats, and one $20 used`, again.result.ok && flags().length === 2 && lineRows().length === 2 && (await linesOn(B)).length === 1 && used().join() === "c1", { again, flags: flags() });
+    // The seat paid first has its mark taken back: the next one is first
+    // now, so its line closes, and the third seat's line names it.
+    await unmark(A, "p1");
+    const left = await linesOn(B);
+    check("the first seat's mark taken back: the next seat is now the first, the last one keeps its line, and that line names the seat that is first now", flags().length === 1 && (await linesOn(A)).length === 0 && left.length === 1 && !left[0].body.includes("this cohort") && left[0].body.includes("Ana Reyes's spot here and Ben Reyes's spot in Winter A."), { left, flags: flags() });
+  }
+  {
+    // A line the coach has checked does not hide a new extra seat.
+    await threeLapsed();
+    await markPaid(A, "p1");
+    await markPaid(B, "p1");
+    check("the coach checks the line: it leaves the page", (await markChecked(B)) === true && flags().length === 0 && lineRows().length === 1);
+    const ben = await markPaid(A, "p2");
+    const onA = await linesOn(A);
+    check(`a third seat marked after the line was checked: ${moneyCAD(OFF)}, with a line of its own`, ben.stated === OFF && flags().length === 1 && onA.length === 1 && onA[0].title.startsWith("Ben Reyes:"), { ben, onA });
+    check("…and the checked line stays closed: its seat is where it was", (await linesOn(B)).length === 0 && lineRows().length === 2);
+
+    // Checked, then that seat's mark taken back, then a brother's marked.
+    // Before, nothing showed at all.
+    await threeLapsed();
+    await markPaid(A, "p1");
+    await markPaid(B, "p1");
+    await markChecked(B);
+    await unmark(B, "p1");
+    const brother = await markPaid(A, "p2");
+    check(`the line checked, its seat's mark taken back, then a brother marked: ${moneyCAD(OFF)}, and the coach has his line (nothing showed)`, brother.stated === OFF && flags().length === 1 && openNames() === nameOf(A, "p2") && (await linesOn(A)).length === 1, { brother, flags: flags() });
+    await markPaid(B, "p1");
+    check("…and the seat whose line was checked, marked again, has its line open again", flags().length === 2 && lineRows().length === 2 && (await linesOn(B)).length === 1, flags());
+  }
+
+  // ─── 6 ─────────────────────────────────────────────────────────────────────
+  console.log("6. A $20 withdrawn after the agreement took it off: the agreement's amount stands, with a line");
+  const withdrawals = {
+    "marked unpaid by the coach": async () => (await quiet(() => setBookingPaid("c1", false))).ok,
+    "its card payment refunded": async () => {
+      const row = rowsOf("assessment_bookings").find((b) => b.id === "c1") as { status: string; paid: boolean };
+      const patch = bookingReversalPatch(row, "refunded");
+      Object.assign(row, patch);
+      return patch !== null && row.paid === false;
+    },
+  };
+  const goneRows = () => rowsOf("payment_flags").filter((f) => f.kind === CREDIT_WITHDRAWN_KIND);
+  const goneLines = () => goneRows().filter((f) => !f.resolved_at);
+  const booking = () => rowsOf("assessment_bookings").find((b) => b.id === "c1") as Row;
+  for (const [way, withdraw] of Object.entries(withdrawals)) {
+    for (const state of ["still pending", "lapsed"] as const) {
+      const tag = `the assessment ${way}, the sign-up ${state}`;
+      household();
+      const ana = await signUp(A, 0);
+      if (state === "lapsed") lapse(A, "p1");
+      const written = await withdraw();
+      check(`${tag}: the agreement stated ${moneyCAD(OFF)}, and the $20 is withdrawn`, ana.step.json.dueCents === OFF && ana.sent.status === 200 && written, { ana, written, booking: booking() });
+      check(`${tag}: the coach's screen and the family's page still show ${moneyCAD(OFF)} (they showed ${moneyCAD(PRICE)})`, (await everyoneSees(A, "p1")) === both(OFF), await everyoneSees(A, "p1"));
+      const seen = await dashboard(A);
+      check(`${tag}: the family's dashboard adds the transfer up to ${moneyCAD(OFF)}`, seen.amounts === String(OFF) && seen.total === OFF, seen);
+      check(`${tag}: no line while it is unpaid`, goneRows().length === 0 && lineRows().length === 0);
+      const paid = await markPaid(A, "p1");
+      check(`${tag}: the receipt states ${moneyCAD(OFF)}, as the agreement did (it stated ${moneyCAD(PRICE)})`, paid.result.ok && paid.stated === OFF && paid.receipts === 1 && !paid.result.creditNotRecorded, paid);
+      check(`${tag}: nothing is marked used, and the seat's row names no $20`, used().length === 0 && booking().credit_status === "unused" && !rowOf(A, "p1").credit_booking_id && rowOf(A, "p1").status === "paid", { booking: booking(), row: rowOf(A, "p1") });
+      const open = (await quiet(() => listOpenPaymentFlags(A))).filter((f) => f.kind === CREDIT_WITHDRAWN_KIND);
+      const said = open.length === 1 ? paymentFlagLine(open[0]) : null;
+      check(
+        `${tag}: the coach gets one line, on the cohort's page, that names the child and gives both choices`,
+        goneLines().length === 1 && open.length === 1 && open[0].player_name === "Ana Reyes" && open[0].email === HOLDER.email && open[0].ref === creditWithdrawnRef("c1", String(rowOf(A, "p1").id)) &&
+          said !== null && said.title.startsWith("Ana Reyes:") &&
+          said.body.includes("the assessment that $20 came from is now marked unpaid or refunded") &&
+          said.body.includes("You can keep the agreement's amount, or ask the family for the $20.") &&
+          said.body.endsWith("Nothing has been charged or refunded."),
+        { open, said }
+      );
+      check(`${tag}: and no line says the $20 came off two agreements`, lineRows().length === 0);
+      await unmark(A, "p1");
+      check(`${tag}: the mark taken back closes the line, and the amount shown is still ${moneyCAD(OFF)}`, goneLines().length === 0 && goneRows().length === 1 && (await everyoneSees(A, "p1")) === both(OFF), goneRows());
+      const again = await markPaid(A, "p1");
+      check(`${tag}: marked again it is ${moneyCAD(OFF)} again, with the same one line open, and still nothing used`, again.result.ok && (again.stated === OFF || again.receipts === 0) && goneLines().length === 1 && goneRows().length === 1 && used().length === 0, { again, rows: goneRows() });
+      const checked = await quiet(() => closePaymentFlag(A, String(goneLines()[0].id)));
+      await unmark(A, "p1");
+      await markPaid(A, "p1");
+      check(`${tag}: checked by the coach, then the mark taken back and made again, the line is open again`, checked && goneLines().length === 1 && goneRows().length === 1, goneRows());
+      // A new quote is as it was: the withdrawn $20 is never quoted anew.
+      const anew = await send({ stage: "agreement", cohortId: B, enrollmentMeta: metaFor(0) });
+      check(`${tag}: a new agreement states ${moneyCAD(PRICE)}: a withdrawn $20 is never quoted anew`, anew.json.dueCents === PRICE, anew);
+    }
+  }
+  {
+    // A withdrawn $20 never counts as a first use. Ana's two lapsed
+    // sign-ups each took the one $20 off; it is withdrawn; both are paid.
+    await twoLapsed();
+    await withdrawals["marked unpaid by the coach"]();
+    const one = await markPaid(A, "p1");
+    const two = await markPaid(B, "p1");
+    check(`two agreements with a withdrawn $20 off, both paid: each receipt states ${moneyCAD(OFF)}`, one.stated === OFF && two.stated === OFF, { one, two });
+    check("…neither is a first use: no line says the $20 came off two agreements, nothing is marked used, and neither row names it", lineRows().length === 0 && used().length === 0 && !rowOf(A, "p1").credit_booking_id && !rowOf(B, "p1").credit_booking_id, { lines: lineRows(), used: used() });
+    check("…and each seat has its own line for the withdrawn $20, on its own page", goneLines().length === 2 && (await quiet(() => listOpenPaymentFlags(A))).length === 1 && (await quiet(() => listOpenPaymentFlags(B))).length === 1, goneLines());
+
+    // The assessment is paid for again before the second seat is marked:
+    // that seat uses the $20, and is the first to.
+    await twoLapsed();
+    await withdrawals["marked unpaid by the coach"]();
+    await markPaid(A, "p1");
+    await quiet(() => setBookingPaid("c1", true));
+    const later = await markPaid(B, "p1");
+    check(`the assessment paid for again before the second mark: that seat states ${moneyCAD(OFF)}, uses the $20, and is its first use, with no line of either kind for it`, later.stated === OFF && used().join() === "c1" && rowOf(B, "p1").credit_booking_id === "c1" && !rowOf(A, "p1").credit_booking_id && lineRows().length === 0 && goneLines().length === 1 && goneLines()[0].cohort_id === A, { later, lines: lineRows(), gone: goneLines() });
+  }
+  {
+    // The line cannot be written: the mark and its amount are the same.
+    household();
+    await signUp(A, 0);
+    await withdrawals["marked unpaid by the coach"]();
+    setFlagsMigrated(false);
+    const bare = await markPaid(A, "p1");
+    setFlagsMigrated(true);
+    check(`with no payment_flags table yet, a withdrawn $20's receipt still states ${moneyCAD(OFF)} and the mark goes through`, bare.result.ok && bare.stated === OFF && used().length === 0, bare);
   }
 
   // ─── wiring ────────────────────────────────────────────────────────────────

@@ -344,6 +344,12 @@ function query(table: string) {
       filters.push((r) => String(r[column] ?? "").toLowerCase() === wanted);
       return q;
     },
+    // As Postgres reads it: % for any run of characters, the rest as typed.
+    like: (column: string, pattern: string) => {
+      const wanted = new RegExp(`^${pattern.split("%").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+      filters.push((r) => wanted.test(String(r[column] ?? "")));
+      return q;
+    },
     order: (column: string, opts?: { ascending?: boolean }) => {
       orders.push({ column, ascending: opts?.ascending !== false });
       return q;

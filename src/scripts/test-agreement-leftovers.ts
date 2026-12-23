@@ -347,8 +347,10 @@ async function main() {
   // ─── 4 ─────────────────────────────────────────────────────────────────────
   console.log("4. A hold past its time, with the sign-up still pending, keeps its $20");
   {
-    // The agreement names each child's own $20. Ana's is withdrawn; that
-    // changes Ana's amount and nobody else's.
+    // The agreement names each child's own $20. Ana's is withdrawn. Nobody's
+    // amount changes: Ben keeps his own $20, and Ana keeps the amount her
+    // agreement states, with nothing marked used and a line for the coach
+    // (fix round 132b: she read the price, and this check pinned it).
     household([null, null]);
     await signUp([0]);
     await signUp([1]);
@@ -356,11 +358,13 @@ async function main() {
     const benCredit = String(holdsOf("p2")[0].credit_booking_id);
     Object.assign(rowsOf("assessment_bookings").find((b) => b.id === anaCredit) as Row, { paid: false });
     lapse("p2", false);
-    check(`Ben's hold has run out and his row still shows as pending: he keeps ${moneyCAD(OFF)}, and Ana, whose $20 was withdrawn, is at ${moneyCAD(PRICE)} (Ana took Ben's)`, (await shown("p1")) === PRICE && (await shown("p2")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
+    check(`Ben's hold has run out and his row still shows as pending: he keeps ${moneyCAD(OFF)}, and Ana, whose $20 was withdrawn, is still shown ${moneyCAD(OFF)}, as her agreement states (Ana took Ben's)`, (await shown("p1")) === OFF && (await shown("p2")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
     const ben = await markPaid("p2");
     check("…his receipt states it, and the $20 marked used is the one his agreement named", ben.stated === OFF && used().join() === benCredit, { ben, used: used(), benCredit });
     const ana = await markPaid("p1");
-    check(`…and Ana's states ${moneyCAD(PRICE)}`, ana.stated === PRICE && used().length === 1, { ana, used: used() });
+    check(`…and Ana's states ${moneyCAD(OFF)} too, with no $20 marked used for it: Ben's is still the only one`, ana.stated === OFF && used().join() === benCredit && !rowOf("p1").credit_booking_id, { ana, used: used() });
+    const told = rowsOf("payment_flags").filter((f) => !f.resolved_at && ["credit_withdrawn", "credit_quoted_twice"].includes(String(f.kind)));
+    check("…and the coach has one line, for Ana's withdrawn $20, and none that says a $20 came off two agreements", told.length === 1 && told[0].kind === "credit_withdrawn" && told[0].player_name === "Ana Reyes" && told[0].ref === `${anaCredit}|${rowOf("p1").id}`, told);
 
     // Once the invitation itself has lapsed, the sign-up holds nothing.
     household([null, null]);
