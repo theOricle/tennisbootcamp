@@ -60,9 +60,19 @@
 -- capital I, on the Greek final sigma and on letters one of them is too old
 -- to know, and a name with one got two keys. Both now read the table:
 -- public.name_small_letters() below, for nameInSmallLetters
--- (src/lib/childName.ts). In the claim it stands where lower() stood on a
--- name, three times, and nothing else in the claim changes. Emails are
--- still lower(), as on the site.
+-- (src/lib/nameSmallLetters.ts). In the claim it stands where lower() stood on a
+-- name, three times. Emails are still lower(), as on the site.
+--
+-- And in the same spaces. The site's key trims a name and makes each run of
+-- spaces one, by JavaScript's list of what a space is: a no-break space, an
+-- ideographic space and U+FEFF are on it. The claim below did the same with
+-- this database's trim() and its own \s, which know a shorter list, so a
+-- name with one of the others inside it got two keys: one paid child could
+-- count as two seats, or a spot held for a typed name was not read as the
+-- family's own. public.name_plain_spaces() below spells the site's list
+-- out, code point by code point. In the claim it stands where trim() and
+-- that regexp_replace() stood on a name, four times. Those four places and
+-- the three small-letter ones are all that #133 changes in the claim.
 --
 -- Nothing else changes: no table, no column, no index, no row, no policy.
 -- Safe to run more than once. Needs 0014 (the table and the function it
@@ -182,7 +192,7 @@ revoke execute on function public.same_child_name(text, text) from public, anon,
 grant execute on function public.same_child_name(text, text) to service_role;
 
 -- A name in small letters, for its exact key: nameInSmallLetters
--- (src/lib/childName.ts), letter for letter. It stands where lower() stood
+-- (src/lib/nameSmallLetters.ts), letter for letter. It stands where lower() stood
 -- on a name in the claim below. Every capital goes to its small letter by
 -- src/lib/childNameTable.ts (NAME_LOWER, Unicode 17.0), the Greek final
 -- sigma to the sigma inside a word, and the dotted capital I (U+0130) to an
@@ -199,6 +209,26 @@ $$;
 -- Called by the server only (and by the claim function, as its owner).
 revoke execute on function public.name_small_letters(text) from public, anon, authenticated;
 grant execute on function public.name_small_letters(text) to service_role;
+
+-- A name with its spaces made plain, for its exact key: the trim() and the
+-- \s of normalizeParticipantName (src/lib/participantInput.ts). Every run
+-- of spaces becomes one space, and the ends are trimmed. A space is one of
+-- the 25 characters JavaScript calls one, each written here by its number:
+-- U+0009 to U+000D, U+0020, U+00A0, U+1680, U+2000 to U+200A, U+2028,
+-- U+2029, U+202F, U+205F, U+3000 and U+FEFF. Nothing here asks this
+-- database what a space is: its own \s and trim() know a shorter list.
+-- Null stays null. It reads no table and has nothing in it that can fail.
+-- The line is written by src/scripts/child-name-rule.ts (NAME_SPACES);
+-- never edit it by hand.
+create or replace function public.name_plain_spaces(p_name text)
+returns text
+language sql immutable set search_path = public as $$
+  select btrim(regexp_replace(p_name, '[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', ' ', 'g'), E'\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff');
+$$;
+
+-- Called by the server only (and by the claim function, as its owner).
+revoke execute on function public.name_plain_spaces(text) from public, anon, authenticated;
+grant execute on function public.name_plain_spaces(text) to service_role;
 
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
@@ -254,7 +284,7 @@ begin
   -- The paid seats, from the database's own records.
   with inv as (
     select lower(trim(i.email)) as e,
-           nullif(public.name_small_letters(regexp_replace(trim(coalesce(p.full_name, i.player_name, '')), '\s+', ' ', 'g')), '') as n,
+           nullif(public.name_small_letters(public.name_plain_spaces(coalesce(p.full_name, i.player_name, ''))), '') as n,
            i.payment_method as m
       from public.cohort_invites i
       left join public.participants p on p.id = i.participant_id
@@ -262,7 +292,7 @@ begin
   ),
   rws as (
     select lower(trim(en.contact_email)) as e,
-           public.name_small_letters(regexp_replace(trim(coalesce(en.participant_name, '')), '\s+', ' ', 'g')) as n
+           public.name_small_letters(public.name_plain_spaces(coalesce(en.participant_name, ''))) as n
       from public.enrollments en
      where en.cohort_id = p_cohort_id and en.status = 'paid'
        and coalesce(trim(en.contact_email), '') <> ''
@@ -304,11 +334,11 @@ begin
            min(i.id::text) as id,
            bool_or(i.id = any (coalesce(p_invite_ids, '{}'::uuid[]))) as own_id,
            (i.participant_id is null
-             and bool_or(regexp_replace(trim(coalesce(i.player_name, '')), '\s+', ' ', 'g') = '')) as nobody,
+             and bool_or(public.name_plain_spaces(coalesce(i.player_name, '')) = '')) as nobody,
            array_remove(
              array_agg(case when i.participant_id is not null then 'p:' || i.participant_id::text end)
-             || array_agg('n:' || nullif(public.name_small_letters(regexp_replace(trim(coalesce(
-                  case when i.participant_id is not null then p.full_name else i.player_name end, '')), '\s+', ' ', 'g')), '')),
+             || array_agg('n:' || nullif(public.name_small_letters(public.name_plain_spaces(coalesce(
+                  case when i.participant_id is not null then p.full_name else i.player_name end, ''))), '')),
              null) as keys
       from public.cohort_invites i
       left join public.participants p on p.id = i.participant_id
@@ -423,29 +453,42 @@ grant execute on function public.claim_seat_holds(text, text, text, text[], uuid
 -- verify:
 -- One row. Expected: claim_function true, keeps_a_childs_spot true,
 -- takes_an_edited_name true, counts_each_paid_row true,
--- keys_in_table_letters true, claim_security_definer true,
--- anon_can_claim false, authenticated_can_claim false,
--- service_role_can_claim true, same_child_function true,
--- same_child_rule true, exact_name_function true, exact_name_key true,
+-- keys_in_table_letters true, keys_in_listed_spaces true,
+-- claim_security_definer true, anon_can_claim false,
+-- authenticated_can_claim false, service_role_can_claim true,
+-- same_child_function true, same_child_rule true,
+-- exact_name_function true, exact_name_key true,
+-- plain_spaces_function true, exact_name_spaces true,
 -- anon_can_compare false, authenticated_can_compare false,
 -- service_role_can_compare true, anon_can_key false,
--- authenticated_can_key false, service_role_can_key true.
+-- authenticated_can_key false, service_role_can_key true,
+-- anon_can_space false, authenticated_can_space false,
+-- service_role_can_space true.
 --
--- same_child_rule and exact_name_key are this database reading known names
--- as the site does, with its own normalize() and its own regular
--- expressions: no test can show that anywhere else. If either is false, say
--- so before anything else is done; the claim still runs, and falls back to
--- the exact name. Each line of same_child_rule is one pair with the site's
--- answer. One child (coalesce(..., false)): an edited name; capitals in
+-- same_child_rule, exact_name_key and exact_name_spaces are this database
+-- reading known names as the site does, with its own normalize() and its
+-- own regular expressions: no test can show that anywhere else. If any is
+-- false, say so before anything else is done; the claim still runs, and
+-- falls back to the exact name. Each line of same_child_rule is one pair
+-- with the site's answer. One child (coalesce(..., false)): an edited name; capitals in
 -- Greek and Cyrillic; a Korean name typed twice, and typed as jamo; the
 -- Hebrew maqaf, the katakana middle dot, the Tibetan tsheg and U+FEFF
 -- between two words; a capital with no accent to take off; capitals above
 -- U+FFFF. Two children (not coalesce(..., true)): another first name; two
 -- Hangul names one jamo apart; a one-syllable name and a longer one; a mark
 -- outside the Latin accents, and one above U+FFFF; a Han letter above
--- U+FFFF; a one-character Han name and a longer one. exact_name_key: the
--- dotted capital I, the dotless i, the sharp s and its capital, the Greek
--- final sigma, and an accent kept.
+-- U+FFFF; a one-character Han name and a longer one. Added with the
+-- spaces: a no-break space and an ideographic space between two words, and
+-- one accent left off ("Jos\u00e9", "Jose"), are one child; each of the
+-- six marks U+302A to U+302F makes two children; the Hebrew geresh parts
+-- two words (one child); the iteration mark U+3005 is a letter (two
+-- children). exact_name_key: the dotted capital I, the dotless i, the
+-- sharp s and its capital, the Greek final sigma, and an accent kept.
+-- exact_name_spaces, each line a name and the key the site gives it: a
+-- no-break space inside a name is a space; ideographic spaces around and
+-- inside a name are trimmed and made one; all 25 spaces on the list, in a
+-- run before, inside and after a name, likewise; and U+0085, U+180E,
+-- U+200B and U+2060, which are not on the list, stay where they are.
 select
   f.oid is not null                                                              as claim_function,
   coalesce(position('g.keys && p_seat_keys' in pg_get_functiondef(f.oid)) > 0, false)
@@ -455,9 +498,12 @@ select
   coalesce(position('select distinct lower(trim(en.contact_email))' in pg_get_functiondef(f.oid)) = 0
            and position('select lower(trim(en.contact_email))' in pg_get_functiondef(f.oid)) > 0, false)
                                                                                  as counts_each_paid_row,
-  coalesce(position('public.name_small_letters(regexp_replace(' in pg_get_functiondef(f.oid)) > 0
+  coalesce(position('public.name_small_letters(public.name_plain_spaces(' in pg_get_functiondef(f.oid)) > 0
            and position('lower(regexp_replace(' in pg_get_functiondef(f.oid)) = 0, false)
                                                                                  as keys_in_table_letters,
+  coalesce(position('public.name_plain_spaces(coalesce(i.player_name' in pg_get_functiondef(f.oid)) > 0
+           and position('regexp_replace(' in pg_get_functiondef(f.oid)) = 0, false)
+                                                                                 as keys_in_listed_spaces,
   coalesce(f.prosecdef, false)                                                   as claim_security_definer,
   coalesce(has_function_privilege('anon', f.oid, 'execute'), false)              as anon_can_claim,
   coalesce(has_function_privilege('authenticated', f.oid, 'execute'), false)     as authenticated_can_claim,
@@ -481,6 +527,17 @@ select
     and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\U0001e8d0'), true)
     and not coalesce(public.same_child_name(E'\U00020bb7\u7530 \u82b1\u5b50', E'\u7530 \u82b1\u5b50'), true)
     and not coalesce(public.same_child_name(E'\u738b \u660e', E'\u738b \u660e\u534e'), true)
+    and coalesce(public.same_child_name(E'Ava\u00a0Reyes', 'Ava Reyes'), false)
+    and coalesce(public.same_child_name(E'\u4f50\u3005\u6728 \u82b1\u5b50', E'\u4f50\u3005\u6728\u3000\u82b1\u5b50'), false)
+    and coalesce(public.same_child_name(E'Jos\u00e9', 'Jose'), false)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302a'), true)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302b'), true)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302c'), true)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302d'), true)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302e'), true)
+    and not coalesce(public.same_child_name('Ava Lee', E'Ava Lee\u302f'), true)
+    and coalesce(public.same_child_name(E'\u05e8\u05d5\u05ea \u05d2\u05f3\u05d5\u05e8\u05d2', E'\u05e8\u05d5\u05ea \u05d2 \u05d5\u05e8\u05d2'), false)
+    and not coalesce(public.same_child_name(E'\u4f50\u3005\u6728 \u82b1\u5b50', E'\u4f50 \u6728 \u82b1\u5b50'), true)
   end                                                                            as same_child_rule,
   k.oid is not null                                                              as exact_name_function,
   case when k.oid is null then false else
@@ -490,12 +547,22 @@ select
     and coalesce(public.name_small_letters(E'\u039d\u0399\u039a\u039f\u03a3 \u039d\u03af\u03ba\u03bf\u03c2') = E'\u03bd\u03b9\u03ba\u03bf\u03c3 \u03bd\u03af\u03ba\u03bf\u03c3', false)
     and coalesce(public.name_small_letters(E'\u00c9MILE') = E'\u00e9mile', false)
   end                                                                            as exact_name_key,
+  w.oid is not null                                                              as plain_spaces_function,
+  case when w.oid is null or k.oid is null then false else
+    coalesce(public.name_small_letters(public.name_plain_spaces(E'Ava\u00a0Reyes')) = 'ava reyes', false)
+    and coalesce(public.name_small_letters(public.name_plain_spaces(E'\u3000Hana\u3000\u3000TANAKA\u3000')) = 'hana tanaka', false)
+    and coalesce(public.name_small_letters(public.name_plain_spaces(E'\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffAva\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffReyes\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = 'ava reyes', false)
+    and coalesce(public.name_small_letters(public.name_plain_spaces(E'Ava\u0085Re\u180eyes\u200b Lee\u2060')) = E'ava\u0085re\u180eyes\u200b lee\u2060', false)
+  end                                                                            as exact_name_spaces,
   coalesce(has_function_privilege('anon', s.oid, 'execute'), false)              as anon_can_compare,
   coalesce(has_function_privilege('authenticated', s.oid, 'execute'), false)     as authenticated_can_compare,
   coalesce(has_function_privilege('service_role', s.oid, 'execute'), false)      as service_role_can_compare,
   coalesce(has_function_privilege('anon', k.oid, 'execute'), false)              as anon_can_key,
   coalesce(has_function_privilege('authenticated', k.oid, 'execute'), false)     as authenticated_can_key,
-  coalesce(has_function_privilege('service_role', k.oid, 'execute'), false)      as service_role_can_key
+  coalesce(has_function_privilege('service_role', k.oid, 'execute'), false)      as service_role_can_key,
+  coalesce(has_function_privilege('anon', w.oid, 'execute'), false)              as anon_can_space,
+  coalesce(has_function_privilege('authenticated', w.oid, 'execute'), false)     as authenticated_can_space,
+  coalesce(has_function_privilege('service_role', w.oid, 'execute'), false)      as service_role_can_space
 from (select 1) one
 left join pg_proc f
   on f.proname = 'claim_seat_holds'
@@ -505,4 +572,7 @@ left join pg_proc s
  and s.pronamespace = 'public'::regnamespace
 left join pg_proc k
   on k.proname = 'name_small_letters'
- and k.pronamespace = 'public'::regnamespace;
+ and k.pronamespace = 'public'::regnamespace
+left join pg_proc w
+  on w.proname = 'name_plain_spaces'
+ and w.pronamespace = 'public'::regnamespace;

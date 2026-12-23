@@ -16,24 +16,13 @@
 // jamo apart ("지민", "지빈") are two children.
 // src/scripts/test-child-name-one-rule.ts runs the two on the same names.
 
-import { nameCharRanges, nameLowerLetters, nameSmallLetters } from "./childNameTable";
+import { nameCharRanges, nameSmallLetters } from "./childNameTable";
 
+// A name's exact key is written in small letters by its own module,
+// src/lib/nameSmallLetters.ts: the sign-up page's forms read that one in
+// the browser, and none of this file comes with it.
 const SMALL = nameSmallLetters();
-const LOWER = nameLowerLetters();
 
-/**
- * A name in small letters, for its exact key (normalizeParticipantName).
- * Letter by letter from the one table, so the site and the database
- * (public.name_small_letters(), migration 0019) give a name the same key:
- * toLowerCase() and a database's lower() part ways on the dotted capital I,
- * on the Greek final sigma and on letters one of them is too old to know.
- * It is toLowerCase() for every name but one with a sigma at the end of a
- * word, which reads as the sigma inside a word. Nothing is taken apart and
- * no accent comes off: "José" and "Jose" are two keys, as before.
- */
-export function nameInSmallLetters(name: string): string {
-  return Array.from(name, (letter) => (letter === "\u0130" ? "i\u0307" : LOWER.get(letter) ?? letter)).join("");
-}
 const NOT_NAME = new RegExp(
   `[^${nameCharRanges()
     .map(([first, last]) => `\\u{${first.toString(16)}}-\\u{${last.toString(16)}}`)

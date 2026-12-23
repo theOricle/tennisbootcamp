@@ -19,25 +19,35 @@
 //   7. A name's exact key is in the same small letters on both sides
 //      (normalizeParticipantName, public.name_small_letters()): the dotted
 //      capital I, the sharp s, the Greek final sigma.
+//   8. ...and in the same spaces (public.name_plain_spaces()): each of the
+//      25 characters JavaScript calls a space is one on both sides, and no
+//      other character is.
+//   9. The sign-up page's forms carry the small letters alone, not the
+//      whole table.
 //
 //   npx tsx src/scripts/test-child-name-one-rule.ts
 
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { nameInSmallLetters, sameChildName } from "../lib/childName";
+import { sameChildName } from "../lib/childName";
+import { nameInSmallLetters } from "../lib/nameSmallLetters";
 import { NAME_CHARS, NAME_LOWER, NAME_SMALL, NAME_UNICODE, nameCharRanges, nameLowerLetters, nameSmallLetters } from "../lib/childNameTable";
 import { normalizeParticipantName } from "../lib/participantInput";
 import {
+  NAME_SPACES,
   nameCharsFromUnicode,
   nameLowerFromUnicode,
   nameSmallFromUnicode,
+  nameSpaceCodes,
   sqlLowerLine,
+  sqlSpacesLine,
   sqlTableLines,
   sqlText,
   sqlVerifyLines,
   VERIFY_KEYS,
   VERIFY_NAMES,
+  VERIFY_SPACES,
 } from "./child-name-rule";
 import { npmTestRuns } from "./run-tests.mjs";
 
@@ -58,6 +68,9 @@ const ruleSql = migration.slice(migration.indexOf(START), migration.indexOf("$$;
 /** 0019's small letters for a name's exact key: it reads no table either. */
 const KEY_START = "create or replace function public.name_small_letters(";
 const keySql = migration.slice(migration.indexOf(KEY_START), migration.indexOf("$$;", migration.indexOf(KEY_START)) + 3);
+/** 0019's spaces for a name's exact key: it reads no table either. */
+const SPACES_START = "create or replace function public.name_plain_spaces(";
+const spacesSql = migration.slice(migration.indexOf(SPACES_START), migration.indexOf("$$;", migration.indexOf(SPACES_START)) + 3);
 /** 0019's claim function, and its verify block. */
 const CLAIM_START = "create or replace function public.claim_seat_holds(";
 const claimSql = migration.slice(migration.indexOf(CLAIM_START), migration.indexOf("$$;", migration.indexOf(CLAIM_START)) + 3);
@@ -283,19 +296,20 @@ async function main() {
       check("…and its small letters are that Unicode's, with the Greek final sigma read as sigma", nameSmallFromUnicode() === NAME_SMALL && small.get("ς") === "σ" && small.get("Σ") === "σ");
       check("…and so are the small letters of an exact key", nameLowerFromUnicode() === NAME_LOWER);
     } else {
-      // The table is checked against Unicode only by a Node that has the
-      // table's own version. Another Node, older or newer, knows other
-      // characters: CI runs Node 20, which has Unicode 15.1, so these checks
-      // do not run there. They run where the table is written (see
-      // src/scripts/child-name-rule.ts). Everywhere, the checks around this
-      // one hold the site and 0019 to the table as written.
-      console.log(`  - this Node has Unicode ${process.versions.unicode}; the table is ${NAME_UNICODE}'s and is checked against that version only`);
+      // The three checks above run where Node's Unicode is the table's own
+      // version (NAME_UNICODE). On any other Node, older or newer, they are
+      // skipped, and the line below is printed to say so: that Node knows
+      // other characters. Everywhere, the checks around this one hold the
+      // site and 0019 to the table as written.
+      console.log(`  - skipped: 3 checks of the table against Unicode. This Node has Unicode ${process.versions.unicode}; the table is ${NAME_UNICODE}'s, and they run only where Node's Unicode is ${NAME_UNICODE}`);
       check("the table still holds the plain letters and digits", ["a", "z", "A", "Z", "0", "9", "é", "я", "ω", "민", "田"].every(inTable) && ![" ", "-", "'", ".", "・"].some(inTable));
     }
     await db.exec(ruleSql);
     await db.exec(ruleSql);
     await db.exec(keySql);
     await db.exec(keySql);
+    await db.exec(spacesSql);
+    await db.exec(spacesSql);
     const [{ n }] = (await db.query<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'same_child_name'")).rows;
     check("the rule runs, and runs again: one function", Number(n) === 1, n);
   }
@@ -311,6 +325,21 @@ async function main() {
       );
       // Behind a bar: the driver drops a U+FEFF that starts an answer.
       out.push(...rows.map((r) => (r.small === null ? null : r.small.slice(1))));
+    }
+    return out;
+  }
+
+  /** The database's whole exact key for each name, in order: its spaces made plain, then its small letters, as the claim builds it. */
+  async function keyInDatabase(list: readonly (string | null)[]): Promise<(string | null)[]> {
+    const out: (string | null)[] = [];
+    for (let i = 0; i < list.length; i += 2000) {
+      const { rows } = await db.query<{ key: string | null }>(
+        `select '|' || public.name_small_letters(public.name_plain_spaces(p.name->>0)) as key
+           from jsonb_array_elements($1::jsonb) with ordinality as p(name, at) order by p.at`,
+        [JSON.stringify(list.slice(i, i + 2000).map((name) => [name]))]
+      );
+      // Behind a bar: the driver drops a U+FEFF that starts an answer.
+      out.push(...rows.map((r) => (r.key === null ? null : r.key.slice(1))));
     }
     return out;
   }
@@ -469,13 +498,18 @@ async function main() {
     const lines = sqlVerifyLines();
     check(
       "same_child_rule is the list, pair for pair, each with the site's answer",
-      VERIFY_NAMES.length >= 17 && verifySql.includes(`  case when s.oid is null then false else\n${lines.rule.join("\n")}\n  end `),
+      VERIFY_NAMES.length >= 28 && verifySql.includes(`  case when s.oid is null then false else\n${lines.rule.join("\n")}\n  end `),
       lines.rule.filter((line) => !verifySql.includes(line))
     );
     check(
       "exact_name_key is the list, name for name, each with the site's key",
       VERIFY_KEYS.length >= 4 && verifySql.includes(`  case when k.oid is null then false else\n${lines.keys.join("\n")}\n  end `),
       lines.keys.filter((line) => !verifySql.includes(line))
+    );
+    check(
+      "exact_name_spaces is the list, name for name, each with the site's key",
+      VERIFY_SPACES.length >= 4 && verifySql.includes(`  case when w.oid is null or k.oid is null then false else\n${lines.spaces.join("\n")}\n  end `),
+      lines.spaces.filter((line) => !verifySql.includes(line))
     );
     const got = await inDatabase(VERIFY_NAMES.map(([a, b]) => [a, b] as const));
     VERIFY_NAMES.forEach(([a, b, same], i) =>
@@ -493,6 +527,16 @@ async function main() {
         VERIFY_NAMES.some(([a, b]) => (a + b).includes("\u20d7")) &&
         VERIFY_NAMES.filter(([a, b]) => /[\u{10000}-\u{10ffff}]/u.test(a + b)).length >= 3
     );
+    const has = (a: string, b: string, same: boolean) => VERIFY_NAMES.some(([x, y, z]) => x === a && y === b && z === same);
+    check(
+      "…and the pairs added with the spaces: a no-break space and an ideographic space (one child), one accent (one child), each mark U+302A to U+302F (two children), the Hebrew geresh (one child), the iteration mark (two children)",
+      has("Ava\u00a0Reyes", "Ava Reyes", true) &&
+        VERIFY_NAMES.some(([a, b, same]) => same && !a.includes("\u3000") && b.includes("\u3000") && a === b.replace("\u3000", " ")) &&
+        has("Jos\u00e9", "Jose", true) &&
+        [0x302a, 0x302b, 0x302c, 0x302d, 0x302e, 0x302f].every((c) => has("Ava Lee", `Ava Lee${String.fromCodePoint(c)}`, false)) &&
+        VERIFY_NAMES.some(([a, b, same]) => same && a.includes("\u05f3") && b === a.replace("\u05f3", " ")) &&
+        VERIFY_NAMES.some(([a, b, same]) => !same && a.includes("\u3005") && b === a.replace("\u3005", " "))
+    );
     const small = await smallInDatabase(VERIFY_KEYS.map(([name]) => name));
     VERIFY_KEYS.forEach(([name, key], i) =>
       check(`${show(name)} has the key ${show(key)}, on the site and in the database`, normalizeParticipantName(name) === key && small[i] === key, {
@@ -500,10 +544,26 @@ async function main() {
         database: small[i] === null ? null : show(small[i]!),
       })
     );
-    const [{ rule, keys }] = (
-      await db.query<{ rule: boolean; keys: boolean }>(`select (${lines.rule.join("\n")}) as rule, (${lines.keys.join("\n")}) as keys`)
+    const spaced = await keyInDatabase(VERIFY_SPACES.map(([name]) => name));
+    VERIFY_SPACES.forEach(([name, key], i) =>
+      check(`${show(name)} has the key ${show(key)}, on the site and in the database`, normalizeParticipantName(name) === key && spaced[i] === key, {
+        site: show(normalizeParticipantName(name)),
+        database: spaced[i] === null ? null : show(spaced[i]!),
+      })
+    );
+    check(
+      "the spaces list holds a no-break space inside a name, an ideographic space, every space on the list, and characters off it",
+      VERIFY_SPACES.some(([name]) => /^\S+\u00a0\S+$/.test(name)) &&
+        VERIFY_SPACES.some(([name]) => name.includes("\u3000")) &&
+        VERIFY_SPACES.some(([name]) => nameSpaceCodes().every((c) => name.includes(String.fromCodePoint(c)))) &&
+        VERIFY_SPACES.some(([name, key]) => ["\u0085", "\u180e", "\u200b", "\u2060"].every((c) => name.includes(c) && key.includes(c)))
+    );
+    const [{ rule, keys, spaces }] = (
+      await db.query<{ rule: boolean; keys: boolean; spaces: boolean }>(
+        `select (${lines.rule.join("\n")}) as rule, (${lines.keys.join("\n")}) as keys, (${lines.spaces.join("\n")}) as spaces`
+      )
     ).rows;
-    check("the two as the file writes them: both true here", rule === true && keys === true, { rule, keys });
+    check("the three as the file writes them: all true here", rule === true && keys === true && spaces === true, { rule, keys, spaces });
     check("the verify block asks no engine its Unicode version: unicode_version() is absent before PostgreSQL 17", !/unicode_version/i.test(migration));
   }
 
@@ -518,7 +578,9 @@ async function main() {
     );
     check(
       "the claim builds a name's key with them, three times, and never with the database's own lower()",
-      claimSql.split("public.name_small_letters(regexp_replace(trim(coalesce(").length === 4 && !/\blower\s*\(\s*regexp_replace/i.test(claimSql) && (claimSql.match(/\blower\s*\(/gi) ?? []).length === (claimSql.match(/\blower\s*\(\s*trim\s*\(\s*(i\.email|en\.contact_email)\s*\)/gi) ?? []).length,
+      claimSql.split("public.name_small_letters(public.name_plain_spaces(coalesce(").length === 4 &&
+        !/\blower\s*\(\s*(regexp_replace|public\.name_plain_spaces)/i.test(claimSql) &&
+        (claimSql.match(/\blower\s*\(/gi) ?? []).length === (claimSql.match(/\blower\s*\(\s*trim\s*\(\s*(i\.email|en\.contact_email)\s*\)/gi) ?? []).length,
       null
     );
     // The same name typed two ways is one key; the site said so before, and
@@ -576,6 +638,10 @@ async function main() {
         if (nameInSmallLetters(s) !== (c === 0x3c2 ? "σ" : s.toLowerCase())) off.push(c.toString(16));
       }
       check("…and every character's, the final sigma aside", off.length === 0, off.slice(0, 10));
+    } else {
+      // The same rule as in section 1: this check runs where Node's Unicode
+      // is the table's own version, and is skipped, with this line, elsewhere.
+      console.log(`  - skipped: 1 check of every character's small letter against toLowerCase(). This Node has Unicode ${process.versions.unicode}; it runs only where Node's Unicode is ${NAME_UNICODE}`);
     }
     const [none] = await smallInDatabase([null]);
     check("no name has no key: null in the database, as lower() gave, and empty on the site", none === null && normalizeParticipantName(null) === "" && normalizeParticipantName("  ") === "");
@@ -583,9 +649,157 @@ async function main() {
     check("the names are written for 0019 in plain ASCII", sqlText("Ava") === "'Ava'" && sqlText("É'\\\u{1e900}") === "E'\\u00c9\\u0027\\u005c\\U0001e900'");
   }
 
+  console.log("\n8. A name's exact key: the same spaces on both sides");
+  {
+    const listed = new Set(nameSpaceCodes());
+    const ch = (c: number) => String.fromCodePoint(c);
+    const u = (c: number) => `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+    check(
+      "the list is the 25 the site's key is built with: U+0009 to U+000D, U+0020, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF",
+      listed.size === 25 &&
+        JSON.stringify(NAME_SPACES) === JSON.stringify([[0x9, 0xd], [0x20, 0x20], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2028], [0x2029, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000], [0xfeff, 0xfeff]]),
+      [...listed].map(u)
+    );
+    // Every character there is, on this Node: \s and trim() read the list
+    // and nothing else. A Node with another list fails here, by name.
+    const offList: string[] = [];
+    for (let c = 0; c < 0x110000; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const s = ch(c);
+      if (/\s/.test(s) !== listed.has(c) || (`${s}a${s}`.trim() === "a") !== listed.has(c)) offList.push(u(c));
+    }
+    check("JavaScript's \\s and trim() are that list, character for character, and no other", offList.length === 0, offList.slice(0, 20));
+    check(
+      "0019 carries the list, once, as written here, and asks its engine nothing: no \\s, no character class by name, no trim() of its own",
+      spacesSql.split("\n").filter((l) => l === sqlSpacesLine()).length === 1 &&
+        !/\\[sSwWdD]|\[\[:[a-z]+:\]\]|\[:[a-z]+:\]/.test(spacesSql) &&
+        (spacesSql.match(/\b(l|r|b)?trim\s*\(/gi) ?? []).length === 1 &&
+        spacesSql.includes("select btrim(regexp_replace(p_name, '[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), E'")
+    );
+    check(
+      "the claim reads a name's spaces by it, four times, and never by the database's own: no \\s, no regexp_replace, and trim() on emails alone",
+      claimSql.split("public.name_plain_spaces(coalesce(").length === 5 &&
+        !/\\s/.test(claimSql) &&
+        !/regexp_replace/i.test(claimSql) &&
+        (claimSql.match(/\btrim\s*\(/gi) ?? []).length === (claimSql.match(/\btrim\s*\(\s*(i\.email|en\.contact_email)\s*\)/gi) ?? []).length,
+      null
+    );
+    // Each one, on both sides: inside a name, a run of it, at the start and
+    // at the end, and beside a plain space.
+    const shapes = (s: string): [string, string][] => [
+      [`Ava${s}Reyes`, "ava reyes"],
+      [`Ava${s}${s}${s}Reyes`, "ava reyes"],
+      [`${s}Ava Reyes`, "ava reyes"],
+      [`Ava Reyes${s}`, "ava reyes"],
+      [`${s}${s}Ava ${s} Reyes${s}${s}`, "ava reyes"],
+      [`${s}`, ""],
+    ];
+    const eachListed = [...listed].flatMap((c) => shapes(ch(c)).map(([name, key]) => ({ c, name, key })));
+    const eachKeys = await keyInDatabase(eachListed.map((x) => x.name));
+    for (const c of listed) {
+      const mine = eachListed.map((x, i) => ({ ...x, database: eachKeys[i], site: normalizeParticipantName(x.name) })).filter((x) => x.c === c);
+      const wrong = mine.filter((x) => x.site !== x.key || x.database !== x.key);
+      check(
+        `${u(c)} is a space on the site and in the database: one space inside a name, nothing at its ends`,
+        mine.length === 6 && wrong.length === 0,
+        wrong.map((x) => ({ name: show(x.name), site: show(x.site), database: x.database === null ? null : show(x.database) }))
+      );
+    }
+    // Every other character: no space on either side. All of the first
+    // 65,536, and above them every separator, control and format character.
+    const others: number[] = [];
+    for (let c = 1; c < 0x110000; c++) {
+      if ((c >= 0xd800 && c <= 0xdfff) || listed.has(c)) continue;
+      if (c <= 0xffff || /[\p{Z}\p{Cc}\p{Cf}]/u.test(ch(c))) others.push(c);
+    }
+    const otherNames = others.map((c) => `${ch(c)}Ava${ch(c)}Reyes${ch(c)}`);
+    const otherKeys = await keyInDatabase(otherNames);
+    const otherWrong = others.filter((c, i) => {
+      const site = normalizeParticipantName(otherNames[i]);
+      return site !== otherKeys[i] || Array.from(site).length !== Array.from(nameInSmallLetters(otherNames[i])).length;
+    });
+    check(
+      `no other character is a space on either side: ${others.length} of them, each kept at the start, inside and at the end of a name`,
+      others.length > 63000 && [0x85, 0x1c, 0x1f, 0x180e, 0x200b, 0x200c, 0x200d, 0x2060, 0xad, 0xe0020].every((c) => others.includes(c)) && otherWrong.length === 0,
+      otherWrong.slice(0, 20).map(u)
+    );
+    // Generated names in every script, odd separators and any character mixed in.
+    const names: string[] = [];
+    for (const script of Object.keys(SCRIPTS)) for (const p of [...pairs(script, 400), ...pairs(script, 100, true)]) names.push(p.a, p.b);
+    for (const c of listed) for (const p of pairs("latin", 8)) names.push(p.a.split(" ").join(ch(c)), ` ${p.b}`.split(" ").join(ch(c)));
+    const got = await keyInDatabase(names);
+    const differ = names.map((n, i) => ({ n, site: normalizeParticipantName(n), database: got[i] })).filter((x) => x.site !== x.database);
+    check(
+      `${names.length} generated names: the site and the database give each the same exact key`,
+      names.length >= 10000 && got.length === names.length && differ.length === 0 && names.filter((n) => /[^\S ]/.test(n)).length > 500,
+      { differ: differ.length, first: differ.slice(0, 5).map((x) => ({ name: show(x.n), site: show(x.site), database: x.database === null ? null : show(x.database) })) }
+    );
+    const [none, empty, blank] = await keyInDatabase([null, "", " \u00a0\u3000\ufeff\t"]);
+    check("no name has no key: null in the database, as before, and a name of spaces alone is empty on both sides", none === null && empty === "" && blank === "" && normalizeParticipantName(" \u00a0\u3000\ufeff\t") === "");
+    check(
+      "a Latin name with plain spaces has the key it had: trimmed, runs of spaces one, tabs and line ends too",
+      normalizeParticipantName("  Maya \t Chen \r\n") === "maya chen" && (await keyInDatabase(["  Maya \t Chen \r\n"]))[0] === "maya chen"
+    );
+  }
+
+  console.log("\n9. The sign-up page's forms carry the small letters alone");
+  {
+    const source = (file: string) => readFileSync(join(process.cwd(), "src/lib", file), "utf8").replace(/\r\n/g, "\n");
+    const importsOf = (text: string) => [...text.matchAll(/^import\s+(?:type\s+)?([^;]+?)\s+from\s+["']([^"']+)["'];?$/gm)].map((m) => `${m[1].replace(/\s+/g, " ")} from ${m[2]}`);
+    const smallModule = source("nameSmallLetters.ts");
+    check(
+      "src/lib/nameSmallLetters.ts imports NAME_LOWER, from the file that holds it alone, and nothing else at all",
+      JSON.stringify(importsOf(smallModule)) === JSON.stringify(["{ NAME_LOWER } from ./childNameLower"]) && !/\brequire\s*\(|\bimport\s*\(/.test(smallModule),
+      importsOf(smallModule)
+    );
+    const lowerFile = source("childNameLower.ts");
+    check(
+      "src/lib/childNameLower.ts holds that one list and reads no other file: the table's other lists do not come with it",
+      importsOf(lowerFile).length === 0 &&
+        !/\brequire\s*\(|\bimport\b|\bexport\s+\*|from\s+["']/.test(lowerFile.replace(/^\s*(\/\/|\*|\/\*).*$/gm, "")) &&
+        JSON.stringify(lowerFile.match(/^export\s+\w+\s+\w+/gm)) === JSON.stringify(["export const NAME_LOWER"]) &&
+        !lowerFile.includes(NAME_CHARS.slice(0, 40)) &&
+        !lowerFile.includes(NAME_SMALL.slice(0, 40)) &&
+        lowerFile.length < NAME_LOWER.length + 2000,
+      { imports: importsOf(lowerFile), length: lowerFile.length, list: NAME_LOWER.length }
+    );
+    const tableFile = source("childNameTable.ts");
+    check(
+      "…and the table passes the same list on, with no copy of its own",
+      importsOf(tableFile).join() === "{ NAME_LOWER } from ./childNameLower" && tableFile.includes("export { NAME_LOWER };") && !tableFile.includes("export const NAME_LOWER") && !tableFile.includes(NAME_LOWER.slice(0, 40)),
+      importsOf(tableFile)
+    );
+    const input = source("participantInput.ts");
+    check(
+      "src/lib/participantInput.ts, which the sign-up page's forms read, takes the small letters from it and never reads src/lib/childName.ts or the table",
+      importsOf(input).includes("{ nameInSmallLetters } from @/lib/nameSmallLetters") && !importsOf(input).some((line) => /childName(Table)?$/.test(line)),
+      importsOf(input)
+    );
+    check("src/lib/childName.ts no longer has a second copy of it", !/nameInSmallLetters\s*\(|nameLowerLetters/.test(source("childName.ts")));
+    // The module reads NAME_LOWER itself: held to the table's own reading.
+    const lower = nameLowerLetters();
+    const off: string[] = [];
+    for (let c = 0; c < 0x110000; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const s = String.fromCodePoint(c);
+      if (nameInSmallLetters(s) !== (c === 0x130 ? "i\u0307" : lower.get(s) ?? s)) off.push(c.toString(16));
+    }
+    check("…and writes every character in the small letter the table gives it", off.length === 0 && lower.size > 1400, off.slice(0, 10));
+  }
+
   console.log("\nWiring");
   {
     check("npm test runs this file", npmTestRuns("src/scripts/test-child-name-one-rule.ts"));
+    // The checks against Unicode run where Node's Unicode is the table's,
+    // and each place that skips them prints a line saying so. The file
+    // states that rule alone: which Node a build server runs is not written
+    // here, where it goes out of date.
+    const self = readFileSync(join(process.cwd(), "src/scripts/test-child-name-one-rule.ts"), "utf8").replace(/\r\n/g, "\n");
+    // Each needle is put together here, so this check does not count itself.
+    const gates = self.split(["if (process.versions.unicode", "=== NAME_UNICODE) {"].join(" ")).length - 1;
+    const skips = self.split(["console.log(`  -", "skipped: "].join(" ")).length - 1;
+    const namesAServer = new RegExp(["CI", "runs"].join(" ") + "|" + ["Node", "\\d"].join(" ") + "|" + ["has", "Unicode", "\\d"].join(" "));
+    check("each check that needs the table's own Unicode prints a line when it is skipped, and no build server's Node is named", gates === 2 && skips === gates && !namesAServer.test(self), { gates, skips });
   }
 
   await db.close();

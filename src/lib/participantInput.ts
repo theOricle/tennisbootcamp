@@ -12,7 +12,7 @@
 // `participantId` or any other key a client might add are never read.
 
 import { ageBandIsMinor, isAgeBand, type AgeBand } from "@/lib/ageBand";
-import { nameInSmallLetters } from "@/lib/childName";
+import { nameInSmallLetters } from "@/lib/nameSmallLetters";
 
 export const RELATIONSHIPS = ["self", "child", "spouse", "other"] as const;
 export type Relationship = (typeof RELATIONSHIPS)[number];
@@ -89,7 +89,11 @@ export function newParticipantInput(
  * Trimmed, in small letters, inner whitespace collapsed: "Maya  Chen " =
  * "maya chen". Small letters come from the one table the database reads too
  * (nameInSmallLetters; backlog #133), so a seat key built here and one built
- * in migration 0019 are the same key for the same name.
+ * in migration 0019 are the same key for the same name. What counts as a
+ * space is JavaScript's own list (trim() and \s read the same one), a
+ * no-break space and an ideographic space among them. 0019 spells that list
+ * out (public.name_plain_spaces()), and
+ * src/scripts/test-child-name-one-rule.ts holds the two to it.
  */
 export function normalizeParticipantName(name: string | null | undefined): string {
   return nameInSmallLetters((name ?? "").trim()).replace(/\s+/g, " ");

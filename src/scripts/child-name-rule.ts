@@ -6,12 +6,14 @@
 // public.same_child_name() carries the same table as three lines of SQL,
 // and public.name_small_letters() carries its small letters as one, and
 // test-child-name-one-rule.ts fails when either differs from this file.
+// What a name's exact key counts as a space is here too (NAME_SPACES):
+// public.name_plain_spaces() carries it as one line.
 //
 // Not a test: the test imports it. To move the table to a newer Unicode,
 // run this file with a Node that has it:
 //   npx tsx src/scripts/child-name-rule.ts
-// then paste what it prints into src/lib/childNameTable.ts and 0019's four
-// lines, in one pull request.
+// then paste what it prints into src/lib/childNameTable.ts (NAME_LOWER into
+// src/lib/childNameLower.ts) and 0019's five lines, in one pull request.
 
 import { NAME_CHARS, NAME_LOWER, NAME_SMALL, nameCharRanges, nameLowerLetters, nameSmallLetters } from "../lib/childNameTable";
 
@@ -134,6 +136,46 @@ export function sqlLowerLine(): string {
   return `  select translate(replace(p_name, E'\\u0130', E'i\\u0307'), E'${capital}', E'${small}');`;
 }
 
+/**
+ * What a name's exact key counts as a space, first to last: the list
+ * JavaScript's trim() and \s read, which the site's key is built with
+ * (normalizeParticipantName). A tab to a carriage return, a space, a
+ * no-break space, the Ogham space, the en quad to the hair space, the line
+ * and paragraph separators, the narrow no-break space, the medium
+ * mathematical space, the ideographic space and U+FEFF. 0019 spells the
+ * list out and never asks its engine what a space is: a database's own \s
+ * and trim() know a shorter list, and a name with one of the others in it
+ * got two keys.
+ */
+export const NAME_SPACES: readonly (readonly [first: number, last: number])[] = [
+  [0x9, 0xd],
+  [0x20, 0x20],
+  [0xa0, 0xa0],
+  [0x1680, 0x1680],
+  [0x2000, 0x200a],
+  [0x2028, 0x2028],
+  [0x2029, 0x2029],
+  [0x202f, 0x202f],
+  [0x205f, 0x205f],
+  [0x3000, 0x3000],
+  [0xfeff, 0xfeff],
+];
+
+/** NAME_SPACES, one by one. */
+export function nameSpaceCodes(): number[] {
+  return NAME_SPACES.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, i) => first + i));
+}
+
+/**
+ * The line of 0019's public.name_plain_spaces() that carries the list,
+ * exactly as the file has it: every run of them to one space, then the ends
+ * trimmed of them.
+ */
+export function sqlSpacesLine(): string {
+  const cls = NAME_SPACES.map(([a, b]) => (a === b ? inRegex(a) : `${inRegex(a)}-${inRegex(b)}`)).join("");
+  return `  select btrim(regexp_replace(p_name, '[${cls}]+', ' ', 'g'), E'${nameSpaceCodes().map(inString).join("")}');`;
+}
+
 /** A text as 0019 writes one: plain ASCII, every other character by its number. */
 export function sqlText(text: string): string {
   let escaped = false;
@@ -176,6 +218,22 @@ export const VERIFY_NAMES: readonly (readonly [onFile: string, typed: string, sa
   ["\u{20bb7}\u7530 \u82b1\u5b50", "\u7530 \u82b1\u5b50", false],
   // A Han character is never an initial.
   ["\u738b \u660e", "\u738b \u660e\u534e", false],
+  // A no-break space and an ideographic space part two words, as a space does.
+  ["Ava\u00a0Reyes", "Ava Reyes", true],
+  ["\u4f50\u3005\u6728 \u82b1\u5b50", "\u4f50\u3005\u6728\u3000\u82b1\u5b50", true],
+  // One accent typed or left off is the same child.
+  ["Jos\u00e9", "Jose", true],
+  // The six marks U+302A to U+302F are each part of the name.
+  ["Ava Lee", "Ava Lee\u302a", false],
+  ["Ava Lee", "Ava Lee\u302b", false],
+  ["Ava Lee", "Ava Lee\u302c", false],
+  ["Ava Lee", "Ava Lee\u302d", false],
+  ["Ava Lee", "Ava Lee\u302e", false],
+  ["Ava Lee", "Ava Lee\u302f", false],
+  // The Hebrew geresh is no letter: it parts two words.
+  ["\u05e8\u05d5\u05ea \u05d2\u05f3\u05d5\u05e8\u05d2", "\u05e8\u05d5\u05ea \u05d2 \u05d5\u05e8\u05d2", true],
+  // The iteration mark is a letter: it parts no word.
+  ["\u4f50\u3005\u6728 \u82b1\u5b50", "\u4f50 \u6728 \u82b1\u5b50", false],
 ];
 
 /**
@@ -191,9 +249,26 @@ export const VERIFY_KEYS: readonly (readonly [name: string, small: string])[] = 
   ["\u00c9MILE", "\u00e9mile"],
 ];
 
-/** 0019's verify block: what same_child_rule and exact_name_key are made of, line for line. */
-export function sqlVerifyLines(): { rule: string[]; keys: string[] } {
+/**
+ * The names 0019's verify block puts to public.name_plain_spaces() and
+ * public.name_small_letters() together, each with the key the site gives: a
+ * no-break space inside a name; ideographic spaces around and inside one;
+ * every space on the list, each as a space; and four characters off the
+ * list (U+0085, U+180E, U+200B, U+2060), each left where it is.
+ */
+export const VERIFY_SPACES: readonly (readonly [name: string, key: string])[] = [
+  ["Ava\u00a0Reyes", "ava reyes"],
+  ["\u3000Hana\u3000\u3000TANAKA\u3000", "hana tanaka"],
+  [`${String.fromCodePoint(...nameSpaceCodes())}Ava${String.fromCodePoint(...nameSpaceCodes())}Reyes${String.fromCodePoint(...nameSpaceCodes())}`, "ava reyes"],
+  ["Ava\u0085Re\u180eyes\u200b Lee\u2060", "ava\u0085re\u180eyes\u200b lee\u2060"],
+];
+
+/** 0019's verify block: what same_child_rule, exact_name_key and exact_name_spaces are made of, line for line. */
+export function sqlVerifyLines(): { rule: string[]; keys: string[]; spaces: string[] } {
   return {
+    spaces: VERIFY_SPACES.map(
+      ([name, key], i) => `    ${i ? "and " : ""}coalesce(public.name_small_letters(public.name_plain_spaces(${sqlText(name)})) = ${sqlText(key)}, false)`
+    ),
     rule: VERIFY_NAMES.map(([onFile, typed, same], i) =>
       `    ${i ? "and " : ""}${same ? "" : "not "}coalesce(public.same_child_name(${sqlText(onFile)}, ${sqlText(typed)}), ${same ? "false" : "true"})`
     ),
@@ -217,5 +292,5 @@ if (process.argv[1]?.replace(/\\/g, "/").endsWith("src/scripts/child-name-rule.t
   const lower = nameLowerFromUnicode();
   console.log(`Unicode ${process.versions.unicode}`);
   console.log(chars === NAME_CHARS && small === NAME_SMALL && lower === NAME_LOWER ? "src/lib/childNameTable.ts is this Unicode's table." : "src/lib/childNameTable.ts differs:");
-  console.log(`\nNAME_CHARS\n${chars}\n\nNAME_SMALL\n${small}\n\nNAME_LOWER\n${lower}\n\n0019\n${sqlTableLines().join("\n")}\n${sqlLowerLine()}\n${sqlVerifyLines().rule.join("\n")}\n${sqlVerifyLines().keys.join("\n")}`);
+  console.log(`\nNAME_CHARS\n${chars}\n\nNAME_SMALL\n${small}\n\nNAME_LOWER\n${lower}\n\n0019\n${sqlTableLines().join("\n")}\n${sqlLowerLine()}\n${sqlSpacesLine()}\n${sqlVerifyLines().rule.join("\n")}\n${sqlVerifyLines().keys.join("\n")}\n${sqlVerifyLines().spaces.join("\n")}`);
 }
