@@ -16,16 +16,21 @@
 //     next.config.ts allows that belongs to no service the page names
 //     (#128: a service loaded with only a public ID, such as a pixel, reads
 //     no key, but a page can load it only from a host the policy allows).
-//     The policy is read two ways: as it is built with every setting on, and
-//     as next.config.ts is written, every https:// or wss:// address in the
-//     file, so a host behind a setting this test cannot switch on, or one
-//     added to the header after the policy is built, is read too. A scheme
-//     alone (https:, wss:) allows every host, so it belongs to no service.
-//     And the built policy is the whole policy: the function that builds it
-//     reads no setting of its own (process.env is read once, where the four
-//     settings are handed to it), and the header carries what it built with
-//     nothing added, so no source of any kind, a scheme, a bare host or *,
-//     gets in a way this test does not switch on;
+//     The policy is read two ways: as it is built in every combination of
+//     its settings, each on or off (#128: a source added only while a
+//     setting is off, a host with no scheme or wss: say, is read as surely
+//     as one added while it is on), and as next.config.ts is written, every
+//     https:// or wss:// address in the file, so a host behind a setting
+//     this test cannot switch on, or one added to the header after the
+//     policy is built, is read too. A scheme alone (https:, wss:) allows
+//     every host, so it belongs to no service. And the built policy is the
+//     whole policy: the function that builds it reads no setting of its own
+//     (process.env is read once, where the four settings are handed to it),
+//     and the header carries what it built with nothing added, so no source
+//     of any kind, a scheme, a bare host or *, gets in a way this test does
+//     not switch on. Of the header rules next.config.ts sends, only those
+//     that carry a policy are read (#128): a rule for another header passes,
+//     and a second policy fails, since this test reads only the one;
 //  4. the page stops saying a name can still reach Sentry while the scrubber
 //     (src/lib/errorScrub.ts) still says it cannot find a name in free text.
 // A new service is a new row here and a new line on the page, in one change.
@@ -116,8 +121,8 @@ function hostSources(sources: string[]): string[] {
  * Where a config file reads the build's settings (`process`, however it is
  * reached), outside the one statement that hands the four settings to the
  * policy: the lines, numbered. A setting read anywhere else, inside the
- * function that builds the policy say, can switch on a source this test's
- * EVERY_SETTING never does. The statement is blanked line for line, so the
+ * function that builds the policy say, can switch on a source none of this
+ * test's COMBINATIONS does. The statement is blanked line for line, so the
  * numbers stay the file's own.
  */
 function settingsReadElsewhere(src: string): string[] {
@@ -258,9 +263,9 @@ const POLICY_HOSTS: Record<string, string> = {
 };
 
 /**
- * Every setting the policy is built from, switched on, so it holds every host
- * it can allow. Typed Required<CspInput>: a new setting fails the type check
- * until it is switched on here.
+ * Every setting the policy is built from, switched on: each setting's "on" in
+ * COMBINATIONS below. Typed Required<CspInput>: a new setting fails the type
+ * check until it is switched on here.
  */
 const EVERY_SETTING: Required<CspInput> = {
   supabaseUrl: SUPABASE_ORIGIN,
@@ -268,6 +273,82 @@ const EVERY_SETTING: Required<CspInput> = {
   dev: true,
   vercelPreview: true,
 };
+
+/**
+ * Each setting switched off, in each way the build can hand it over where the
+ * four are handed to the policy: a value not set or set empty, and false.
+ * Typed by CspInput's keys, as EVERY_SETTING is: a new setting fails the type
+ * check until it is switched off here too.
+ */
+const SETTING_OFF: { [K in keyof CspInput]-?: CspInput[K][] } = {
+  supabaseUrl: [undefined, ""],
+  gaId: [undefined, ""],
+  dev: [false],
+  vercelPreview: [false],
+};
+
+/**
+ * Every combination of the settings, each on (as EVERY_SETTING holds it) or
+ * off (each way SETTING_OFF lists), so a source the policy adds only while a
+ * setting is off is read as surely as one it adds while a setting is on.
+ */
+function everyCombination(): CspInput[] {
+  let inputs: CspInput[] = [{}];
+  for (const key of Object.keys(EVERY_SETTING) as (keyof CspInput)[]) {
+    const values: unknown[] = [EVERY_SETTING[key], ...SETTING_OFF[key]];
+    inputs = inputs.flatMap((input) => values.map((value) => ({ ...input, [key]: value }) as CspInput));
+  }
+  return inputs;
+}
+const COMBINATIONS = everyCombination();
+
+/** A combination as each setting on or off: `supabaseUrl on, gaId off (""), dev off (false), vercelPreview on`. */
+function said(input: CspInput): string {
+  return (Object.keys(EVERY_SETTING) as (keyof CspInput)[])
+    .map((key) => (input[key] === EVERY_SETTING[key] ? `${key} on` : `${key} off (${JSON.stringify(input[key]) ?? "not set"})`))
+    .join(", ");
+}
+
+/**
+ * The sources a policy lets a page reach (hostSources), built in every one of
+ * COMBINATIONS, each with the first combination that allows it.
+ */
+function hostsInEveryCombination(build: (input: CspInput) => Record<string, string[]>): Map<string, CspInput> {
+  const hosts = new Map<string, CspInput>();
+  for (const input of COMBINATIONS) {
+    for (const host of hostSources(Object.values(build(input)).flat())) {
+      if (!hosts.has(host)) hosts.set(host, input);
+    }
+  }
+  return hosts;
+}
+
+/** A header rule as next.config.ts returns it: a path, and the headers sent there. */
+type HeaderRule = { source: string; headers: readonly { key: string; value: string }[] };
+/** A Content-Security-Policy header, or its report-only twin. */
+const isPolicyHeader = (key: string) => /^content-security-policy/i.test(key);
+
+/**
+ * What is wrong with a config's header rules, as far as the policy goes.
+ * Only the rules that carry a policy are read, so a rule that sends only
+ * other headers passes. Of those there must be one, for every path, carrying
+ * the one policy this test reads, once, enforced: a second policy, on
+ * another rule or beside the first, is one this test does not read.
+ */
+function policyRuleProblems(rules: readonly HeaderRule[], policy: string): string[] {
+  const carrying = rules.filter((rule) => rule.headers.some((h) => isPolicyHeader(h.key)));
+  if (carrying.length !== 1) {
+    return [`${carrying.length} header rules carry a policy${carrying.length ? `: ${carrying.map((r) => r.source).join(", ")}` : ""}`];
+  }
+  const [rule] = carrying;
+  const sent = rule.headers.filter((h) => isPolicyHeader(h.key));
+  const problems: string[] = [];
+  if (rule.source !== "/:path*") problems.push(`the policy is sent on ${rule.source}, not on every path`);
+  if (sent.length !== 1) problems.push(`the rule for ${rule.source} carries ${sent.length} policies`);
+  else if (sent[0].key !== "Content-Security-Policy") problems.push(`the rule for ${rule.source} sends ${sent[0].key}, not Content-Security-Policy`);
+  else if (sent[0].value !== policy) problems.push(`the rule for ${rule.source} sends a policy this test did not build`);
+  return problems;
+}
 
 /** Every source file under src/, the tests and their stubs aside. */
 function sourceFiles(dir = "src"): string[] {
@@ -339,6 +420,46 @@ console.log("The test reads a list, a policy and a file as they are");
       settingsReadElsewhere([...handOver.slice(0, 4), "  pixel: process.env.NEXT_PUBLIC_PIXEL_ID,", ...handOver.slice(4)].join("\n")).length === 5 &&
       settingsReadElsewhere(handOver.join("\n").replace("});", '}) + "; img-src *";')).length === 4
   );
+  // A policy that adds wss: and two hosts with no scheme only while a setting
+  // is off (one only while a setting is set empty): built with every setting
+  // on, it shows none of them.
+  const offOnly = (input: CspInput): Record<string, string[]> => ({
+    "default-src": ["'self'"],
+    "connect-src": ["'self'", ...(input.dev ? ["ws:"] : ["wss:"])],
+    "img-src": ["'self'", ...(input.gaId ? [] : ["pixel.example"])],
+    "font-src": ["'self'", ...(input.vercelPreview || input.supabaseUrl !== "" ? [] : ["fonts.example"])],
+  });
+  const allOn = hostSources(Object.values(offOnly(EVERY_SETTING)).flat());
+  const inEach = hostsInEveryCombination(offOnly);
+  check(
+    `a source added only while a setting is off is read: the policy is built in all ${COMBINATIONS.length} combinations of its settings, each on or off`,
+    allOn.length === 0 &&
+      ["wss:", "pixel.example", "fonts.example"].every((host) => inEach.has(host)) &&
+      inEach.get("wss:")?.dev === false &&
+      inEach.get("fonts.example")?.supabaseUrl === "" &&
+      new Set(COMBINATIONS.map(said)).size === Object.values(SETTING_OFF).reduce((n, off) => n * (1 + off.length), 1),
+    [...inEach].map(([host, input]) => `${host}: ${said(input)}`).join("; ")
+  );
+  const POLICY = "default-src 'self'";
+  const allPaths: HeaderRule = { source: "/:path*", headers: [{ key: "X-Frame-Options", value: "DENY" }, { key: "Content-Security-Policy", value: POLICY }] };
+  const cache: HeaderRule = { source: "/tier-emblem/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=86400" }] };
+  check(
+    "only the header rules that carry a policy are read: a rule for another header passes, before or after the policy's",
+    policyRuleProblems([allPaths], POLICY).length === 0 &&
+      policyRuleProblems([allPaths, cache], POLICY).length === 0 &&
+      policyRuleProblems([cache, allPaths], POLICY).length === 0
+  );
+  const second = (rules: HeaderRule[]) => policyRuleProblems(rules, POLICY).length > 0;
+  check(
+    "…and a second policy is still caught: on a rule of its own, report-only, beside the first, or in its place; so is none, or one on some paths only",
+    second([allPaths, { source: "/admin/:path*", headers: [{ key: "Content-Security-Policy", value: "default-src *" }] }]) &&
+      second([allPaths, { source: "/:path*", headers: [{ key: "Content-Security-Policy-Report-Only", value: POLICY }] }]) &&
+      second([{ ...allPaths, headers: [...allPaths.headers, { key: "content-security-policy", value: "img-src *" }] }]) &&
+      second([{ ...allPaths, headers: [{ key: "Content-Security-Policy", value: "default-src *" }] }]) &&
+      second([{ ...allPaths, headers: [{ key: "Content-Security-Policy-Report-Only", value: POLICY }] }]) &&
+      second([cache]) &&
+      second([{ ...allPaths, source: "/programs/:path*" }])
+  );
 }
 
 console.log("The privacy page lists who processes your information");
@@ -389,30 +510,32 @@ for (const key of [...credentials].sort()) {
 }
 
 console.log("Every host the security policy allows belongs to a service the page names");
-const builtHosts = new Set(hostSources(Object.values(contentSecurityPolicyDirectives(EVERY_SETTING)).flat()));
+// Built in every combination of its settings, each on or off, so a source it
+// adds only while a setting is off is read too.
+const builtHosts = hostsInEveryCombination(contentSecurityPolicyDirectives);
 check(
-  "the policy is read with every setting on: the Supabase project, analytics and Vercel's preview toolbar",
+  `the policy is read in all ${COMBINATIONS.length} combinations of its settings, each on or off: the Supabase project, analytics and Vercel's preview toolbar`,
   builtHosts.has(SUPABASE_ORIGIN) && builtHosts.has("https://www.googletagmanager.com") && builtHosts.has("https://vercel.live")
 );
-// As the file is written, too: a host behind a setting EVERY_SETTING does not
-// hold (one read from process.env inside the function, say), or one added to
-// CONTENT_SECURITY_POLICY after it is built, is in no built policy here.
+// As the file is written, too: a host behind a setting no combination here
+// switches (one read from process.env inside the function, say), or one added
+// to CONTENT_SECURITY_POLICY after it is built, is in no built policy here.
 const writtenHosts = new Set(writtenAddresses(read("next.config.ts")));
 check(
   "…and as next.config.ts is written: every https:// and wss:// address in the file",
-  [...builtHosts].filter((host) => host !== SUPABASE_ORIGIN && /^(?:https|wss):\/\//.test(host)).every((host) => writtenHosts.has(host)) &&
+  [...builtHosts.keys()].filter((host) => host !== SUPABASE_ORIGIN && /^(?:https|wss):\/\//.test(host)).every((host) => writtenHosts.has(host)) &&
     writtenHosts.has("wss://ws-us3.pusher.com") &&
     writtenHosts.has("https://*.google-analytics.com")
 );
 // The built policy is the whole policy. A scheme alone, a host with no scheme
 // or * is no address the reading above can find, so nothing may reach the
 // header but what contentSecurityPolicyDirectives returns for the four
-// settings, all of which EVERY_SETTING switches on.
+// settings, which COMBINATIONS switches on and off.
 const elsewhere = settingsReadElsewhere(read("next.config.ts"));
 check(
   "next.config.ts reads the build's settings in one place only: where the four are handed to the policy",
   elsewhere.length === 0,
-  `read elsewhere at next.config.ts line ${elsewhere.join("; line ")}. Make it a setting of CspInput, handed over with the other four, so EVERY_SETTING switches it on here`
+  `read elsewhere at next.config.ts line ${elsewhere.join("; line ")}. Make it a setting of CspInput, handed over with the other four, so COMBINATIONS switches it on and off here`
 );
 const builtLine = (input: CspInput) =>
   Object.entries(contentSecurityPolicyDirectives(input))
@@ -424,10 +547,11 @@ const thisBuild: CspInput = {
   dev: process.env.NODE_ENV === "development",
   vercelPreview: process.env.VERCEL_ENV === "preview",
 };
+const lineAdds = [...COMBINATIONS, {}].filter((input) => contentSecurityPolicy(input) !== builtLine(input));
 check(
-  "the policy's one line is its directives and nothing more, with every setting on and with none",
-  contentSecurityPolicy(EVERY_SETTING) === builtLine(EVERY_SETTING) && contentSecurityPolicy({}) === builtLine({}),
-  "contentSecurityPolicy adds to what contentSecurityPolicyDirectives returns: put the source in a directive there"
+  "the policy's one line is its directives and nothing more, in every combination of its settings and with none given",
+  lineAdds.length === 0,
+  `contentSecurityPolicy adds to what contentSecurityPolicyDirectives returns (with ${lineAdds.map(said).join("; with ")}): put the source in a directive there`
 );
 check(
   "the policy this build sends is that line for its own settings, with nothing added after it is built",
@@ -442,21 +566,23 @@ check(
 // The rules are read through a promise: the rest of the test waits for them.
 void (async () => {
 const routeHeaders = (await nextConfig.headers?.()) ?? [];
-const routePolicies = routeHeaders.flatMap((rule) => rule.headers.filter((h) => /^content-security-policy/i.test(h.key)));
+const ruleProblems = policyRuleProblems(routeHeaders, CONTENT_SECURITY_POLICY);
 check(
-  "…and the site's routes are sent no other: one rule, every path, that same header",
-  routeHeaders.length === 1 && routeHeaders[0].source === "/:path*" && routePolicies.length === 1 && routePolicies[0].value === CONTENT_SECURITY_POLICY,
-  "a route is sent a Content-Security-Policy of its own: this test reads only the one SECURITY_HEADERS carries"
+  "…and the site's routes are sent no other: of the header rules, the one that carries a policy is for every path and carries that same header",
+  ruleProblems.length === 0,
+  `${ruleProblems.join("; ")}. This test reads only the policy SECURITY_HEADERS carries`
 );
-for (const host of [...new Set([...builtHosts, ...writtenHosts])].sort()) {
+for (const host of [...new Set([...builtHosts.keys(), ...writtenHosts])].sort()) {
   const service = POLICY_HOSTS[host];
   const everyHost = /^[a-z][a-z0-9+.-]*:$/i.test(host);
+  const allowedWith = builtHosts.get(host);
   check(
     service ? `policy host ${host} belongs to ${service}, which the page names` : `policy host ${host} belongs to a known service`,
     Boolean(service && named(service)),
-    everyHost
+    (everyHost
       ? `${host} alone allows every host, so the page could not name who gets what: list the hosts in next.config.ts`
-      : `name the service ${host} is for on ${PAGE} and add the host to POLICY_HOSTS here`
+      : `name the service ${host} is for on ${PAGE} and add the host to POLICY_HOSTS here`) +
+      (allowedWith ? ` (the policy allows it with ${said(allowedWith)})` : "")
   );
 }
 const unnamedServices = [...new Set(Object.values(POLICY_HOSTS))].filter((service) => !named(service));

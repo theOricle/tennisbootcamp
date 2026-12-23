@@ -8,8 +8,11 @@
 // every script passed.
 //
 // First, a guard checks the runner, and stops the run if
-//   - a file named test-*.ts anywhere in the repository would not be run
-//     (node_modules, dot folders and links aside), or
+//   - a script named like a test (test-…, with any TypeScript or JavaScript
+//     extension: .ts, .tsx, .mts, .cts, .js, .jsx, .mjs or .cjs) anywhere in
+//     the repository would not be run (node_modules, dot folders and links
+//     aside). It checks that search too, on a throwaway folder holding one
+//     of each, or
 //   - the runner would pass a run in which a script fails: it runs itself on a
 //     throwaway folder holding two failing scripts and a passing one, then on
 //     the passing one alone.
@@ -22,10 +25,10 @@
 // that npm test runs it with npmTestRuns() below.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = fileURLToPath(import.meta.url);
@@ -38,6 +41,13 @@ export const NPM_TEST = "node src/scripts/run-tests.mjs";
 export const TEST_DIR = "src/scripts";
 /** A test script's file name. */
 export const TEST_PATTERN = /^test-.+\.ts$/;
+/**
+ * A script named like a test: test-, a name, then a TypeScript or JavaScript
+ * extension of any module kind, with or without JSX, in any case. Wider than
+ * TEST_PATTERN on purpose: the guard stops the run on each one the runner
+ * would leave out.
+ */
+const NAMED_LIKE_A_TEST = /^test-.+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 
 /**
  * The test scripts in a folder, sorted by name: every file there whose name
@@ -66,20 +76,34 @@ export function npmTestRuns(script) {
 }
 
 /**
- * Every file in the repository named test-*.ts, found by its name alone,
- * without TEST_DIR or TEST_PATTERN. node_modules, dot folders (.git, .next)
- * and links are left out.
- * @param {string} [dir]  a folder from the repository root; "" is the root
+ * Every script under `root` named like a test (NAMED_LIKE_A_TEST), found by
+ * its name alone, without TEST_DIR or TEST_PATTERN. node_modules, dot folders
+ * (.git, .next) and links are left out. Paths are from `root`, with forward
+ * slashes.
+ * @param {string} root  the repository root, or the throwaway folder the guard checks this search on
+ * @param {string} [dir]  a folder from `root`; "" is `root` itself
  * @returns {string[]}
  */
-function filesNamedLikeTests(dir = "") {
-  return readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((entry) => {
+function filesNamedLikeTests(root, dir = "") {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = dir ? `${dir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      return entry.name === "node_modules" || entry.name.startsWith(".") ? [] : filesNamedLikeTests(path);
+      return entry.name === "node_modules" || entry.name.startsWith(".") ? [] : filesNamedLikeTests(root, path);
     }
-    return entry.name.startsWith("test-") && entry.name.endsWith(".ts") ? [path] : [];
+    return NAMED_LIKE_A_TEST.test(entry.name) ? [path] : [];
   });
+}
+
+/**
+ * The scripts under `root` named like a test that npm test would not run
+ * there: every one but the files testScripts lists in its TEST_DIR. Paths are
+ * from `root`, with forward slashes.
+ * @param {string} [root]
+ * @returns {string[]}
+ */
+function testsNotRun(root = ROOT) {
+  const run = new Set(testScripts(join(root, TEST_DIR)).map((script) => `${TEST_DIR}/${basename(script)}`));
+  return filesNamedLikeTests(root).filter((file) => !run.has(file));
 }
 
 /**
@@ -132,11 +156,47 @@ function runSelfOn(dir) {
 function guard() {
   const problems = [];
 
-  const listed = new Set(testScripts());
-  for (const file of filesNamedLikeTests()) {
-    if (!listed.has(file)) {
-      problems.push(`${file} is named test-*.ts, but npm test runs only ${TEST_DIR}/test-*.ts. Move it there, or rename it.`);
+  for (const file of testsNotRun()) {
+    problems.push(`${file} is named like a test, but npm test runs only ${TEST_DIR}/test-*.ts, so it would never run. Make it one of those, or rename it.`);
+  }
+
+  // The search above, on a throwaway folder laid out as a repository: it
+  // reports each script named like a test that would not run, and nothing else.
+  const repo = mkdtempSync(join(tmpdir(), "run-tests-names-"));
+  try {
+    /** @type {Record<string, boolean>} each file, and whether the search reports it */
+    const layout = {
+      [`${TEST_DIR}/test-runs.ts`]: false,
+      [`${TEST_DIR}/test-jsx.tsx`]: true,
+      [`${TEST_DIR}/test-esm.mts`]: true,
+      [`${TEST_DIR}/test-commonjs.cts`]: true,
+      [`${TEST_DIR}/test-plain.js`]: true,
+      [`${TEST_DIR}/test-react.jsx`]: true,
+      [`${TEST_DIR}/test-module.mjs`]: true,
+      [`${TEST_DIR}/test-required.cjs`]: true,
+      [`${TEST_DIR}/Test-capital.ts`]: true,
+      [`${TEST_DIR}/test-upper.TS`]: true,
+      [`${TEST_DIR}/deeper/test-nested.ts`]: true,
+      ["src/lib/test-elsewhere.ts"]: true,
+      [`${TEST_DIR}/test-notes.md`]: false,
+      [`${TEST_DIR}/check-helper.ts`]: false,
+      ["node_modules/some-package/test-dependency.js"]: false,
+      [".next/test-built.js"]: false,
+    };
+    for (const path of Object.keys(layout)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), "");
     }
+    const found = testsNotRun(repo);
+    const missed = Object.keys(layout).filter((path) => layout[path] && !found.includes(path));
+    const wrong = found.filter((path) => !layout[path]);
+    if (missed.length > 0 || wrong.length > 0) {
+      problems.push(
+        `The search for scripts named like a test that npm test would not run is wrong: on a throwaway folder it missed ${missed.join(", ") || "nothing"}, and reported ${wrong.join(", ") || "nothing"} that it should not.`
+      );
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
   }
 
   const dir = mkdtempSync(join(tmpdir(), "run-tests-guard-"));
@@ -188,7 +248,7 @@ function main(args) {
       process.exitCode = 1;
       return 1;
     }
-    console.log("Guard passed: every test-*.ts file is run, and a failing script fails the run.");
+    console.log("Guard passed: every script named like a test is run, and a failing script fails the run.");
     scripts = testScripts();
   } else {
     console.error(`Unknown arguments: ${args.join(" ")}\nUsage: node ${TEST_DIR}/run-tests.mjs [--list | --dir <folder>]`);

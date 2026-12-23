@@ -9,7 +9,9 @@
 //   2. a family whose e-transfer arrived after its hold lapsed (expired, by
 //      e-transfer: the desk's "awaiting receipt", transferIsWaiting) counts
 //      as signed up in the line that says who to tell, once, and the line
-//      shows when that is the group's only record.
+//      shows when that is the group's only record. Whether the line shows
+//      is the page's gate, anySpotTaken (src/lib/savePlace.ts), tested by
+//      what it answers, record by record (backlog #131).
 // The real functions and the real route handlers, on a database held in
 // memory (./stub-seat-db) and a stand-in sign-in (./stub-admin-routes).
 // Sample data only; nothing leaves this process. Exits non-zero on any
@@ -28,7 +30,16 @@ import { transferIsWaiting } from "../lib/adminDesk";
 import { seatHeldOrPaid } from "../lib/cohortOpening";
 import { todayIso } from "../lib/cohortVisibility";
 import { CHANGE_LOCATION, TIME_PLACE_CLOSED, groupPlaceOpen, groupPlaceRefusal, timePlaceRefusal } from "../lib/placeChoices";
-import { placeSavedLine, pressSave, savePlace, saveTimePlace, whoToTell, type InviteSeat } from "../lib/savePlace";
+import {
+  anySpotTaken,
+  placeSavedLine,
+  pressSave,
+  savePlace,
+  saveTimePlace,
+  whoToTell,
+  type InviteSeat,
+  type PaymentSeat,
+} from "../lib/savePlace";
 import { CohortLocation } from "../components/admin/CohortLocation";
 import { TimeLocation } from "../components/admin/TimeLocation";
 import * as cohortRoute from "../app/api/admin/cohorts/[id]/route";
@@ -42,6 +53,9 @@ function check(name: string, ok: boolean, detail: unknown = "") {
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8").replace(/\r\n/g, "\n");
+/** Code with its comments blanked: block and JSX comments, and // to the end of a line. */
+const withoutComments = (text: string) =>
+  text.replace(/\{?\/\*[\s\S]*?\*\/\}?/g, (comment) => comment.replace(/[^\n]/g, "")).replace(/(^|\s)\/\/[^\n]*/g, "$1");
 const render = (element: ReactElement) => renderToStaticMarkup(element);
 const words = (html: string) =>
   html
@@ -356,15 +370,61 @@ async function main() {
     same(who, { signedUp: true, invited: 0 }) && seats.invites.length === 1 && seats.invites.every(transferIsWaiting),
     { who, invites: seats.invites.map((i) => [i.email, i.status, i.payment_method]) }
   );
-  const pageSrc = read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx");
   const statuses = seats.invites.map((i) => i.status ?? "");
   check(
-    "when it is the group's only record, the line shows: no seat paid or held reads it (seatHeldOrPaid), so the page's gate counts it too, and the line says to tell them",
+    "when it is the group's only record, the line shows: no seat paid or held reads it (seatHeldOrPaid), but the page's gate does (anySpotTaken, on the seats the page read), and the line says to tell them",
     seats.paidCount === 0 &&
       !seatHeldOrPaid({ inviteStatuses: statuses, enrollmentStatuses: [], sheetPaidRows: null }) &&
-      /const spotTaken =\s*paidCount > 0 \|\|\s*seatHeldOrPaid\(\{[^}]*\}\) \|\|\s*invites\.some\(transferIsWaiting\);/.test(pageSrc) &&
+      anySpotTaken(seats) &&
       placeSavedLine(cohort(), PARK, who) === `${OPEN_LINE} them yourself.`,
-    { paidCount: seats.paidCount, statuses }
+    { paidCount: seats.paidCount, statuses, taken: anySpotTaken(seats) }
+  );
+  // The gate, record by record, by what it answers.
+  const gate = (over: { paidCount?: number; invites?: InviteSeat[]; payments?: PaymentSeat[] }) =>
+    anySpotTaken({ paidCount: over.paidCount ?? 0, invites: over.invites ?? [], payments: over.payments ?? [] });
+  const asInvite = (status: string, payment_method: string | null, expires_at?: string): InviteSeat => ({ email: "a@example.com", status, payment_method, expires_at });
+  const asPayment = (status: string): PaymentSeat => ({ contactEmail: "a@example.com", status });
+  const NO_SPOT = {
+    invites: [asInvite("expired", null, LAPSED), asInvite("expired", "card", LAPSED), asInvite("declined", "etransfer")],
+    payments: ["test_paid", "refunded", "disputed", "pending"].map(asPayment),
+  };
+  const byRecord: [string, boolean][] = [
+    ["nothing on record", gate({})],
+    ["a seat paid, as the page counts it (paidCount)", gate({ paidCount: 1 })],
+    ["an invitation held", gate({ invites: [asInvite("invited", null)] })],
+    ["an invitation not yet marked expired, its hold lapsed (held, as Back to draft reads it)", gate({ invites: [asInvite("invited", null, LAPSED)] })],
+    ["an invitation paid", gate({ invites: [asInvite("paid", "etransfer")] })],
+    ["an e-transfer awaiting receipt, its hold running", gate({ invites: [asInvite("invited", "etransfer")] })],
+    ["an e-transfer awaiting receipt, its hold lapsed", gate({ invites: [asInvite("expired", "etransfer", LAPSED)] })],
+    ["a card payment paid", gate({ payments: [asPayment("paid")] })],
+    ["an invitation that lapsed", gate({ invites: [NO_SPOT.invites[0]] })],
+    ["a card checkout's invitation that lapsed", gate({ invites: [NO_SPOT.invites[1]] })],
+    ["an invitation declined", gate({ invites: [NO_SPOT.invites[2]] })],
+    ["a test payment", gate({ payments: [asPayment("test_paid")] })],
+    ["a refund", gate({ payments: [asPayment("refunded")] })],
+    ["a dispute", gate({ payments: [asPayment("disputed")] })],
+    ["a checkout never paid", gate({ payments: [asPayment("pending")] })],
+  ];
+  check(
+    "the gate takes a spot for a seat paid, an invitation held or paid, an e-transfer awaiting receipt (hold running or lapsed) and a card payment paid, and for nothing else",
+    same(byRecord.map(([, taken]) => taken), [false, true, true, true, true, true, true, true, false, false, false, false, false, false, false]),
+    byRecord
+  );
+  check(
+    "…all the records that take none take none together, and any one that takes a spot takes it beside them",
+    !gate(NO_SPOT) &&
+      gate({ ...NO_SPOT, paidCount: 1 }) &&
+      gate({ ...NO_SPOT, invites: [...NO_SPOT.invites, asInvite("expired", "etransfer", LAPSED)] }) &&
+      gate({ ...NO_SPOT, payments: [...NO_SPOT.payments, asPayment("paid")] }),
+    [gate(NO_SPOT), gate({ ...NO_SPOT, paidCount: 1 })]
+  );
+  // The page hands the gate its seats; read with its comments blanked, so a
+  // call that is only in a comment is no call.
+  const pageCode = withoutComments(read("src/app/admin/cohorts/[id]/AdminCohortDetailClient.tsx"));
+  check(
+    "the group's page takes its gate from anySpotTaken, on the seats it hands the header",
+    pageCode.includes("const spotTaken = anySpotTaken({ paidCount, invites, payments: detail.payments ?? [] });") &&
+      /<CohortLocation[\s\S]*?\sspotTaken=\{spotTaken\}\s+seats=\{\{ paidCount, invites, payments: detail\.payments \?\? \[\] \}\}/.test(pageCode)
   );
   const beside = whoToTell({
     paidCount: 0,

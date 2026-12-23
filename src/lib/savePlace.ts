@@ -6,6 +6,7 @@
 import type { Cohort } from "@/types/cohort";
 import { PLACE_TO_BE_ANNOUNCED } from "@/content/locations";
 import { transferIsWaiting } from "@/lib/adminDesk";
+import { seatHeldOrPaid } from "@/lib/cohortOpening";
 import { isCohortPublic, isCohortRenderable } from "@/lib/cohortVisibility";
 import { blockHasPrice, isBootcampBlock } from "@/lib/groupBlocks";
 import { placeSaveStep, type PlaceDraft } from "@/lib/placeChoices";
@@ -104,6 +105,32 @@ export type InviteSeat = {
 
 /** A card payment as a group's page reads it (backlog #84). */
 export type PaymentSeat = { contactEmail: string | null; status: string };
+
+/**
+ * Does anyone hold a spot in a group, or has anyone paid for one, on the
+ * records its page read? Then a place saved on it comes with the line that
+ * says who to tell (placeSavedLine, backlog #72). Any one of these is enough:
+ * a seat paid (paidCount, every paid seat, invited or not); an invitation
+ * held or paid, or a card payment paid (seatHeldOrPaid, the Back-to-draft
+ * guard's rule, on what the page reads: no Sheet rows and no live holds); an
+ * e-transfer awaiting receipt, its hold lapsed or not (transferIsWaiting, the
+ * desk's rule: backlog #130).
+ */
+export function anySpotTaken(seats: {
+  paidCount: number;
+  invites: readonly InviteSeat[];
+  payments?: readonly PaymentSeat[];
+}): boolean {
+  return (
+    seats.paidCount > 0 ||
+    seatHeldOrPaid({
+      inviteStatuses: seats.invites.map((i) => i.status),
+      enrollmentStatuses: (seats.payments ?? []).map((p) => p.status),
+      sheetPaidRows: null,
+    }) ||
+    seats.invites.some(transferIsWaiting)
+  );
+}
 
 /** Who a group's new place leaves the coach to tell: anyone signed up, and the families holding an invitation. */
 export type WhoToTell = { signedUp: boolean; invited: number };

@@ -570,7 +570,7 @@ async function main() {
   check(
     "the page shows it in its header, with the list its own read brought, and reads the group again after a save",
     /\{\/\* Header \*\/\}\s*<header>[\s\S]*<CohortLocation\s+cohort=\{cohort\}\s+places=\{placesFrom\(detail\.places\)\}\s+spotTaken=\{spotTaken\}\s+seats=\{\{ paidCount, invites, payments: detail\.payments \?\? \[\] \}\}\s+onSaved=\{refresh\}\s+\/>[\s\S]*<\/header>/.test(page) &&
-      /const spotTaken =\s*paidCount > 0 \|\|\s*seatHeldOrPaid\(\{/.test(page)
+      page.includes("const spotTaken = anySpotTaken({ paidCount, invites, payments: detail.payments ?? [] });")
   );
 
   // ── 6. The line after a save ──────────────────────────────────────────────
