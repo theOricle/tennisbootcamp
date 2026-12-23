@@ -592,6 +592,43 @@ export async function readOwnLiveHolds(input: {
 }
 
 /**
+ * When each of these invitations ends, by id (fix round 129d). A hold tied
+ * to an invitation never outlives it: a request that puts such a hold back
+ * reads the invitation's own time here and not the time its own claim gave
+ * the hold. An invitation with no time, or one that cannot be read, is left
+ * out. Never throws.
+ */
+export async function readInviteEnds(inviteIds: readonly (string | null)[]): Promise<Map<string, string>> {
+  const ends = new Map<string, string>();
+  const ids = [...new Set(inviteIds.filter((id): id is string => Boolean(id)))];
+  if (!configured() || ids.length === 0) return ends;
+  try {
+    const { data, error } = await createServiceClient().from("cohort_invites").select("id, expires_at").in("id", ids);
+    if (error) {
+      logFailure("Invitation ends read", error);
+      return ends;
+    }
+    for (const row of (data as { id: string; expires_at: string | null }[] | null) ?? []) {
+      if (row.expires_at && !Number.isNaN(new Date(row.expires_at).getTime())) ends.set(row.id, row.expires_at);
+    }
+  } catch (err) {
+    console.error("Invitation ends read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return ends;
+}
+
+/**
+ * The time a hold tied to an invitation is put back with: the earlier of
+ * the time it had before the request (when that is known) and its
+ * invitation's own end. Null when neither is known.
+ */
+export function restoredHoldEnd(priorEnd: string | null | undefined, inviteEnd: string | null | undefined): string | null {
+  const known = [priorEnd, inviteEnd].filter((t): t is string => Boolean(t) && !Number.isNaN(new Date(String(t)).getTime()));
+  if (known.length === 0) return null;
+  return known.reduce((a, b) => (new Date(b).getTime() < new Date(a).getTime() ? b : a));
+}
+
+/**
  * Give back the holds of a request that failed before they were recorded.
  * A hold the request took new is released. A hold it only renewed was the
  * family's already, from an earlier "I've sent the e-transfer": it is put
