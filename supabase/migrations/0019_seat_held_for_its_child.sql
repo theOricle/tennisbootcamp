@@ -15,15 +15,121 @@
 -- nobody (sent to the email alone) is theirs as before. A hold tied to no
 -- invitation stands for an invited spot by the same test.
 --
+-- "By the name on file" follows the sign-up page's own rule. Signed out,
+-- the page starts on the invited child's name and the family may edit it (a
+-- middle name, an initial, a hyphen, an accent, a letter of the surname),
+-- and the site takes the edited name for the invited child
+-- (sameChildName, src/lib/childName.ts). So the function does too: for a
+-- spot that names an account's player, a typed name that is that player's
+-- name typed another way is that player. With the exact name alone, a
+-- family who edited the name and had no link would be refused her last
+-- seat, which the function this replaces lets through. A spot that names a
+-- typed player is still that exact name's, as on the site.
+-- public.same_child_name() below is that rule; it is new, reads no table,
+-- and answers false if anything in it fails, so it can never stop a claim.
+--
 -- The answer's shape, the lock, the paid count, the $20 and the hold rows
 -- are as they were (0016). The rule is the one in src/lib/seatHolds.ts
 -- (planSeatClaim), and src/scripts/test-seat-claim-by-child-sql.ts holds
--- the two to the same answers.
+-- the two to the same answers, on the same rows and on the same names.
 --
 -- Nothing else changes: no table, no column, no index, no row, no policy.
 -- Safe to run more than once. Needs 0014 (the table and the function it
 -- replaces) and nothing from 0017 or 0018. Until it runs, the function
 -- counts as it did and the site works as before.
+
+-- The same child, typed another way: src/lib/childName.ts (sameChildName),
+-- word for word. Each name is read as its words, accents, capitals and
+-- punctuation aside. The first names must be the same word. Every other
+-- word of the shorter name must be in the longer one, each word of the
+-- longer used once: the same word, its initial, or (four letters and up)
+-- one letter apart. A first name alone is the same child only as another
+-- first name alone.
+create or replace function public.same_child_name(p_on_file text, p_typed text)
+returns boolean
+language plpgsql immutable set search_path = public as $$
+declare
+  v_text  text;
+  v_words text[];
+  v_a     text[];
+  v_b     text[];
+  v_short text[];
+  v_long  text[];
+  v_used  boolean[];
+  v_w     text;
+  v_o     text;
+  v_hit   integer;
+  v_at    integer;
+  n       integer;
+  s       integer;
+  l       integer;
+begin
+  for n in 1 .. 2 loop
+    v_text := coalesce(case when n = 1 then p_on_file else p_typed end, '');
+    -- Accents off (the letter and its mark apart, then the marks dropped),
+    -- small letters, and everything that is no letter or digit to a space.
+    v_text := lower(regexp_replace(normalize(v_text, NFKD), '[\u0300-\u036f]', '', 'g'));
+    v_text := regexp_replace(v_text, '[\u0080-\u00bf\u00d7\u00f7\u2000-\u2bff\u2e00-\u2e7f\u3000-\u303f]', ' ', 'g');
+    v_text := trim(regexp_replace(v_text, '[^a-z0-9\u0080-\uffff]+', ' ', 'g'));
+    v_words := case when v_text = '' then '{}'::text[] else string_to_array(v_text, ' ') end;
+    if n = 1 then v_a := v_words; else v_b := v_words; end if;
+  end loop;
+
+  if coalesce(cardinality(v_a), 0) = 0 or coalesce(cardinality(v_b), 0) = 0 then
+    return false;
+  end if;
+  if v_a[1] <> v_b[1] then
+    return false;
+  end if;
+  if cardinality(v_a) <= cardinality(v_b) then
+    v_short := v_a[2:]; v_long := v_b[2:];
+  else
+    v_short := v_b[2:]; v_long := v_a[2:];
+  end if;
+  if coalesce(cardinality(v_short), 0) = 0 then
+    return coalesce(cardinality(v_long), 0) = 0;
+  end if;
+
+  v_used := array_fill(false, array[cardinality(v_long)]);
+  for s in 1 .. cardinality(v_short) loop
+    v_w := v_short[s];
+    v_hit := 0;
+    for l in 1 .. cardinality(v_long) loop
+      continue when v_used[l];
+      v_o := v_long[l];
+      if v_o = v_w
+         or (length(v_w) = 1 and left(v_o, 1) = v_w)
+         or (length(v_o) = 1 and left(v_w, 1) = v_o) then
+        v_hit := l;
+      elsif length(v_w) >= 4 and length(v_o) >= 4 and abs(length(v_w) - length(v_o)) <= 1 then
+        -- One letter apart: one changed, added or dropped.
+        v_at := 1;
+        while v_at <= length(v_w) and v_at <= length(v_o) and substr(v_w, v_at, 1) = substr(v_o, v_at, 1) loop
+          v_at := v_at + 1;
+        end loop;
+        if (length(v_w) = length(v_o) and substr(v_w, v_at + 1) = substr(v_o, v_at + 1))
+           or (length(v_w) > length(v_o) and substr(v_w, v_at + 1) = substr(v_o, v_at))
+           or (length(v_w) < length(v_o) and substr(v_w, v_at) = substr(v_o, v_at + 1)) then
+          v_hit := l;
+        end if;
+      end if;
+      exit when v_hit > 0;
+    end loop;
+    if v_hit = 0 then
+      return false;
+    end if;
+    v_used[v_hit] := true;
+  end loop;
+  return true;
+exception when others then
+  -- A name it cannot read is no match: the claim goes on by the exact name.
+  return false;
+end;
+$$;
+
+-- Called by the server only (and by the claim function, as its owner).
+revoke execute on function public.same_child_name(text, text) from public, anon, authenticated;
+grant execute on function public.same_child_name(text, text) to service_role;
 
 create or replace function public.claim_seat_holds(
   p_cohort_id   text,
@@ -120,9 +226,11 @@ begin
     -- is the same spot (and the payer's own if either link is theirs).
     -- keys: the player it names, as a seat key names a player: the
     -- account's player by id and by the name on file, a typed player by
-    -- name. nobody: it was sent to the email alone.
+    -- name. nobody: it was sent to the email alone. pname: the name on
+    -- file of the account's player it names, for a name typed another way.
     select lower(trim(i.email)) as e,
            i.participant_id as pid,
+           max(p.full_name) filter (where i.participant_id is not null) as pname,
            min(i.invited_at) as invited_at,
            min(i.id::text) as id,
            bool_or(i.id = any (coalesce(p_invite_ids, '{}'::uuid[]))) as own_id,
@@ -150,12 +258,16 @@ begin
     into v_invited, v_own_id, v_own
     from (
       select g.own_id,
-             (g.e = p_email and (g.nobody or g.keys && p_seat_keys)) as mine
+             (g.e = p_email and (g.nobody or g.keys && p_seat_keys
+               or (g.pid is not null and exists (
+                     select 1 from unnest(p_seat_keys) as sk(k)
+                      where sk.k like 'n:%' and public.same_child_name(g.pname, substr(sk.k, 3)))))) as mine
         from spots g
        -- A live hold under the same email that is tied to no invitation (a
        -- card checkout) is that family's invited spot being paid for, when
-       -- it is for the player the spot names: it is counted as the hold,
-       -- not again as the invitation. A hold for a player no invitation
+       -- it is for the player the spot names (by a key, or by the name on
+       -- file typed another way): it is counted as the hold, not again as
+       -- the invitation. A hold for a player no invitation
        -- names stands for the email's spot that names nobody. A hold for
        -- another child stands for no spot: the invited child's stays held.
        where not exists (
@@ -164,9 +276,14 @@ begin
                   and h.invite_id is null and h.email = g.e
                   and not (h.email = p_email and h.seat_key = any (p_seat_keys))
                   and (h.seat_key = any (g.keys)
+                       or (g.pid is not null and h.seat_key like 'n:%'
+                           and public.same_child_name(g.pname, substr(h.seat_key, 3)))
                        or (g.nobody and not exists (
                              select 1 from spots s
-                              where s.e = g.e and s.pid is not null and h.seat_key = any (s.keys))))
+                              where s.e = g.e and s.pid is not null
+                                and (h.seat_key = any (s.keys)
+                                     or (h.seat_key like 'n:%'
+                                         and public.same_child_name(s.pname, substr(h.seat_key, 3)))))))
              )
        order by g.invited_at, g.id
        limit greatest(p_capacity - v_paid - v_others, 0)
@@ -236,21 +353,37 @@ grant execute on function public.claim_seat_holds(text, text, text, text[], uuid
 
 -- verify:
 -- One row. Expected: claim_function true, keeps_a_childs_spot true,
--- counts_each_paid_row true, claim_security_definer true,
--- anon_can_claim false, authenticated_can_claim false,
--- service_role_can_claim true.
+-- takes_an_edited_name true, counts_each_paid_row true,
+-- claim_security_definer true, anon_can_claim false,
+-- authenticated_can_claim false, service_role_can_claim true,
+-- same_child_function true, same_child_rule true,
+-- anon_can_compare false, authenticated_can_compare false,
+-- service_role_can_compare true.
 select
   f.oid is not null                                                              as claim_function,
   coalesce(position('g.keys && p_seat_keys' in pg_get_functiondef(f.oid)) > 0, false)
                                                                                  as keeps_a_childs_spot,
+  coalesce(position('public.same_child_name(g.pname' in pg_get_functiondef(f.oid)) > 0, false)
+                                                                                 as takes_an_edited_name,
   coalesce(position('select distinct lower(trim(en.contact_email))' in pg_get_functiondef(f.oid)) = 0
            and position('select lower(trim(en.contact_email))' in pg_get_functiondef(f.oid)) > 0, false)
                                                                                  as counts_each_paid_row,
   coalesce(f.prosecdef, false)                                                   as claim_security_definer,
   coalesce(has_function_privilege('anon', f.oid, 'execute'), false)              as anon_can_claim,
   coalesce(has_function_privilege('authenticated', f.oid, 'execute'), false)     as authenticated_can_claim,
-  coalesce(has_function_privilege('service_role', f.oid, 'execute'), false)      as service_role_can_claim
+  coalesce(has_function_privilege('service_role', f.oid, 'execute'), false)      as service_role_can_claim,
+  s.oid is not null                                                              as same_child_function,
+  case when s.oid is null then false else
+    coalesce(public.same_child_name('Ava Reyes', 'ava m. reyes-smith'), false)
+    and not coalesce(public.same_child_name('Ava Reyes', 'Ben Reyes'), true)
+  end                                                                            as same_child_rule,
+  coalesce(has_function_privilege('anon', s.oid, 'execute'), false)              as anon_can_compare,
+  coalesce(has_function_privilege('authenticated', s.oid, 'execute'), false)     as authenticated_can_compare,
+  coalesce(has_function_privilege('service_role', s.oid, 'execute'), false)      as service_role_can_compare
 from (select 1) one
 left join pg_proc f
   on f.proname = 'claim_seat_holds'
- and f.pronamespace = 'public'::regnamespace;
+ and f.pronamespace = 'public'::regnamespace
+left join pg_proc s
+  on s.proname = 'same_child_name'
+ and s.pronamespace = 'public'::regnamespace;

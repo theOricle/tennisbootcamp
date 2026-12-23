@@ -1586,19 +1586,22 @@ function firstMarkSeatName(invite: Pick<InviteRef, "player_name" | "payment_note
 }
 
 /**
- * How many other invites in this cohort, for the same address, name the same
- * player and are in one of `statuses` (backlog #108): two children with one
- * name. A read that fails counts none, which is the rule as it was.
+ * The players the same address's other invites in this cohort name, in one
+ * of `statuses`, each as a name is compared. How many of them name this
+ * invite's own player says there are two children with one name (backlog
+ * #108). And a sign-up row in one of these exact names is that player's
+ * own: it is never taken for this invite's player typed another way
+ * (backlog #129). A read that fails names none, which is the rule as it was.
  */
-async function sameNameInvites(
+async function otherSeatNames(
   cohortId: string,
   invite: InviteRef,
   seatName: string | null,
   statuses: readonly string[]
-): Promise<number> {
+): Promise<string[]> {
   const wanted = normalizeParticipantName(seatName);
   const email = normalizeEmail(invite.email);
-  if (!wanted || !email) return 0;
+  if (!wanted || !email) return [];
   try {
     const { data } = await createServiceClient()
       .from("cohort_invites")
@@ -1607,15 +1610,16 @@ async function sameNameInvites(
       .eq("email", email)
       .in("status", [...statuses]);
     const others = ((data as InviteRef[] | null) ?? []).filter((row) => row.id !== invite.id);
-    let count = 0;
+    const names: string[] = [];
     for (const row of others) {
       const player = row.participant_id ? await getParticipant(row.participant_id).catch(() => null) : null;
-      if (normalizeParticipantName(player?.full_name ?? seatNameOf(row)) === wanted) count += 1;
+      const name = normalizeParticipantName(player?.full_name ?? seatNameOf(row));
+      if (name) names.push(name);
     }
-    return count;
+    return names;
   } catch (err) {
     console.error("Same-name invites read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
-    return 0;
+    return [];
   }
 }
 
@@ -1656,6 +1660,15 @@ async function setEnrollmentRowsStatus(
     namesStored && invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
   const seatName =
     participant?.full_name ?? (from === "pending" ? firstMarkSeatName(invite) : seatNameOf(invite));
+  // Two children with one name under one email (backlog #108): this mark
+  // moves one child's rows and leaves the other's.
+  const others = namesStored
+    ? await otherSeatNames(cohortId, invite, seatName, from === "paid" ? ["paid"] : PAYABLE_STATUSES)
+    : [];
+  const everyOther =
+    namesStored && participant?.full_name
+      ? await otherSeatNames(cohortId, invite, seatName, ["invited", "paid", "declined", "expired"])
+      : [];
   const plan = inviteRowPlan({
     namesStored,
     // An invite recorded before 0014 has the player's name only in its
@@ -1663,15 +1676,21 @@ async function setEnrollmentRowsStatus(
     // (firstMarkSeatName). Never afterwards, and never on an undo.
     seatName,
     rows,
-    // Two children with one name under one email (backlog #108): this mark
-    // moves one child's rows and leaves the other's.
-    sameNameOthers: namesStored ? await sameNameInvites(cohortId, invite, seatName, from === "paid" ? ["paid"] : PAYABLE_STATUSES) : 0,
+    sameNameOthers: others.filter((name) => name === normalizeParticipantName(seatName)).length,
+    // The invite names an account's player: that child's rows, typed
+    // another way too (backlog #129). Never a row in the exact name of a
+    // player another of the email's invites names, in any state.
+    nameOnFile: Boolean((participant?.full_name ?? "").trim()),
+    otherSeatNames: everyOther,
   });
   const ids = plan.ids;
   if (ids.length === 0) return plan;
   const { error: updateError } = await supabase
     .from("enrollments")
-    .update({ status: to })
+    // Rows found as the same child typed another way take the name on file
+    // with the mark, so the row and the paid seat are one seat, counted
+    // once (as adminMatchSignup does by hand).
+    .update({ status: to, ...(plan.takeName ? { participant_name: plan.takeName } : {}) })
     .in("id", ids)
     .eq("status", from);
   if (updateError) {
@@ -1958,7 +1977,9 @@ async function settleEtransferEnrollment(
           from: ["pending", "pending_etransfer"],
           to: "paid",
           participantId,
-          ...(plan.sheet === "all" ? {} : { playerName: plan.sheet.name, limit: plan.sheet.limit }),
+          ...(plan.sheet === "all"
+            ? {}
+            : { playerName: plan.sheet.name, limit: plan.sheet.limit, sameChild: plan.sheet.sameChild }),
         });
   if (credit) {
     for (const rowNumber of rows) {
@@ -2025,7 +2046,12 @@ export async function adminMarkInviteUnpaid(
         to: "pending_etransfer",
         ...(plan.sheet === "all"
           ? {}
-          : { participantId: invite.participant_id, playerName: plan.sheet.name, limit: plan.sheet.limit }),
+          : {
+              participantId: invite.participant_id,
+              playerName: plan.sheet.name,
+              limit: plan.sheet.limit,
+              sameChild: plan.sheet.sameChild,
+            }),
       });
     }
   }

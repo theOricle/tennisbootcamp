@@ -11,12 +11,19 @@
 // seat; after it the sibling is told the seat is held, and the invited child
 // still gets it.
 //
+// An edited name (fix round 129a): 0019 reads the invited child's name typed
+// another way as the site does. Its public.same_child_name() and the code's
+// sameChildName are put the same pairs of names and must give the same
+// answer on every one; and a family with no link who edited the invited
+// child's name still gets her last seat, as 0016 gave it.
+//
 //   npx tsx src/scripts/test-seat-claim-by-child-sql.ts
 
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { planSeatClaim, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
+import { sameChildName } from "../lib/childName";
 import { npmTestRuns } from "./run-tests.mjs";
 
 let failed = 0;
@@ -208,6 +215,29 @@ async function main() {
       check("a seat held for a typed name goes to that name", typed.held === true && typed.agrees, typed);
       const again = await claim({ email: MUM, seatKeys: ["n:ava reyes"], capacity: 1 }, rule);
       check("…and a second press renews it", again.held === true && again.agrees, again);
+      // Her name edited, and no link: the same first name, a middle initial
+      // added. 0016 gives any spot under the email to the family; 0019 must
+      // know her by the edited name, or it refuses her the seat held for her.
+      for (const typedName of ["ava m. reyes", "ava reyes-smith", "ava reyess", "ava maria reyes"]) {
+        await reset([avaInvited]);
+        const editedName = await claim({ email: MUM, seatKeys: [`n:${typedName}`], capacity: 1 }, rule);
+        check(`…and typed "${typedName}", with no link: still the seat held for her`, editedName.held === true && editedName.agrees, editedName);
+      }
+      await reset([avaInvited]);
+      const eva = await claim({ email: MUM, seatKeys: ["n:eva reyes"], capacity: 1 }, rule);
+      check(
+        fixed ? "…another first name is another child: told the seat is held" : "…before 0019 another first name takes it too",
+        (fixed ? eva.held === false && eva.by === "invite" : eva.held === true) && eva.agrees,
+        eva
+      );
+      // A seat held for a typed name is that exact name's, as on the site.
+      await reset([{ id: I_TYPED, email: MUM, player_name: "Ava Reyes" }]);
+      const typedSeat = await claim({ email: MUM, seatKeys: ["n:ava m. reyes"], capacity: 1 }, rule);
+      check(
+        fixed ? "a seat held for a typed name is not an edited name's" : "before 0019 a seat held for a typed name goes to any name under the email",
+        (fixed ? typedSeat.held === false && typedSeat.by === "invite" : typedSeat.held === true) && typedSeat.agrees,
+        typedSeat
+      );
       await reset([{ id: I_TYPED, email: MUM, player_name: "Ava Reyes" }]);
       const brother = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 1 }, rule);
       check(
@@ -277,6 +307,11 @@ async function main() {
       const hers = await claim({ email: MUM, seatKeys: ["n:ava reyes"], capacity: 2 }, rule);
       const next = await claim({ email: OTHER, seatKeys: ["n:zed"], capacity: 2 }, rule);
       check("Ava's own checkout is her invited seat, counted once", hers.held === true && next.held === true && hers.agrees && next.agrees, { hers, next });
+      // Her own checkout under her name edited is her invited seat too.
+      await reset([avaInvited]);
+      const hersEdited = await claim({ email: MUM, seatKeys: ["n:ava m. reyes"], capacity: 2 }, rule);
+      const nextEdited = await claim({ email: OTHER, seatKeys: ["n:zed"], capacity: 2 }, rule);
+      check("…and so is her checkout with her name edited: counted once", hersEdited.held === true && nextEdited.held === true && hersEdited.agrees && nextEdited.agrees, { hersEdited, nextEdited });
       await reset([{ id: I_OPEN, email: MUM }]);
       const open = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 2 }, rule);
       const after = await claim({ email: OTHER, seatKeys: ["n:zed"], capacity: 2 }, rule);
@@ -297,25 +332,72 @@ async function main() {
       "its verify block reads as the file says it should",
       v.claim_function === true &&
         v.keeps_a_childs_spot === true &&
+        v.takes_an_edited_name === true &&
         v.counts_each_paid_row === true &&
         v.claim_security_definer === true &&
         v.anon_can_claim === false &&
         v.authenticated_can_claim === false &&
-        v.service_role_can_claim === true,
+        v.service_role_can_claim === true &&
+        v.same_child_function === true &&
+        v.same_child_rule === true &&
+        v.anon_can_compare === false &&
+        v.authenticated_can_compare === false &&
+        v.service_role_can_compare === true &&
+        Object.keys(v).length === 13,
       v
     );
     const body = file.split("-- verify:")[0].replace(/^\s*--.*$/gm, "");
     check(
-      "it replaces one function and nothing else: no table, column, index or policy",
-      !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate)/i.test(body) &&
-        (body.match(/create or replace function/gi) ?? []).length === 1,
+      "it replaces the claim function and adds the name rule, and nothing else: no table, column, index or policy",
+      !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate|insert\s+into|update\s+public|delete\s+from)/i.test(
+        body.split("create or replace function public.claim_seat_holds")[0]
+      ) &&
+        !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate)/i.test(body) &&
+        (body.match(/create or replace function/gi) ?? []).length === 2 &&
+        (body.match(/create or replace function public\.(claim_seat_holds|same_child_name)\(/gi) ?? []).length === 2,
       null
     );
+    const [{ n: helpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'same_child_name'");
+    check("…one name rule, not a second beside it", Number(helpers) === 1, helpers);
     const [{ n }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'claim_seat_holds'");
     check("…and leaves one claim function, not a second beside it", Number(n) === 1, n);
   }
 
   await cases("0019");
+
+  console.log("\nThe same child, typed another way: the database's rule and the code's, on the same names");
+  {
+    const names = [
+      "Ava Reyes", "ava reyes", "  Ava   Reyes ", "AVA REYES", "Ava M. Reyes", "Ava M Reyes", "Ava Marie Reyes", "Ava Maria Reyes",
+      "Ava Reyes-Smith", "ava reyes smith", "Ava Reyess", "Ava Reyez", "Ava Reye", "Ava R", "Ava R.", "Ava", "A Reyes", "A. Reyes",
+      "Eva Reyes", "Avah Reyes", "Ben Reyes", "Ava Smith", "Ava Lee", "Ava Leo", "Ava Lees", "Reyes Ava", "Ava Reyes Reyes",
+      "Zoë Reyes", "Zoe Reyes", "ZOË REYES", "Zoé Reyes", "José María Núñez", "Jose Maria Nunez", "Jose M. Nunez", "Jose Nunes",
+      "Seán O'Brien", "Sean O’Brien", "Sean OBrien", "Sean O Brien", "Sean Brien", "Anne-Marie Côté", "Anne Marie Cote", "Anne Cote",
+      "Anne M. Cote", "Mary Jane Van Der Berg", "Mary Van Berg", "Mary J. V. Berg", "Mary Berg Van", "Li Wei", "Li Wey", "Li W",
+      "Ava Reyes Jr.", "Ava Reyes 2", "Ava_Reyes", "Ava, Reyes", "Ava (Avie) Reyes", "Dr. Ava Reyes", "Ava Reyes – Smith",
+      "Ava\tReyes", "Ava Reyes!", "Avá Reyès", "Ava  M.  R.", "Ava M R", "Ava R M", "Ava Rey", "Ava Reyesa", "Ava Reys",
+      "Abcd Efgh", "Abcd Efgx", "Abcd Efg", "Abcd Efghi", "Abcd Xfgh", "Abcd Efhg", "", " ", "-", "…", "'",
+    ];
+    const answers = await rows<{ a: string; b: string; same: boolean | null }>(
+      `select a.n as a, b.n as b, public.same_child_name(a.n, b.n) as same
+         from unnest(${textArray(names)}) as a(n) cross join unnest(${textArray(names)}) as b(n)`
+    );
+    const differ = answers.filter((r) => r.same !== sameChildName(r.a, r.b)).map((r) => [r.a, r.b, r.same]);
+    check(`${answers.length} pairs of names: the two give the same answer on every one`, answers.length === names.length * names.length && differ.length === 0, differ.slice(0, 12));
+    const yes = answers.filter((r) => r.same === true && r.a !== r.b).length;
+    const no = answers.filter((r) => r.same === false).length;
+    check("…and the pairs hold many of both answers", yes > 100 && no > 1000, { yes, no });
+    const [nulls] = await rows<{ a: boolean; b: boolean; c: boolean }>(
+      "select public.same_child_name(null, 'Ava Reyes') as a, public.same_child_name('Ava Reyes', null) as b, public.same_child_name(null, null) as c"
+    );
+    check("…no name is nobody's: false, never an error", nulls.a === false && nulls.b === false && nulls.c === false && !sameChildName(null, "Ava Reyes") && !sameChildName(null, null), nulls);
+    const [may] = await rows<{ anon: boolean; authed: boolean; server: boolean }>(
+      `select has_function_privilege('anon', 'public.same_child_name(text, text)', 'execute') as anon,
+              has_function_privilege('authenticated', 'public.same_child_name(text, text)', 'execute') as authed,
+              has_function_privilege('service_role', 'public.same_child_name(text, text)', 'execute') as server`
+    );
+    check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
+  }
 
   console.log("\nThe database and the code, on the same rows");
   {
@@ -339,7 +421,7 @@ async function main() {
       ];
       return all.filter(() => rand(2) === 0);
     };
-    const keys = [AVA_KEY, "n:ava reyes", `p:${CAL}`, "n:cal reyes", "n:ben reyes", "n:dee reyes", "n:zed"];
+    const keys = [AVA_KEY, "n:ava reyes", "n:ava m. reyes", "n:ava reyess", `p:${CAL}`, "n:cal reyes", "n:cal r", "n:eva reyes", "n:ben reyes", "n:dee reyes", "n:dee r. reyes", "n:zed"];
     const claimFor = (): Claim => {
       const email = pick([MUM, MUM, GRAN, OTHER]);
       const count = 1 + rand(2);

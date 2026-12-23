@@ -90,6 +90,54 @@ export async function countLiveSeatHolds(cohortId: string): Promise<number | nul
   }
 }
 
+// ─── Which rule the seat claim counts by (backlog #129) ──────────────────────
+
+/** How long "0019 has not run" is taken as read before the database is asked again. */
+const CHILD_RULE_RECHECK_MS = 60_000;
+let childRule: { byChild: boolean; at: number } | null = null;
+
+/** Forget what was read of the claim's rule: the next read asks the database. For the tests, which change it. */
+export function forgetSeatClaimRule(): void {
+  childRule = null;
+}
+
+/**
+ * Whether the seat claim keeps a spot for its own child (migration 0019 has
+ * run). Read from the database itself: 0019 brings public.same_child_name(),
+ * so that function answering means the claim counts by child, and "no such
+ * function" means it counts as it did (0016).
+ *
+ * The pages count held seats as the claim does, so a card never shows a seat
+ * the claim then refuses. The two rules differ in one case: a hold tied to
+ * no invitation, under an invited family's email, for another child than
+ * the invited one. 0016 takes it for the invited child's spot; 0019 counts
+ * both. A sibling's e-transfer press that stopped dead between taking the
+ * seat and writing its row leaves such a hold for as long as the hold lasts
+ * (so does a sibling's card checkout, once cards hold seats). A page that
+ * counted the old way after 0019 would then show one seat more than the
+ * claim gives. So the pages ask which rule the claim has, and count by it.
+ *
+ * Any other answer (an error, no database) reads as the old rule, which is
+ * what the pages did before. Once the new rule has been seen it is kept for
+ * the life of the process (a migration is never taken back); the old one is
+ * asked about again after a minute. Never throws.
+ */
+export async function seatClaimKeepsChildSpots(): Promise<boolean> {
+  if (!configured()) return false;
+  if (childRule && (childRule.byChild || Date.now() - childRule.at < CHILD_RULE_RECHECK_MS)) return childRule.byChild;
+  let byChild = false;
+  try {
+    const supabase = createServiceClient();
+    const { data, error } = await supabase.rpc("same_child_name", { p_on_file: "a b", p_typed: "a b" });
+    byChild = !error && data === true;
+    if (error && !notSetUp(error)) logFailure("Seat claim rule read", error);
+  } catch (err) {
+    console.error("Seat claim rule read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  childRule = { byChild, at: Date.now() };
+  return byChild;
+}
+
 /**
  * What holds each group's seats, read once for a page: other people's seats
  * being paid for, the invited players' held spots, and the paid seats on the
@@ -106,6 +154,8 @@ export async function readHeldDetail(
 ): Promise<Record<string, HeldSeats> | null> {
   const holds = await readSeatHolds(cohortIds);
   if (!holds) return null;
+  // The claim's own rule for a hold tied to no invitation (seatClaimKeepsChildSpots).
+  const byChild = await seatClaimKeepsChildSpots();
   const ids = [...new Set(cohortIds.filter(Boolean))];
   type InviteRecord = OpenInvitation & { player_name?: string | null };
   let invites: InviteRecord[] = [];
@@ -126,8 +176,15 @@ export async function readHeldDetail(
       if (rowRead.error) logFailure("Paid rows read", rowRead.error);
       invites = (inviteRead.data as InviteRecord[] | null) ?? [];
       enrollments = (rowRead.data as typeof enrollments | null) ?? [];
+      // The paid seats' players by name; and, when the claim counts by
+      // child, the invited ones too: a spot is then for its player by name
+      // as well as by id.
       const players = [
-        ...new Set(invites.filter((i) => i.status === "paid" && i.participant_id).map((i) => i.participant_id as string)),
+        ...new Set(
+          invites
+            .filter((i) => (i.status === "paid" || byChild) && i.participant_id)
+            .map((i) => i.participant_id as string)
+        ),
       ];
       if (players.length > 0) {
         const { data } = await supabase.from("participants").select("id, full_name").in("id", players);
@@ -146,7 +203,14 @@ export async function readHeldDetail(
       {
         paying: heldSeats(holds, id, now, exceptIds),
         // The visitor's own holds stand for nobody's invitation here.
-        invited: invitedSpots(invites, holds, id, now, (h) => exceptIds.includes(h.id)),
+        invited: invitedSpots(
+          byChild ? invites.map((i) => ({ ...i, participant_name: names.get(i.participant_id ?? "") ?? null })) : invites,
+          holds,
+          id,
+          now,
+          (h) => exceptIds.includes(h.id),
+          byChild
+        ),
         own,
         paidOnRecord: paidSeatCount(
           invites

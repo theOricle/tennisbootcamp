@@ -109,7 +109,26 @@ export async function saveEnrollmentToSupabase(
       userId: data.userId,
       except: data.onePerChild.except,
     });
-    if (onRecord) return onRecord;
+    if (onRecord) {
+      // The record is this sign-up's now, so it keeps this sign-up's
+      // consent: when the family ticked the agreement, and the waiver they
+      // ticked. A record left by an earlier sign-up that lapsed would
+      // otherwise go on saying the old time and the old waiver version.
+      // Guarded on "pending": a record paid in the meantime is left as it
+      // is. A write that fails changes nothing else: the record is still
+      // the child's one.
+      try {
+        const { error: consentError } = await createServiceClient()
+          .from("enrollments")
+          .update({ consent_agreed_at: data.consentAgreedAt || null, waiver_version: data.waiverVersion ?? null })
+          .eq("id", onRecord)
+          .eq("status", "pending");
+        if (consentError) console.error("Consent not saved on the reused sign-up record (non-blocking):", consentError.code ?? "unknown");
+      } catch (err) {
+        console.error("Consent not saved on the reused sign-up record (non-blocking):", err instanceof Error ? err.name : typeof err);
+      }
+      return onRecord;
+    }
   }
 
   const supabase = createServiceClient();

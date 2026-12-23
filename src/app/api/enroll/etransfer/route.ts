@@ -167,6 +167,10 @@ export async function POST(req: NextRequest) {
   // The seats whose turn this press has taken (backlog #129): given back
   // when the request ends, whichever way it ends.
   let pressHoldIds: string[] = [];
+  // The seats this press recorded: their turn's row says so once the turn
+  // is given back, so a press whose read of the holds was out of date
+  // knows it.
+  const recordedHoldIds: string[] = [];
   const closeUnrecordedSeats = async () => {
     const seats = unrecordedSeats;
     unrecordedSeats = [];
@@ -638,7 +642,32 @@ export async function POST(req: NextRequest) {
           .filter((seat) => !priorHolds.some((prior) => prior.id === seat.id && prior.kind === "etransfer" && prior.invite_id))
           .map((seat) => seat.id);
         const turn = await takeEtransferPress(unrecorded);
-        if (turn.status === "mine") pressHoldIds = turn.holdIds;
+        if (turn.status === "mine") {
+          pressHoldIds = turn.holdIds;
+          if (turn.recorded.length > 0) {
+            // The holds were read before the claim, and another press
+            // recorded one of these seats after that read and gave its turn
+            // back before this press asked for it. The read is out of date:
+            // it says nothing was recorded, and on it this press would send
+            // the instructions and the coach's notice a second time. The
+            // holds are read again now the turn is this press's (nothing
+            // else can record these seats while it is), and each seat the
+            // other press recorded is taken as that press left it: a hold
+            // that was the family's before this request, as on any second
+            // press.
+            const recordedSince = (
+              await readOwnLiveHolds({
+                cohortId: cohort.id,
+                email: String(enrollmentMeta.contactEmail),
+                seatKeys: playerSeatKeys,
+              })
+            ).filter((now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id);
+            priorHolds = [...priorHolds.filter((prior) => !recordedSince.some((now) => now.id === prior.id)), ...recordedSince];
+            for (const [i, id] of holdIdByPlayer.entries()) {
+              if (id && recordedSince.some((now) => now.id === id)) newHoldIdByPlayer[i] = null;
+            }
+          }
+        }
         // No turn to wait for, or waited twice already: on as before.
         if (turn.status !== "theirs" || attempt >= 2) break;
         if (!(await etransferPressEnded(turn.holdIds))) break;
@@ -780,8 +809,6 @@ export async function POST(req: NextRequest) {
     // this one: who an account email that failed is sent again for.
     const toldBefore: { holdId: string; name: string; enrollmentId: string | null }[] = [];
     const newlyToldHoldIds: string[] = [];
-    // The seats whose account email failed before and goes again on this press.
-    const accountEmailSeats: string[] = [];
     const claimedInviteIds: string[] = [];
     // A $20 another open payment has reserved is not this transfer's to use;
     // this transfer's own earlier holds do not count against it.
@@ -836,6 +863,7 @@ export async function POST(req: NextRequest) {
           await releaseSeatHolds([holdId]);
         } else {
           keptHoldIds.push(holdId);
+          recordedHoldIds.push(holdId);
           await linkSeatHold(holdId, {
             inviteId: result.inviteId,
             expiresAt: result.inviteExpiresAt,
@@ -913,30 +941,33 @@ export async function POST(req: NextRequest) {
           // those players. Before, the button never sent it again while the
           // hold lasted. One that went leaves nothing to take, so it is
           // never sent twice.
+          //
+          // The taking and the sending are one piece of work. Next starts
+          // every `after` callback at the same time, so as two callbacks the
+          // second read "nobody newly told" before the first had taken the
+          // refusal: the refusal was taken and nothing was sent, for good.
           after(async () => {
             const owed = await takeFailedAccountEmails(toldBefore.map((told) => told.holdId));
             const again = toldBefore.filter((told) => owed.includes(told.holdId));
-            if (again.length === 0) return;
-            if (!owingPlayerNotYetTold) {
-              notice.enrollmentId = again[0].enrollmentId;
-              notice.enrolled.participantName = again[0].name || null;
+            if (again.length > 0) {
+              if (!owingPlayerNotYetTold) {
+                notice.enrollmentId = again[0].enrollmentId;
+                notice.enrolled.participantName = again[0].name || null;
+              }
+              for (const told of again) {
+                if (told.name && !notice.enrolled.playerNames.includes(told.name)) notice.enrolled.playerNames.push(told.name);
+              }
             }
-            for (const told of again) {
-              if (told.name && !notice.enrolled.playerNames.includes(told.name)) notice.enrolled.playerNames.push(told.name);
-            }
-            // If it is refused again it is kept again, against these seats.
-            accountEmailSeats.push(...again.map((told) => told.holdId));
-            // Their account email never reached them: it goes below, as
-            // for a player told for the first time.
-            owingPlayerNotYetTold = true;
-          });
-          after(async () => {
-            if (!owingPlayerNotYetTold) return;
+            // Nobody newly told, and no account email owed: nothing goes.
+            if (!owingPlayerNotYetTold && again.length === 0) return;
+            // If it is refused it is kept, against the seats newly told and
+            // the seats it was owed for.
+            const againSeats = again.map((told) => told.holdId);
             await notifyEnrollmentAccount(notice).then(
               () => clearAccountEmailFailed(newlyToldHoldIds),
               async (err) => {
                 console.error("Activation link after e-transfer intent failed (non-blocking):", err);
-                await noteAccountEmailFailed([...newlyToldHoldIds, ...accountEmailSeats]);
+                await noteAccountEmailFailed([...newlyToldHoldIds, ...againSeats]);
               }
             );
           });
@@ -1002,6 +1033,6 @@ export async function POST(req: NextRequest) {
     console.error("E-transfer enroll API error:", err);
     return NextResponse.json({ error: "Couldn't record your e-transfer." }, { status: 500 });
   } finally {
-    await giveBackEtransferPress(pressHoldIds);
+    await giveBackEtransferPress(pressHoldIds, recordedHoldIds);
   }
 }

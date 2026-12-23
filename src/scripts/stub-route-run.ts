@@ -10,7 +10,8 @@
 //                                default), with the stand-in database's reads;
 //   next/server                  the real NextRequest and NextResponse, and
 //                                an `after` that keeps its work for the test
-//                                to run (runAfter);
+//                                to run (runAfter), all of it started at
+//                                once, as Next starts it;
 //   next/cache                   revalidation that does nothing;
 //   resend                       a mail service that keeps every message it
 //                                is handed (mail.sent), can refuse one
@@ -39,11 +40,28 @@ let queued: (() => unknown)[] = [];
 export function after(work: (() => unknown) | Promise<unknown>): void {
   if (typeof work === "function") queued.push(work);
 }
-/** Run what the route left for after its answer. */
+/**
+ * Run what the route left for after its answer, as Next does: every
+ * callback is started before any is waited for (its queue has no limit on
+ * how many run at once, next/dist/server/after/after-context.js). Work that
+ * is split over two callbacks, the second reading what the first wrote
+ * after a wait, therefore fails here as it does in production. Run one
+ * after the other, as this did, that work passed its tests and lost an
+ * email on the live site.
+ */
 export async function runAfter(): Promise<void> {
   const work = queued;
   queued = [];
-  for (const step of work) await step();
+  const started = work.map((step) => {
+    try {
+      return Promise.resolve(step());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  });
+  const ended = await Promise.allSettled(started);
+  const failed = ended.find((end) => end.status === "rejected");
+  if (failed && failed.status === "rejected") throw failed.reason;
 }
 
 // ── next/cache ──

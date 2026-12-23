@@ -20,6 +20,7 @@
 // Pure and client-safe: no Supabase, Next or React import.
 
 import { normalizeParticipantName } from "@/lib/participantInput";
+import { sameChildName } from "@/lib/childName";
 
 /** How long a card checkout holds its seats, as the sign-up page says it. */
 export const CARD_HOLD_MINUTES = 30;
@@ -138,7 +139,26 @@ export type InvitedSpot = {
   keys?: string[];
   /** It names nobody: sent to the email alone. */
   open?: boolean;
+  /** The name on file of the account's player it names, when the reader joined it. */
+  nameOnFile?: string | null;
 };
+
+/**
+ * Whether a seat key is for the player an invited spot names (migration
+ * 0019): one of the spot's own keys, or, for a spot that names an account's
+ * player, a typed name that is that player's name on file typed another way
+ * (sameChildName). The sign-up gate takes an edited name for the invited
+ * child the same way (inviteServesPlayer), so the claim must too: with the
+ * exact name alone, a family who edited the invited child's name and had no
+ * link was refused her last seat. A spot that names a typed player is that
+ * exact name's, as at the gate. public.same_child_name() is the same test
+ * in the database function.
+ */
+export function spotIsFor(spot: InvitedSpot, seatKey: string): boolean {
+  if ((spot.keys ?? []).includes(seatKey)) return true;
+  if (!spot.participantId || !seatKey.startsWith("n:")) return false;
+  return sameChildName(spot.nameOnFile, seatKey.slice(2));
+}
 
 /** A name as a seat key carries it, or null for none. */
 function nameSeatKey(name: string | null | undefined): string | null {
@@ -187,7 +207,7 @@ export function invitedSpots(
     const at = i.invited_at ?? "";
     let g = groups.get(key);
     if (!g) {
-      g = { id: i.id, ids: [i.id], email, participantId: i.participant_id ?? null, invitedAt: at, keys: [], open: false };
+      g = { id: i.id, ids: [i.id], email, participantId: i.participant_id ?? null, invitedAt: at, keys: [], open: false, nameOnFile: null };
       groups.set(key, g);
     } else {
       g.ids.push(i.id);
@@ -202,6 +222,7 @@ export function invitedSpots(
       : [nameSeatKey(i.player_name)];
     for (const k of named) if (k && !(g.keys as string[]).includes(k)) (g.keys as string[]).push(k);
     if (!i.participant_id && !nameSeatKey(i.player_name)) g.open = true;
+    if (i.participant_id && !g.nameOnFile && (i.participant_name ?? "").trim()) g.nameOnFile = i.participant_name;
   }
   const byTime = (x: InvitedSpot, y: InvitedSpot) =>
     x.invitedAt === y.invitedAt ? x.id.localeCompare(y.id) : x.invitedAt.localeCompare(y.invitedAt);
@@ -212,11 +233,11 @@ export function invitedSpots(
     // that names nobody.
     const untied = live.filter((h) => !h.invite_id && !ignoreHold(h));
     const namesAPlayer = (h: SeatHold) =>
-      spots.some((s) => s.email === h.email && s.participantId && (s.keys ?? []).includes(h.seat_key));
+      spots.some((s) => s.email === h.email && s.participantId && spotIsFor(s, h.seat_key));
     return spots.filter(
       (spot) =>
         !untied.some(
-          (h) => h.email === spot.email && ((spot.keys ?? []).includes(h.seat_key) || (Boolean(spot.open) && !namesAPlayer(h)))
+          (h) => h.email === spot.email && (spotIsFor(spot, h.seat_key) || (Boolean(spot.open) && !namesAPlayer(h)))
         )
     );
   }
@@ -267,7 +288,7 @@ export function invitedSeatsAgainst(spots: readonly InvitedSpot[], room: number,
       !byLink.includes(spot) &&
       email !== "" &&
       spot.email === email &&
-      (!keys || (spot.open ?? true) || (spot.keys ?? []).some((k) => keys.includes(k)))
+      (!keys || (spot.open ?? true) || keys.some((k) => spotIsFor(spot, k)))
   );
   const emailSeats = keys
     ? Math.max(0, keys.length - byLink.length)

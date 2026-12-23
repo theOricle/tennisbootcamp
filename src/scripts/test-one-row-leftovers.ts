@@ -19,6 +19,20 @@
 //   6  an account email that failed is sent again by a later press, and one
 //      that went is never sent twice
 //
+// And the fix round's points (129a), each with the checks that fail without
+// its fix:
+//
+//   0  the stand-in database has the live claim function (0016) unless a
+//      test asks for 0019's, and sections 3 to 6 run against both
+//   4  (more) a press whose read of the holds was out of date sends nothing
+//      a second time
+//   6  (as it was) the retry is one piece of work after the response: the
+//      stand-in starts every `after` callback at once, as Next does
+//   7  the seat's turn and the failed-email record use no delete
+//   8  the coach's paid mark finds the sign-up typed with the name edited
+//   9  a pending record that is reused keeps the new consent
+//   10 the pages count held seats by the rule the claim has
+//
 // The claim function itself is run on a real Postgres in
 // test-seat-claim-by-child-sql.ts; the $20 after a paid mark and between two
 // lapsed sign-ups in test-agreement-leftovers.ts (sections 12 and 13).
@@ -27,6 +41,7 @@
 
 import "./stub-server-only";
 import {
+  createServiceClient,
   rowsOf,
   setAfterQuery,
   setAuthUsers,
@@ -38,9 +53,14 @@ import {
   setWriteFailure,
 } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
+import { WAIVER_VERSION } from "../lib/enrollServerFacts";
 import { moneyCAD } from "../lib/emailBodies";
-import { inviteServesPlayer, sameChildName } from "../lib/enrollGate";
+import { enrollmentRowsToFlip, inviteServesPlayer, sameChildName } from "../lib/enrollGate";
+import { inviteRowPlan, paidInviteOf, paidSeatCount } from "../lib/paidSeats";
+import { holdSeatsForPayment, seatsTaken } from "../lib/seatHolds";
 import { npmTestRuns } from "./run-tests.mjs";
 
 process.env.RESEND_API_KEY = "stand-in";
@@ -106,10 +126,20 @@ const avaCredit = { id: "00000000-0000-4000-9000-00000000000a", user_id: HOLDER.
 const avaInvite = (over: Record<string, unknown> = {}) => ({ id: "i-ava", cohort_id: "et", email: HOLDER.email, status: "invited", token: "t-ava", expires_at: soon(), invited_at: "2026-11-20T10:00:00.000Z", payment_method: null, payment_note: null, paid_at: null, participant_id: AVA, player_name: null, user_id: HOLDER.id, ...over });
 const activated = () => setAuthUsers([{ id: HOLDER.id, email: HOLDER.email, email_confirmed_at: "2026-10-01T00:00:00.000Z", last_sign_in_at: "2026-11-20T00:00:00.000Z", user_metadata: {} }]);
 
-function tables(over: Record<string, unknown[]> = {}) {
+/**
+ * The claim function the stand-in database has for the cases that follow:
+ * 0016's, as the live database has until migration 0019 runs, or 0019's.
+ */
+let claimRule: "0016" | "0019" = "0016";
+/** Set by main: forgets what the pages' reader last read of the claim's rule. */
+let forgetRule: () => void = () => undefined;
+
+function tables(over: Record<string, unknown[]> = {}, opts: { rule?: boolean } = {}) {
   setMigrated(true);
   setFlagsMigrated(true);
-  setSeatClaimRule("0019");
+  // `rule: false` leaves the stand-in's own default in place (section 0).
+  if (opts.rule !== false) setSeatClaimRule(claimRule);
+  forgetRule();
   setRpcGate(null);
   setTables({
     cohorts: [cohortRow()],
@@ -155,10 +185,18 @@ const invites = () => rowsOf("cohort_invites");
 const invite = (id: string) => invites().find((i) => i.id === id) as Record<string, unknown>;
 const rowNaming = (name: string) => invites().find((i) => i.player_name === name) as Record<string, unknown> | undefined;
 const liveHolds = (email: string) => rowsOf("seat_holds").filter((h) => h.email === email && h.status === "held");
-const flags = (kind?: string) => rowsOf("payment_flags").filter((f) => !kind || f.kind === kind).map((f) => [f.kind, f.ref]);
+/** The open rows: a turn a press has now, an account email still owed. A row given back or taken is closed, and stays. */
+const flags = (kind?: string) =>
+  rowsOf("payment_flags")
+    .filter((f) => (!kind || f.kind === kind) && (f.resolved_at ?? null) === null)
+    .map((f) => [f.kind, f.ref]);
 
 async function main() {
   const { POST } = await import("../app/api/enroll/etransfer/route");
+  const press = await import("../lib/etransferPress");
+  const holdsDb = await import("../lib/seatHoldsDb");
+  const actions = await import("../lib/cohortActions");
+  forgetRule = holdsDb.forgetSeatClaimRule;
   let caller = 0;
   /** One request, answered; the work the route leaves for after the response is not yet run. */
   const ask = async (body: Record<string, unknown>) => {
@@ -181,9 +219,25 @@ async function main() {
   const agreementStep = (meta: Meta, inviteToken?: string) => post({ stage: "agreement", cohortId: "et", enrollmentMeta: meta, inviteToken });
   const sentIt = (meta: Meta, inviteToken?: string) => post({ cohortId: "et", enrollmentMeta: meta, inviteToken });
 
+  // ─── 0 ─────────────────────────────────────────────────────────────────────
+  console.log("\n0. The stand-in database has the live claim function unless a test asks for 0019's");
+  {
+    // Before any test has named a rule. One seat left, held for Ava: the
+    // live function (0016) lets her brother through under the same email,
+    // 0019's refuses him. With 0019 as the stand-in's default, every route
+    // test that named no rule ran against a function the live site does
+    // not have yet.
+    setSignedIn(HOLDER);
+    tables({ cohorts: [cohortRow({ capacity_max: 1 })], participants: [ava], cohort_invites: [avaInvite()] }, { rule: false });
+    const ben = await sentIt(signup(HOLDER.email, [BEN]));
+    check("left to itself it answers as the live site does: Ben is let through (0016)", ben.status === 200 && Boolean(rowNaming("Ben Reyes")), ben);
+    check("…and it has no same_child_name(), which only 0019 brings: the pages count as they did", (await holdsDb.seatClaimKeepsChildSpots()) === false);
+  }
+
   // ─── 1 ─────────────────────────────────────────────────────────────────────
   console.log("\n1. One seat left, held for Ava: it is not her brother's");
   {
+    claimRule = "0019";
     const lastSeat = () => tables({ cohorts: [cohortRow({ capacity_max: 1 })], participants: [ava], cohort_invites: [avaInvite()] });
     setSignedIn(HOLDER);
     lastSeat();
@@ -214,10 +268,10 @@ async function main() {
   // ─── 2 ─────────────────────────────────────────────────────────────────────
   console.log("\n2. A relative sends Ben, then Ava, for the last two seats");
   for (const rule of ["0019", "0016"] as const) {
+    claimRule = rule;
     setSignedIn(null);
     const lastTwo = () => {
       tables({ cohorts: [cohortRow({ capacity_max: 2 })], participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
-      setSeatClaimRule(rule);
     };
     lastTwo();
     const sent = await sentIt(signup(GRAN, [BEN, AVA_TYPED], "Gran Reyes"), "t-ava");
@@ -234,13 +288,18 @@ async function main() {
     const three = await sentIt(signup(GRAN, [BEN, AVA_TYPED, { name: "Cy Reyes" }], "Gran Reyes"), "t-ava");
     check("three children for two seats are still refused, and nothing is recorded", three.status === 409 && invites().length === 1 && invite("i-ava").payment_method === null && liveHolds(GRAN).length === 0 && count(isInstructions) === 0, three);
     tables({ cohorts: [cohortRow({ capacity_max: 2 })], participants: [ava], cohort_invites: [avaInvite()] });
-    setSeatClaimRule(rule);
     const strangers = await sentIt(signup(GRAN, [BEN, { name: "Cy Reyes" }], "Gran Reyes"), "t-ava");
     check("two other children with Ava's link do not take the seat held for her", strangers.status === 409 && invites().length === 1 && invite("i-ava").status === "invited" && liveHolds(GRAN).length === 0, strangers);
   }
 
+  // Sections 3 to 6 run twice: against the claim function the live database
+  // has (0016), and against the one migration 0019 leaves.
+  for (const rule of ["0016", "0019"] as const) {
+  claimRule = rule;
+  console.log(`\n──── Sections 3 to 6, claim function ${rule} ────`);
+
   // ─── 3 ─────────────────────────────────────────────────────────────────────
-  console.log("\n3. Signed out, the invited child's name edited");
+  console.log(`\n3. Signed out, the invited child's name edited [${rule}]`);
   {
     check("the rule: a middle name, an initial, a hyphen, an accent or one letter of the surname is the same child", sameChildName("Ava Reyes", "Ava M. Reyes") && sameChildName("Ava Marie Reyes", "Ava Reyes") && sameChildName("Ava Reyes", "ava reyes-smith") && sameChildName("Zoë Reyes", "Zoe Reyes") && sameChildName("Ava Reyes", "Ava Reyess") && sameChildName("Ava Reyes", "Ava R"));
     check("…a different first name is another child, however alike the rest", !sameChildName("Ava Reyes", "Ben Reyes") && !sameChildName("Ava Reyes", "Eva Reyes") && !sameChildName("Ava Reyes", "Avah Reyes") && !sameChildName("Ava Reyes", "A Reyes"));
@@ -268,6 +327,19 @@ async function main() {
     const last = await sentIt(signup(GRAN, [{ name: "Ava Reyes-Smith" }], "Gran Reyes"), "t-ava");
     check("with one seat left, held for her, a relative with her link and her name edited takes it", last.status === 200 && invites().length === 1 && liveHolds(GRAN)[0]?.invite_id === "i-ava", last);
 
+    // The same with no link, under the invited email (129a point 7). The
+    // live function (0016) takes any spot under the email for the family's
+    // own, so it lets her through. 0019 keeps a spot for its child, and by
+    // the exact name alone it refused the invited child the seat held for
+    // her, once her name was edited. It now reads an edited name as the
+    // site does (sameChildName).
+    tables({ cohorts: [cohortRow({ capacity_max: 1 })], participants: [ava], cohort_invites: [avaInvite()] });
+    const noLink = await sentIt(signup(HOLDER.email, [{ name: "Ava M. Reyes" }]));
+    check("…with no link, her name edited, her family is let through as the live function lets them (0019 by the exact name refused them)", noLink.status === 200 && liveHolds(HOLDER.email).length === 1, { noLink, rows: invites().map((i) => [i.id, i.player_name, i.payment_method]) });
+    tables({ cohorts: [cohortRow({ capacity_max: 1 })], participants: [ava], cohort_invites: [avaInvite()] });
+    const eva = await sentIt(signup(HOLDER.email, [{ name: "Eva Reyes" }]));
+    check(rule === "0019" ? "…while another first name is another child, and is told the seat is held" : "…(before 0019 another first name under the email takes it, as it did)", rule === "0019" ? eva.status === 409 && invites().length === 1 : eva.status === 200, eva);
+
     // A sibling is still a sibling (backlog #121).
     invited();
     const brother = await sentIt(signup(HOLDER.email, [BEN]), "t-ava");
@@ -275,7 +347,7 @@ async function main() {
   }
 
   // ─── 4 ─────────────────────────────────────────────────────────────────────
-  console.log("\n4. Two presses at the same instant");
+  console.log(`\n4. Two presses at the same instant [${rule}]`);
   {
     /**
      * Two presses that each read "nothing recorded yet" before either takes
@@ -355,7 +427,12 @@ async function main() {
       mail.sent = [];
       const hold = rowsOf("seat_holds")[0];
       hold.invite_id = null;
-      rowsOf("payment_flags").push({ id: "f-old", kind: "etransfer_press", ref: String(hold.id), cohort_id: null, created_at: new Date(Date.now() - minutesAgo * 60 * 1000).toISOString(), resolved_at: new Date().toISOString() });
+      // The press took the turn and never gave it back: its row is still open.
+      for (const row of rowsOf("payment_flags").filter((f) => f.kind === "etransfer_press" && f.ref === String(hold.id))) {
+        row.created_at = new Date(Date.now() - minutesAgo * 60 * 1000).toISOString();
+        row.resolved_at = null;
+        row.detail = null;
+      }
       return sentIt(pat);
     };
     const later = await abandoned(10);
@@ -363,6 +440,44 @@ async function main() {
     const began = Date.now();
     const stuck = await abandoned(0);
     check("one left a moment ago is waited for, and then the press goes on as it did: never refused", stuck.status === 200 && Date.now() - began >= 3000 && invites().length === 1 && liveHolds("pat@example.com")[0]?.invite_id === invites()[0].id && count(isInstructions) === 1, { stuck, waitedMs: Date.now() - began });
+
+    // A press whose read of the holds is out of date (129a point 3). The
+    // second press reads the family's holds (none yet), and before it
+    // reaches the claim the first press runs whole: it takes the seat and
+    // its turn, records, sends, and gives the turn back. The second then
+    // claims (it renews that hold) and is handed the turn at once. On its
+    // own read nothing was recorded, so it sent the instructions and the
+    // coach's notice a second time.
+    const staleRead = async (meta: Meta, inviteToken?: string) => {
+      await agreementStep(meta, inviteToken);
+      let first: Promise<{ status: number; json: Record<string, unknown> }> | null = null;
+      setRpcGate(async () => {
+        if (first) return;
+        // The second press is at the claim, its read behind it: the first runs now, whole.
+        first = ask({ cohortId: "et", enrollmentMeta: meta, inviteToken });
+        await first;
+      });
+      const second = await ask({ cohortId: "et", enrollmentMeta: meta, inviteToken });
+      setRpcGate(null);
+      await quiet(() => runAfter());
+      return { first: await (first as unknown as Promise<{ status: number; json: Record<string, unknown> }>), second };
+    };
+    setSignedIn(null);
+    tables();
+    const late = await staleRead(pat);
+    check("a press whose read was out of date: both are answered, with the same details", late.first.status === 200 && late.second.status === 200 && details(late.first.json) === details(late.second.json), late);
+    check("…one row, one seat at that row, one pending record", invites().length === 1 && liveHolds("pat@example.com").length === 1 && liveHolds("pat@example.com")[0].invite_id === invites()[0].id && rowsOf("enrollments").length === 1, { rows: invites().length, holds: liveHolds("pat@example.com"), records: rowsOf("enrollments").length });
+    check("…and the instructions and the coach's notice once (the second press sent them again)", count(isInstructions) === 1 && count(isCoachNotice) === 1, mail.sent.map((m) => m.subject));
+    check("…with the turn given back", flags("etransfer_press").length === 0, flags());
+    // The invited child, by her link: the claim itself ties her hold to her
+    // invitation, so a hold tied to it says nothing about who recorded.
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    const lateInvited = await staleRead(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava");
+    check("the same for the invited child by her link: one row, her $20 once, each email once", lateInvited.first.status === 200 && lateInvited.second.status === 200 && invites().length === 1 && liveHolds(GRAN).length === 1 && liveHolds(GRAN)[0].credit_booking_id === avaCredit.id && count(isInstructions) === 1 && count(isCoachNotice) === 1, { answers: lateInvited, mails: mail.sent.map((m) => m.subject) });
+    // A press that fails after the other recorded leaves that record standing.
+    tables();
+    const lateTwo = await staleRead(signup("pat@example.com", [{ name: "Pat Lee" }, { name: "Quinn Lee" }], "Pat Lee"));
+    check("two children on each press: a row and a seat for each, and each email once for each", lateTwo.first.status === 200 && lateTwo.second.status === 200 && invites().length === 2 && liveHolds("pat@example.com").length === 2 && count(isInstructions) === 2 && count(isCoachNotice) === 2, { rows: invites().length, mails: mail.sent.map((m) => m.subject) });
 
     // Without the flags table (migration 0015 not run) the route goes on as before.
     tables();
@@ -374,7 +489,7 @@ async function main() {
   }
 
   // ─── 5 ─────────────────────────────────────────────────────────────────────
-  console.log("\n5. A second press saves no second pending record");
+  console.log(`\n5. A second press saves no second pending record [${rule}]`);
   {
     setSignedIn(HOLDER);
     tables({ participants: [ava] });
@@ -406,7 +521,7 @@ async function main() {
   }
 
   // ─── 6 ─────────────────────────────────────────────────────────────────────
-  console.log("\n6. An account email that failed is sent again, and never twice");
+  console.log(`\n6. An account email that failed is sent again, and never twice [${rule}]`);
   {
     setSignedIn(HOLDER);
     tables({ participants: [ava] });
@@ -422,7 +537,8 @@ async function main() {
     refuseAccountEmail();
     const first = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
     check("the first press: the instructions and the coach's notice go, and the account email is refused", first.status === 200 && count(isInstructions) === 1 && count(isCoachNotice) === 1 && refusedTimes === 1 && count(isAccountNotice) === 0, subjects());
-    check("…and the refusal is kept against the seat, with nothing about a person", flags("account_email_failed").length === 1 && rowsOf("payment_flags").filter((f) => f.kind === "account_email_failed").every((f) => f.email === null && f.player_name === null && f.cohort_id === null && f.resolved_at), flags());
+    check("…and the refusal is kept against the seat, with nothing about a person", flags("account_email_failed").length === 1 && rowsOf("payment_flags").filter((f) => f.kind === "account_email_failed").every((f) => f.email === null && f.player_name === null && f.cohort_id === null && f.detail === null), flags());
+    check("…where the coach's page never lists it: that list is read by group, and the row names none", (await (await import("../lib/paymentFlagsDb")).listOpenPaymentFlags("et")).length === 0);
     mail.refuse = null;
     const second = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
     check("a later press sends the account email again (it sent nothing for as long as the hold lasted)", second.status === 200 && count(isAccountNotice) === 1, subjects());
@@ -486,6 +602,184 @@ async function main() {
     setFlagsMigrated(true);
     check("with no flags table a failed one is not retried, as before, and the press still goes through", offAgain.status === 200 && refusedTimes === 1 && count(isAccountNotice) === 0 && count(isInstructions) === 1, subjects());
     setAuthUsers([]);
+  }
+  }
+
+  // ─── 7 ─────────────────────────────────────────────────────────────────────
+  console.log("\n7. The seat's turn and the failed-email record use no delete");
+  {
+    claimRule = "0016";
+    tables();
+    const source = readFileSync(join(process.cwd(), "src/lib/etransferPress.ts"), "utf8");
+    check("the module deletes nothing: migration 0015 grants the server select, insert and update on the table", !/\.delete\s*\(/.test(source));
+    const denied = await createServiceClient().from("payment_flags").delete().eq("kind", "etransfer_press");
+    check("…and the stand-in refuses a delete on that table, as the database would", denied.error?.code === "42501", denied.error);
+
+    const turnRows = (ref: string) => rowsOf("payment_flags").filter((f) => f.kind === "etransfer_press" && f.ref === ref);
+    const a = await press.takeEtransferPress(["h1"]);
+    const b = await press.takeEtransferPress(["h1"]);
+    check("a turn is taken by one press, and the next finds it taken", a.status === "mine" && b.status === "theirs", { a, b });
+    await press.giveBackEtransferPress(["h1"]);
+    const began = Date.now();
+    const c = await press.takeEtransferPress(["h1"]);
+    check("given back, it is taken again at once (with the delete refused it stayed taken)", c.status === "mine" && c.recorded.length === 0 && Date.now() - began < 1000 && (await press.etransferPressEnded(["h1"], { waitMs: 0 })) === false, c);
+    await press.giveBackEtransferPress(["h1"], ["h1"]);
+    check("…and given back again it is free", flags("etransfer_press").length === 0 && (await press.etransferPressEnded(["h1"], { waitMs: 0 })) === true, flags());
+    const d = await press.takeEtransferPress(["h1"]);
+    check("a press that recorded the seat says so as it gives the turn back, and the next press to take it is told", d.status === "mine" && d.recorded.includes("h1"), d);
+    await press.giveBackEtransferPress(["h1"]);
+    const e = await press.takeEtransferPress(["h1"]);
+    check("…and stays told after a press that recorded nothing", e.status === "mine" && e.recorded.includes("h1"), e);
+    await press.giveBackEtransferPress(["h1"]);
+    check("one row a seat, however often its turn is taken", turnRows("h1").length === 1, turnRows("h1").length);
+
+    const both = await Promise.all([press.takeEtransferPress(["h1"]), press.takeEtransferPress(["h1"])]);
+    check("of two presses asking at once for a turn that was given back, one gets it", both.filter((t) => t.status === "mine").length === 1 && both.filter((t) => t.status === "theirs").length === 1, both);
+    await press.giveBackEtransferPress(["h1"]);
+
+    // A press that stopped dead leaves its turn open.
+    await press.takeEtransferPress(["h2"]);
+    const soonAfter = await press.takeEtransferPress(["h2"]);
+    check("a turn a press never gave back is still taken a moment later (the press may be alive)", soonAfter.status === "theirs" && (await press.etransferPressEnded(["h2"], { waitMs: 200, stepMs: 50 })) === false, soonAfter);
+    const muchLater = await press.takeEtransferPress(["h2"], new Date(Date.now() + press.PRESS_STALE_MS + 1000));
+    check("…and once it is stale the next press takes it over, with no wait", muchLater.status === "mine", muchLater);
+    await press.giveBackEtransferPress(["h2"]);
+
+    // All or none.
+    await press.takeEtransferPress(["h3"]);
+    const some = await press.takeEtransferPress(["h4", "h3"]);
+    check("two seats, one taken by another press: neither turn is kept", some.status === "theirs" && !flags("etransfer_press").some(([, ref]) => ref === "h4"), { some, open: flags("etransfer_press") });
+
+    // The account email that failed.
+    await press.noteAccountEmailFailed(["s1"]);
+    await press.noteAccountEmailFailed(["s1"]);
+    check("a refusal is kept once for a seat", flags("account_email_failed").length === 1, flags("account_email_failed"));
+    const taken = await Promise.all([press.takeFailedAccountEmails(["s1"]), press.takeFailedAccountEmails(["s1"])]);
+    check("of two presses, one takes it (with the delete refused, neither did, and the email was never sent again)", taken.flat().length === 1 && taken.flat()[0] === "s1", taken);
+    check("…and it is then owed no more", (await press.takeFailedAccountEmails(["s1"])).length === 0 && flags("account_email_failed").length === 0);
+    await press.noteAccountEmailFailed(["s1"]);
+    check("refused again, it is owed again, on the same row", flags("account_email_failed").length === 1 && rowsOf("payment_flags").filter((f) => f.kind === "account_email_failed" && f.ref === "s1").length === 1 && (await press.takeFailedAccountEmails(["s1"])).length === 1);
+  }
+
+  // ─── 8 ─────────────────────────────────────────────────────────────────────
+  console.log("\n8. The coach's paid mark finds the sign-up typed with the name edited");
+  {
+    claimRule = "0016";
+    const paidOnRecord = () =>
+      paidSeatCount(
+        invites().map((i) => paidInviteOf(i as { email: string | null; status: string; payment_method?: string | null }, i.participant_id === AVA ? "Ava Reyes" : ((i.player_name as string | null) ?? null))),
+        rowsOf("enrollments").map((e) => ({ contact_email: (e.contact_email as string | null) ?? null, participant_name: (e.participant_name as string | null) ?? null, status: String(e.status) }))
+      );
+    const record = (name: string) => rowsOf("enrollments").find((e) => e.participant_name === name);
+    const edited = signup(HOLDER.email, [{ name: "Ava M. Reyes" }, BEN]);
+
+    setSignedIn(null);
+    tables({ cohorts: [cohortRow({ capacity_max: 3 })], participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    const sent = await sentIt(edited, "t-ava");
+    check("the sign-up: Ava's name edited on her own invitation, and her brother on a row of his own", sent.status === 200 && invite("i-ava").payment_method === "etransfer" && Boolean(record("Ava M. Reyes")) && Boolean(record("Ben Reyes")), { sent, records: rowsOf("enrollments").map((e) => [e.participant_name, e.status]) });
+    const marked = await quiet(() => actions.adminMarkInvitePaid("et", "i-ava"));
+    check("the coach marks Ava's seat paid", marked.ok === true && invite("i-ava").status === "paid", marked);
+    check("…and her sign-up record reads paid (it stayed pending: it was looked for by the exact name)", rowsOf("enrollments").filter((e) => e.status === "paid").length === 1 && record("Ava Reyes")?.status === "paid", rowsOf("enrollments").map((e) => [e.participant_name, e.status]));
+    check("…in the name on file, so the record and the seat are one seat: counted once", !record("Ava M. Reyes") && paidOnRecord() === 1, { names: rowsOf("enrollments").map((e) => e.participant_name), paid: paidOnRecord() });
+    check("…and her brother's record is not moved", record("Ben Reyes")?.status === "pending", record("Ben Reyes"));
+    // A seat marked paid a moment ago is counted by its hold too, for a
+    // minute (the claim's own rule): the minute is over here.
+    for (const hold of rowsOf("seat_holds").filter((h) => h.status === "paid")) hold.paid_at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const other = await holdSeatsForPayment(holdsDb.seatHoldStore, { cohortId: "et", email: "other@example.com", kind: "etransfer", seatKeys: ["n:zed"], capacityMax: 3, paidSeats: 0, expiresAt: new Date(Date.now() + 3600 * 1000) });
+    check("…the claim counts one paid seat too: of three seats, with Ben's held, another family gets the third", other.status === "held", other);
+    const undone = await quiet(() => actions.adminMarkInviteUnpaid("et", "i-ava"));
+    check("the mark taken back: her record is pending again, and her brother's as it was", undone.ok === true && record("Ava Reyes")?.status === "pending" && record("Ben Reyes")?.status === "pending" && paidOnRecord() === 0, rowsOf("enrollments").map((e) => [e.participant_name, e.status]));
+    const again = await quiet(() => actions.adminMarkInvitePaid("et", "i-ava"));
+    check("…and marked again: paid again, still one seat", again.ok === true && record("Ava Reyes")?.status === "paid" && paidOnRecord() === 1, rowsOf("enrollments").map((e) => [e.participant_name, e.status]));
+
+    // The rule on its own.
+    const rows = [
+      { id: "r1", participant_name: "Ava M. Reyes", created_at: "2026-12-01T10:00:00Z" },
+      { id: "r2", participant_name: "Ben Reyes", created_at: "2026-12-01T10:01:00Z" },
+    ];
+    const byFile = inviteRowPlan({ namesStored: true, seatName: "Ava Reyes", rows, nameOnFile: true });
+    check("the rule: an account's player's rows are found with the name edited, and take the name on file", JSON.stringify(byFile.ids) === '["r1"]' && byFile.takeName === "Ava Reyes" && byFile.sheet !== "all" && byFile.sheet !== "none" && byFile.sheet.name === "Ava Reyes" && Boolean(byFile.sheet.sameChild), byFile);
+    const typedSeat = inviteRowPlan({ namesStored: true, seatName: "Ava Reyes", rows });
+    check("…a seat that names a typed player is still that exact name's: no row moves", typedSeat.ids.length === 0 && typedSeat.sheet === "none", typedSeat);
+    const exactFirst = inviteRowPlan({ namesStored: true, seatName: "Ava Reyes", rows: [...rows, { id: "r3", participant_name: "ava  reyes", created_at: "2026-12-01T10:02:00Z" }], nameOnFile: true });
+    check("…a row in the exact name is the one that moves, as it was, and keeps its name", JSON.stringify(exactFirst.ids) === '["r3"]' && exactFirst.takeName === undefined, exactFirst);
+    const twoAvas = inviteRowPlan({ namesStored: true, seatName: "Ava Reyes", rows, nameOnFile: true, otherSeatNames: ["ava m. reyes"] });
+    check("…and a row in the exact name of another invite's player is that player's: it never moves", twoAvas.ids.length === 0, twoAvas);
+    check("…a sibling, or the first name alone, is never the same child", inviteRowPlan({ namesStored: true, seatName: "Ava Reyes", rows: [{ id: "r4", participant_name: "Eva Reyes" }, { id: "r5", participant_name: "Ava" }], nameOnFile: true }).ids.length === 0);
+
+    // The Sheet's rows are found the same way.
+    const snapshot = {
+      header: ["cohort_id", "contact_email", "status", "participant_name"],
+      rows: [
+        ["et", HOLDER.email, "pending_etransfer", "Ava M. Reyes"],
+        ["et", HOLDER.email, "pending_etransfer", "Ben Reyes"],
+      ],
+    };
+    const flip = { cohortId: "et", email: HOLDER.email, from: ["pending", "pending_etransfer"], playerName: "Ava Reyes" };
+    check("the Sheet: the edited name's row is found for the name on file (it was not), and the brother's is not", JSON.stringify(enrollmentRowsToFlip(snapshot, { ...flip, sameChild: { except: [] } })) === "[2]" && enrollmentRowsToFlip(snapshot, flip).length === 0);
+    check("…never a row in another invite's player's exact name", enrollmentRowsToFlip(snapshot, { ...flip, sameChild: { except: ["Ava M. Reyes"] } }).length === 0);
+    const withExact = { ...snapshot, rows: [...snapshot.rows, ["et", HOLDER.email, "pending_etransfer", "Ava Reyes"]] };
+    check("…and a row in the exact name is the one that moves, as it was", JSON.stringify(enrollmentRowsToFlip(withExact, { ...flip, sameChild: { except: [] } })) === "[4]");
+    const paidSheet = { ...snapshot, rows: [["et", HOLDER.email, "paid", "Ava M. Reyes"], ["et", HOLDER.email, "paid", "Ben Reyes"]] };
+    check("…the mark taken back finds the same row again", JSON.stringify(enrollmentRowsToFlip(paidSheet, { ...flip, from: ["paid"], sameChild: { except: [] } })) === "[2]");
+  }
+
+  // ─── 9 ─────────────────────────────────────────────────────────────────────
+  console.log("\n9. A pending record that is reused keeps the new consent");
+  {
+    claimRule = "0016";
+    setSignedIn(HOLDER);
+    tables({ participants: [ava] });
+    activated();
+    await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    const lapsed = rowsOf("enrollments")[0];
+    // An earlier sign-up that lapsed: its consent is from then, on the waiver of then.
+    lapsed.consent_agreed_at = "2026-01-05T10:00:00.000Z";
+    lapsed.waiver_version = "an-earlier-waiver";
+    for (const hold of rowsOf("seat_holds")) hold.expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+    const pressedAt = Date.now();
+    const anew = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    const kept = rowsOf("enrollments");
+    check("the new sign-up reuses the child's pending record", anew.status === 200 && kept.length === 1 && kept[0].id === lapsed.id, kept.map((e) => [e.id, e.status]));
+    check("…and the record says when the family agreed this time (it kept the earlier time)", new Date(String(kept[0].consent_agreed_at)).getTime() >= pressedAt - 1000, kept[0].consent_agreed_at);
+    check("…and the waiver they agreed to this time (it kept the earlier version)", kept[0].waiver_version === WAIVER_VERSION, kept[0].waiver_version);
+    kept[0].status = "paid";
+    kept[0].consent_agreed_at = "2026-01-05T10:00:00.000Z";
+    for (const hold of rowsOf("seat_holds")) hold.expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+    await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    check("a record that is paid is left as it is: its consent is not written over", rowsOf("enrollments").find((e) => e.id === lapsed.id)?.consent_agreed_at === "2026-01-05T10:00:00.000Z");
+    setAuthUsers([]);
+  }
+
+  // ─── 10 ────────────────────────────────────────────────────────────────────
+  console.log("\n10. The pages count held seats by the rule the claim has");
+  for (const rule of ["0016", "0019"] as const) {
+    claimRule = rule;
+    const untiedHold = (seatKey: string) => ({ id: "00000000-0000-4000-9000-0000000000b1", cohort_id: "et", email: HOLDER.email, seat_key: seatKey, kind: "etransfer", status: "held", expires_at: soon(), paid_at: null, credit_booking_id: null, invite_id: null });
+    /** What a page shows free, and whether another family's claim for one seat is then let through. */
+    const pageAndClaim = async (seatKey: string) => {
+      tables({ cohorts: [cohortRow({ capacity_max: 2 })], participants: [ava], cohort_invites: [avaInvite()], seat_holds: [untiedHold(seatKey)] });
+      const held = (await holdsDb.readHeldDetail(["et"]))?.et ?? null;
+      const taken = seatsTaken({ capacityMax: 2, paidRows: 0, held });
+      const free = Math.max(0, 2 - taken.paid - taken.paying - taken.invited);
+      const claim = await holdSeatsForPayment(holdsDb.seatHoldStore, { cohortId: "et", email: "other@example.com", kind: "etransfer", seatKeys: ["n:zed"], capacityMax: 2, paidSeats: 0, expiresAt: new Date(Date.now() + 3600 * 1000) });
+      return { free, claimed: claim.status === "held" };
+    };
+    check(`the pages read which claim function the database has [${rule}]`, (tables(), await holdsDb.seatClaimKeepsChildSpots()) === (rule === "0019"));
+    // Two seats, one held for Ava by her invitation, and a hold for her
+    // brother that is tied to no row: his e-transfer press stopped dead
+    // between taking the seat and writing his row.
+    const brother = await pageAndClaim("n:ben reyes");
+    check(
+      rule === "0019"
+        ? "a brother's hold tied to no row, after 0019: the page shows the group full, as the claim finds it (it showed a seat the claim refused)"
+        : "a brother's hold tied to no row, before 0019: the page shows one seat, and the claim gives it, as they did",
+      rule === "0019" ? brother.free === 0 && !brother.claimed : brother.free === 1 && brother.claimed,
+      brother
+    );
+    // Ava's own hold, her name edited, tied to nothing yet: it is her invited seat, counted once.
+    const herOwn = await pageAndClaim("n:ava m. reyes");
+    check(`Ava's own hold, her name edited: her invited seat, counted once by the page and by the claim [${rule}]`, herOwn.free === 1 && herOwn.claimed, herOwn);
   }
 
   // ─── wiring ────────────────────────────────────────────────────────────────
