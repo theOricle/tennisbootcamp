@@ -23,11 +23,12 @@ export type PaymentFlagKind =
   | typeof CANCELLED_NOTICE_KIND;
 
 /**
- * One $20 quoted on two agreements, both paid (backlog #132): the same
- * child's two sign-ups lapsed, each agreement had taken the same $20 off,
- * and both transfers arrived late. Each receipt reads its own agreement's
- * amount, so the $20 came off two prices though it is used once. The line
- * tells the coach, who decides; "Mark checked" clears it.
+ * One $20 that came off two paid agreements (backlog #132). Every receipt
+ * reads the amount its own written agreement states. When two agreements
+ * took the same $20 off (the same child's two sign-ups, or a brother's or
+ * sister's) and both are paid, the family has had $20 off twice for one
+ * assessment. The line tells the coach, who decides; "Mark checked" clears
+ * it.
  */
 export const CREDIT_QUOTED_TWICE_KIND = "credit_quoted_twice";
 
@@ -214,17 +215,59 @@ export function flagInviteId(flag: Pick<PaymentFlag, "kind" | "detail">): string
   return match ? match[1] : null;
 }
 
-// ─── One $20 quoted on two agreements, both paid late (backlog #132) ─────────
+// ─── One $20 that came off two paid agreements (backlog #132) ────────────────
 
-/** The once-only name of the line: the $20, and the seat marked paid second. */
-export function creditQuotedTwiceRef(bookingId: string, inviteId: string): string {
-  return `${bookingId}|${inviteId}`;
+/**
+ * The once-only name of the line: the $20, and how many other paid seats
+ * already had it off. One line for each time it is honoured again; two
+ * marks made in the same moment write the same name, and one is kept.
+ */
+export function creditQuotedTwiceRef(bookingId: string, paidBefore: number): string {
+  return `${bookingId}|${paidBefore}`;
 }
 
-/** The fact kept with the flag: the other cohort's label, when it is another cohort and the records name it. */
-export function creditQuotedTwiceDetail(otherCohortLabel: string | null): string | null {
-  const label = (otherCohortLabel ?? "").trim().slice(0, 200);
-  return label ? `cohort:${label}` : null;
+/**
+ * The other paid seat that had the same $20 off: its cohort's label when it
+ * is another cohort and the records name it, and its player when it is
+ * another child.
+ */
+export type CreditTwiceOther = { cohort: string | null; sameCohort?: boolean; player: string | null };
+
+/** The fact kept with the flag: the other seat, or null when nothing names it. */
+export function creditQuotedTwiceDetail(other: CreditTwiceOther): string | null {
+  const cohort = (other.cohort ?? "").trim().slice(0, 200);
+  const player = (other.player ?? "").trim().slice(0, 200);
+  if (!cohort && !player && !other.sameCohort) return null;
+  return JSON.stringify({
+    ...(cohort ? { cohort } : {}),
+    ...(other.sameCohort ? { sameCohort: true } : {}),
+    ...(player ? { player } : {}),
+  });
+}
+
+function creditTwiceOther(detail: string | null | undefined): CreditTwiceOther {
+  try {
+    const kept = JSON.parse(detail ?? "") as Record<string, unknown> | null;
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "") || null;
+    if (kept && typeof kept === "object") {
+      return { cohort: text(kept.cohort), sameCohort: kept.sameCohort === true, player: text(kept.player) };
+    }
+  } catch {
+    // Not a detail this kind wrote: the line says what it can without it.
+  }
+  return { cohort: null, player: null };
+}
+
+/**
+ * The words for one $20 that came off two agreements: the child, the two
+ * spots, and the coach's two choices. No amount is worked out here.
+ */
+function creditTwiceBody(who: string, other: CreditTwiceOther): string {
+  const where = other.sameCohort ? "in this cohort" : other.cohort ? `in ${other.cohort}` : "in another cohort";
+  const what = other.player
+    ? `One $20 assessment credit came off two agreements: ${who}'s spot here and ${other.player}'s spot ${where}.`
+    : `One $20 assessment credit came off two of ${who}'s agreements: this spot and the one ${where}.`;
+  return `${what} The family paid the amount each agreement stated, so the $20 has come off twice. You can honour both, or ask the family for the second $20. Nothing has been charged or refunded.`;
 }
 
 /** The heading over the flags on the group's admin page. */
@@ -256,11 +299,9 @@ export function paymentFlagLine(flag: Pick<PaymentFlag, "kind" | "player_name" |
     };
   }
   if (flag.kind === CREDIT_QUOTED_TWICE_KIND) {
-    const label = /^cohort:(.+)$/.exec(flag.detail ?? "")?.[1]?.trim() ?? "";
-    const where = label ? `this spot and the one in ${label}` : "this spot and another of this player's";
     return {
-      title: `${who}: the $20 was quoted on two agreements`,
-      body: `The same $20 assessment credit was quoted on two agreements: ${where}. Both were paid after their holds ran out, and each receipt reads the amount its agreement stated, so the $20 came off both prices. Decide whether to settle the extra $20 with the family. Nothing has been charged or refunded.`,
+      title: `${who}: the $20 came off two agreements`,
+      body: creditTwiceBody(who, creditTwiceOther(flag.detail)),
     };
   }
   return { title: `${who}: a payment needs a look`, body: flag.detail ?? "" };

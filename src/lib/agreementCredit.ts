@@ -27,12 +27,15 @@
 //     agreement that said $20 off.
 //   - An invitation with no sign-up yet has no agreement: it is weighed from
 //     what the others leave, earliest first, as before.
-//   - The same child with two such lapsed sign-ups, both paid late (backlog
-//     #132): the first payment uses the $20, and the second is still marked
-//     paid at the amount its own agreement states (agreementQuotedAgain).
-//     The $20 is used once and reserved for nobody; the coach is told that
-//     it was quoted on two agreements, and decides. Before, the second
-//     receipt read the full price against an agreement that said $20 off.
+//
+// That is the rule for a new quote, and for which payment uses the $20. The
+// amount a recorded sign-up is shown and receipted is simpler (backlog #132):
+// it is always what its own written agreement states (agreementBooking). When
+// the rule above finds no $20 for it today, because a brother's or sister's
+// pending sign-up has it or another payment has used it, the agreement's $20
+// still comes off. The $20 is then honoured a second time, and the coach is
+// told once for each time (honouredBefore), and decides. Before, such a
+// receipt read the full price against an agreement that said $20 off.
 //
 // Every child is weighed in one order, so no two are ever shown the same
 // $20. Pure: the reads are in src/lib/cohortActions.ts (inviteCredit), and
@@ -201,61 +204,50 @@ export function creditForInvite(input: {
   return null;
 }
 
-/** One of the account's paid invitations, as agreementQuotedAgain reads it. */
+
+/**
+ * The $20 a recorded sign-up's own written agreement took off, or null: the
+ * one the hold that carries its agreement names (backlog #132). Null for an
+ * invitation with no sign-up recorded, which has no agreement, and for an
+ * agreement at the full price. Whether the sign-up is pending, lapsed or
+ * released makes no difference: the agreement said what it said.
+ */
+export function agreementBooking(
+  row: Pick<CreditRow, "id" | "recorded">,
+  /** The holds tied to the row, oldest first. */
+  holds: readonly CreditHold[],
+  now: Date
+): string | null {
+  if (!row.recorded) return null;
+  return (agreementHoldOf(row.id, holds, now)?.hold.credit_booking_id ?? "").trim() || null;
+}
+
+/** A paid invitation, as honouredBefore reads it. */
 export type PaidCreditRow = {
   id: string;
-  participantId: string | null;
   paidAt: string | null;
-  expiresAt: string | null;
-  /** The $20 the row says its payment used (migration 0018), when it names one. */
+  /** The $20 the row itself says its amount took off (migration 0018), or none. */
   creditBookingId: string | null;
 };
 
 /**
- * The $20 a late payment's own agreement quoted, when the same child's
- * other lapsed sign-up, paid late too, has already used it (backlog #132).
- * Null in every other case, and it is asked only once creditForInvite has
- * found no $20 for the row.
+ * The other paid seats whose amount took the same $20 off (backlog #132):
+ * how many, and the one paid first. Null when this seat is the only one.
  *
- * All of these, read from the records:
- *   - the row's sign-up was recorded and has lapsed (it no longer shows as
- *     pending), and the hold that carries its agreement names a $20;
- *   - another paid invitation of the account is for the same player, by the
- *     player's id;
- *   - that one was marked paid after its own time had run out, so both were
- *     lapsed when the first was paid (a child paid while still pending took
- *     the $20 by the rule above, and this row then stays at the full price);
- *   - its payment used that same $20, and its own agreement named it.
- *
- * The answer is this row's own agreement's $20 and the invitation that
- * used it first. Nothing is reserved or marked used by this: the caller
- * states the amount, and tells the coach.
+ * It is read from each paid row's own record of its $20 and nothing else. A
+ * paid hold keeps the $20 it had reserved whatever its payment came to, so a
+ * hold is no proof that a payment used one. Before, a hold was read that way,
+ * and a seat paid at the full price was counted as a first use.
  */
-export function agreementQuotedAgain(input: {
-  /** The row as it stood before the mark. */
-  target: CreditRow;
+export function honouredBefore(input: {
+  inviteId: string;
+  bookingId: string;
   paid: readonly PaidCreditRow[];
-  /** The holds tied to the row or to any of `paid`, oldest first. */
-  holds: readonly CreditHold[];
-  now: Date;
-}): { bookingId: string; firstInviteId: string } | null {
-  const { target, now } = input;
-  const player = (target.participantId ?? "").trim();
-  if (!player || !target.recorded || rowIsPending(target, now)) return null;
-  const agreement = agreementHoldOf(target.id, input.holds, now);
-  const booking = agreement && !agreement.live ? (agreement.hold.credit_booking_id ?? "").trim() : "";
+}): { count: number; firstInviteId: string } | null {
+  const booking = input.bookingId.trim();
   if (!booking) return null;
-  const paidLate = (row: PaidCreditRow) =>
-    Boolean(row.paidAt && row.expiresAt) &&
-    new Date(row.paidAt as string).getTime() >= new Date(row.expiresAt as string).getTime();
-  const first = input.paid.find((row) => {
-    if (row.id === target.id || (row.participantId ?? "").trim() !== player || !paidLate(row)) return false;
-    const theirs = input.holds.filter((h) => h.invite_id === row.id);
-    const quoted = theirs.some((h) => (h.credit_booking_id ?? "").trim() === booking);
-    const used =
-      (row.creditBookingId ?? "").trim() ||
-      (theirs.find((h) => h.status === "paid" && h.credit_booking_id)?.credit_booking_id ?? "");
-    return quoted && used === booking;
-  });
-  return first ? { bookingId: booking, firstInviteId: first.id } : null;
+  const others = input.paid
+    .filter((row) => row.id !== input.inviteId && (row.creditBookingId ?? "").trim() === booking)
+    .sort((a, b) => (a.paidAt ?? "").localeCompare(b.paidAt ?? "") || a.id.localeCompare(b.id));
+  return others.length > 0 ? { count: others.length, firstInviteId: others[0].id } : null;
 }

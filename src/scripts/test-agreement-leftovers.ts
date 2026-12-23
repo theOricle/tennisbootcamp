@@ -211,12 +211,16 @@ async function main() {
     lapse("p1", true);
     const late = await signUp([1]);
     check(`after Ana's sign-up lapsed, Ben's agreement takes the $20 off`, late.step.json.dueCents === OFF, late.step.json.dueCents);
-    check(`Ana's late transfer is shown at ${moneyCAD(PRICE)}: the $20 is Ben's now`, (await shown("p1")) === PRICE && (await shown("p2")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
+    // Fix round 132a: every sign-up is shown, and receipted, the amount its
+    // own agreement states. Ana's read the price here, against an agreement
+    // that said $20 off.
+    check(`Ana's late transfer is shown at ${moneyCAD(OFF)}, as her agreement states (it read ${moneyCAD(PRICE)}), and Ben's at ${moneyCAD(OFF)}, as his does`, (await shown("p1")) === OFF && (await shown("p2")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
     const anaPaid = await markPaid("p1");
-    check(`marked paid first, Ana's receipt states ${moneyCAD(PRICE)} and uses no $20`, anaPaid.stated === PRICE && used().length === 0, { anaPaid, used: used() });
+    check(`marked paid first, Ana's receipt states ${moneyCAD(OFF)} (it stated ${moneyCAD(PRICE)}), and the $20 is used`, anaPaid.stated === OFF && used().join() === "c1", { anaPaid, used: used() });
     check(`…and Ben is still shown ${moneyCAD(OFF)}, as his agreement says`, (await shown("p2")) === OFF, await shown("p2"));
     const benPaid = await markPaid("p2");
     check(`…and his receipt states it, with the one $20 marked used`, benPaid.stated === OFF && used().join() === "c1", { benPaid, used: used() });
+    check("…and the coach is told, once, that the $20 came off two agreements", rowsOf("payment_flags").filter((f) => f.kind === "credit_quoted_twice").length === 1, rowsOf("payment_flags"));
   }
 
   // The rule on its own (src/lib/agreementCredit.ts), without a database.
@@ -364,7 +368,9 @@ async function main() {
     await signUp([1]);
     Object.assign(rowsOf("assessment_bookings").find((b) => b.id === holdsOf("p1")[0].credit_booking_id) as Row, { paid: false });
     lapse("p2", true);
-    check("with Ben's invitation lapsed too, the $20 that is left goes to Ana, who is still pending", (await shown("p1")) === OFF && (await shown("p2")) === PRICE, { ana: await shown("p1"), ben: await shown("p2") });
+    // Fix round 132a: Ben's own agreement took his own $20 off, and it
+    // still stands, so he is shown that amount (he read the price).
+    check("with Ben's invitation lapsed too, Ana, who is still pending, is shown the $20 that is left, and Ben is still shown his agreement's amount", (await shown("p1")) === OFF && (await shown("p2")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
   }
 
   // ─── 5 ─────────────────────────────────────────────────────────────────────
@@ -602,7 +608,9 @@ async function main() {
     const paid = await markPaid("p2");
     check(`Ben's late transfer marked paid: the receipt states ${moneyCAD(OFF)}, as his agreement did, and the $20 is used`, paid.result.ok && paid.stated === OFF && used().join() === "c1", { paid, used: used() });
     const ana = await markPaid("p1");
-    check(`…and Ana's, if it comes after, is ${moneyCAD(PRICE)}: the one $20 is used, and never twice`, ana.stated === PRICE && used().length === 1, { ana, used: used() });
+    // Fix round 132a: Ana's receipt is her own agreement's amount too (it
+    // stated the price). The $20 is used once, and the coach is told.
+    check(`…and Ana's, if it comes after, is ${moneyCAD(OFF)} too, as her agreement states: the one $20 is used once, and the coach is told it came off two agreements`, ana.stated === OFF && used().length === 1 && rowsOf("payment_flags").filter((f) => f.kind === "credit_quoted_twice").length === 1, { ana, used: used(), flags: rowsOf("payment_flags") });
     // The other way round: Ana's transfer is the one that arrives.
     household([null]);
     await signUp([0]);
@@ -611,13 +619,13 @@ async function main() {
     lapse("p2", true);
     const anaFirst = await markPaid("p1");
     check(`the other way round, Ana's late transfer marked paid: the receipt states ${moneyCAD(OFF)}, as her agreement did (it stated ${moneyCAD(PRICE)}), and the $20 is used`, anaFirst.result.ok && anaFirst.stated === OFF && used().join() === "c1", { anaFirst, used: used() });
-    check(`…and Ben is then shown ${moneyCAD(PRICE)}: the $20 is on one paid seat only`, (await shown("p2")) === PRICE, await shown("p2"));
+    check(`…and Ben is still shown ${moneyCAD(OFF)}, as his own agreement states (he read ${moneyCAD(PRICE)})`, (await shown("p2")) === OFF, await shown("p2"));
     // A child still pending keeps the $20 from both.
     household([null]);
     await signUp([0]);
     lapse("p1", true);
     await signUp([1]);
-    check(`while Ben is still pending the $20 is his: Ana's lapsed sign-up is shown ${moneyCAD(PRICE)}`, (await shown("p2")) === OFF && (await shown("p1")) === PRICE, { ana: await shown("p1"), ben: await shown("p2") });
+    check(`while Ben is still pending he is shown ${moneyCAD(OFF)}, and Ana's lapsed sign-up ${moneyCAD(OFF)} too, as her agreement states (it read ${moneyCAD(PRICE)})`, (await shown("p2")) === OFF && (await shown("p1")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
     // The rule on its own.
     const now = new Date();
     const dead = (id: string, pid: string, minute: number): CreditRow => ({ id, participantId: pid, status: "expired", invitedAt: new Date(Date.parse("2026-12-01T10:00:00.000Z") + minute * 60000).toISOString(), expiresAt: past(), recorded: true });

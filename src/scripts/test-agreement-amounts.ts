@@ -515,8 +515,10 @@ async function main() {
     // theirs, and the withdrawal changes only the amount of the child it
     // was for. Before, the earlier child took it, and the second child's
     // amount went up from their agreement while their row still showed
-    // pending. Only once the invitation itself has lapsed does the sign-up
-    // hold nothing, and the $20 that is left goes to the child still pending.
+    // pending. Once the invitation itself has lapsed the sign-up holds
+    // nothing, and the $20 that is left is quoted to the child still
+    // pending. The lapsed child is still shown what their own agreement
+    // states (fix round 132a: it read the price), since their $20 stands.
     {
       household(2, [null, null]);
       await signUp("a hold past its time, still pending; Ana", [0]);
@@ -534,19 +536,24 @@ async function main() {
       // The invitation's own time runs out too: the sign-up holds nothing now.
       rowOf("p2").expires_at = new Date(Date.now() - 60_000).toISOString();
       check(
-        "…and once Ben's invitation has lapsed as well, the one $20 left is Ana's, whose sign-up still shows as pending",
-        (await coachSays(rowOf("p1"))) === PRICE - 2000 && (await coachSays(rowOf("p2"))) === PRICE,
+        "…and once Ben's invitation has lapsed as well, Ana, whose sign-up still shows as pending, is shown the one $20 left, and Ben is still shown his own agreement's amount",
+        (await coachSays(rowOf("p1"))) === PRICE - 2000 && (await coachSays(rowOf("p2"))) === PRICE - 2000,
         { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) }
       );
     }
 
-    // A late transfer gets back nothing its sign-up had lost. Two $20s, both
-    // children sign up. One child's invitation lapses, or the coach releases
-    // the spot; then the other child's $20 is withdrawn, and the one $20 left
-    // is theirs. Marking the late transfer paid must not hand it back: each
-    // receipt states what the coach's screen showed, in either marking order.
-    // A hold whose time alone has run out, with the row still pending, has
-    // lost nothing (backlog #127): that child keeps their own $20.
+    // A late transfer is receipted what its own agreement states (fix round
+    // 132a; before, it read the price once a pending child had its $20). Two
+    // $20s, both children sign up, each agreement with its own $20 off. Ben's
+    // invitation lapses, or the coach releases the spot; then Ana's $20 is
+    // withdrawn. Ben's own $20 still stands, so Ben is shown his agreement's
+    // amount. Ana's own $20 is gone: she is shown the one that is left only
+    // while it is unused. So whichever transfer is marked first uses it;
+    // Ben's receipt is his agreement's amount either way, and Ana's is $20
+    // off only if hers came first (the coach is then told it came off two
+    // agreements). Each receipt states what the coach's screen showed just
+    // before. A hold whose time alone has run out, with the row still
+    // pending, has lost nothing (backlog #127): that child keeps their own.
     {
       const { adminReleaseHold } = await import("../lib/cohortActions");
       const losses = {
@@ -571,11 +578,16 @@ async function main() {
             if (ana.bookingId) await withdraw(ana.bookingId);
             // Still pending (the hold's time alone ran out), Ben keeps his own $20.
             const benKeeps = loss === "the hold lapses";
-            const [anaDue, benDue] = benKeeps ? [PRICE, PRICE - 2000] : [PRICE - 2000, PRICE];
+            const [anaDue, benDue] = benKeeps ? [PRICE, PRICE - 2000] : [PRICE - 2000, PRICE - 2000];
             check(`${name}: the screen shows Ana ${moneyCAD(anaDue)} and Ben ${moneyCAD(benDue)}`, (await coachSays(rowOf("p1"))) === anaDue && (await coachSays(rowOf("p2"))) === benDue, { ana: await coachSays(rowOf("p1")), ben: await coachSays(rowOf("p2")) });
             const stated = new Map<string, number | null>();
             for (const pid of lateFirst ? ["p2", "p1"] : ["p1", "p2"]) stated.set(pid, await markAsShown(name, pid));
-            check(`${name}: the receipts say Ana ${moneyCAD(anaDue)} and Ben ${moneyCAD(benDue)}`, stated.get("p1") === anaDue && stated.get("p2") === benDue, [...stated]);
+            // Ben's late transfer marked first uses the one $20 left, his
+            // own: Ana's own is gone, so hers is then the price.
+            const anaPays = benKeeps || lateFirst ? PRICE : PRICE - 2000;
+            check(`${name}: the receipts say Ana ${moneyCAD(anaPays)} and Ben ${moneyCAD(benDue)}`, stated.get("p1") === anaPays && stated.get("p2") === benDue, [...stated]);
+            const lines = rowsOf("payment_flags").filter((f) => f.kind === "credit_quoted_twice").length;
+            check(`${name}: the coach is told only when the one $20 came off both receipts`, lines === (anaPays === PRICE - 2000 && benDue === PRICE - 2000 ? 1 : 0), { lines, stated: [...stated] });
             const used = rowsOf("assessment_bookings").filter((b) => b.credit_status !== "unused").map((b) => String(b.id));
             check(`${name}: one $20 is marked used, the one that was left`, used.length === 1 && used[0] === ben.bookingId && used[0] !== ana.bookingId, { used, ana: ana.bookingId, ben: ben.bookingId });
             late++;
@@ -658,13 +670,21 @@ async function main() {
   //                    whatever $20 turned up since;
   //   kept             a child whose sign-up still shows as pending keeps
   //                    the $20 it reserved, while that $20 stands;
-  //   no more than     the children shown $20 off each have a $20 of their
-  //   there are        own to take it from (a seat whose own earlier payment
-  //                    used one aside);
+  //   the agreement's  a child is shown, and receipted, what their own
+  //   amount           agreement states, for as long as the $20 it took off
+  //                    stands or is used (fix round 132a); only a $20 that
+  //                    was withdrawn can leave a child above it;
+  //   no more than     the children shown $20 off by a $20 their agreement
+  //   there are        did not name each have one of their own to take it
+  //                    from (a seat whose own earlier payment used one
+  //                    aside);
   //   no steady        a child shown more than their agreement has no $20
   //   overcharge       left that they could reach;
-  //   spent once       each $20 marked used is one child's, and a seat uses
-  //                    one at most, however often it is marked paid.
+  //   spent once       each $20 is marked used once, however many seats had
+  //                    it off and however often a seat is marked paid;
+  //   told             whenever one $20 has come off more than one paid
+  //                    seat, the coach has a line for each time it was
+  //                    honoured again, and never a line without it.
   //
   // Several seeds, so the run is not one lucky order.
   {
@@ -677,6 +697,10 @@ async function main() {
     const liveHold = (row: Row) =>
       rowsOf("seat_holds").find((h) => h.invite_id === row.id && h.status === "held" && Date.parse(String(h.expires_at)) > Date.now());
     const stands = (b: Row) => b.status === "completed" && b.paid === true && b.credit_status === "unused";
+    /** Withdrawn: neither standing nor used. Such a $20 comes off no amount. */
+    const gone = (b: Row | undefined) => !b || (!stands(b) && b.credit_status !== "applied");
+    const twiceLines = () => (rowsOf("payment_flags") as Row[]).filter((f) => f.kind === "credit_quoted_twice");
+    let honouredAgain = 0; // receipts at an agreement's $20 off that another paid seat had off already
     /** Whether each of these children can be given a $20 of their own: one that names them, or nobody. */
     const eachHasOne = (pids: string[], credits: Row[]): boolean => {
       if (pids.length === 0) return true;
@@ -710,6 +734,8 @@ async function main() {
         /** The $20 each seat's own payment used. */
         const spent = new Map<string, string>();
         const unpaidOnce = new Set<string>(); // $20s the coach marked unpaid
+        /** For each $20, the most paid seats that have named it at one time. */
+        const mostPaid = new Map<string, number>();
         const length = 4 + Math.floor(rand() * 10);
         for (let event = 1; event <= length; event++) {
           const rows = rowsOf("cohort_invites") as Row[];
@@ -758,8 +784,15 @@ async function main() {
             const usedBefore = new Set(all.filter((b) => b.credit_status !== "unused").map((b) => String(b.id)));
             const stated = await markAsShown(name, pid);
             const newlyUsed = (rowsOf("assessment_bookings") as Row[]).filter((b) => b.credit_status !== "unused" && !usedBefore.has(String(b.id))).map((b) => String(b.id));
-            check(`${name}: a receipt with $20 off is one $20 marked used, and a full-price one is none`, again ? newlyUsed.length === 0 : newlyUsed.length === (stated === PRICE - 2000 ? 1 : 0), { stated, newlyUsed, again });
+            // A receipt with $20 off uses one $20, or is one that the seat's
+            // own agreement took off and another seat's payment used first.
+            const namedNow = String(rowOf(pid).credit_booking_id ?? "");
+            const usedFirst = stated === PRICE - 2000 && newlyUsed.length === 0 && namedNow !== "" && usedBefore.has(namedNow);
+            if (usedFirst && !again) honouredAgain++;
+            check(`${name}: a receipt with $20 off is one $20 marked used, or one its agreement named that was used already, and a full-price one is none`, again ? newlyUsed.length === 0 : stated === PRICE - 2000 ? newlyUsed.length === 1 || usedFirst : newlyUsed.length === 0, { stated, newlyUsed, again });
             check(`${name}: the receipt is not below ${pid}'s agreement`, stated !== null && stated >= (agreed.get(pid) ?? PRICE), { stated, agreed: agreed.get(pid) });
+            const ownAtMark = reserved.get(pid) ? all.find((b) => b.id === reserved.get(pid)) : undefined;
+            check(`${name}: the receipt is ${pid}'s agreement's amount, unless the $20 it took off was withdrawn`, stated === (agreed.get(pid) ?? PRICE) || gone(ownAtMark), { stated, agreed: agreed.get(pid), own: ownAtMark });
             if (again) {
               remarked++;
               check(`${name}: marked paid again, the receipt states the same amount and no second $20 is used`, stated === PRICE - 2000 && newlyUsed.length === 0, { stated, newlyUsed });
@@ -812,6 +845,8 @@ async function main() {
             shown.set(pid, coach);
             const agreement = agreed.get(pid) ?? PRICE;
             check(`${name}: ${pid} is not shown less than their agreement states`, coach >= agreement, { agreement, coach });
+            const agreedOn = reserved.get(pid) ? bookings.find((b) => b.id === reserved.get(pid)) : undefined;
+            check(`${name}: ${pid} is shown their agreement's amount, unless the $20 it took off was withdrawn`, coach === agreement || gone(agreedOn), { agreement, coach, own: agreedOn });
             const hold = liveHold(row);
             const named = hold?.credit_booking_id ? bookings.find((b) => b.id === hold.credit_booking_id) : undefined;
             if (named && stands(named)) check(`${name}: ${pid}'s live hold keeps the $20 it names`, coach === PRICE - 2000, coach);
@@ -828,16 +863,15 @@ async function main() {
           // that is paid uses it, so they stand for it once here. Before,
           // the $20 was ranked to one of them and the other read the full
           // price against its agreement.
-          const sharedByAgreement = new Set<string>();
+          // Fix round 132a: a child whose own agreement took a $20 off is
+          // shown that amount while that $20 stands or is used, whoever has
+          // it today. Those children stand for no $20 here. The rest, shown
+          // $20 off by one their agreement did not name, each need their own.
           const offOnce = off.filter((pid) => {
-            const row = (rowsOf("cohort_invites") as Row[]).find((r) => String(r.participant_id) === pid && r.status !== "paid");
             const booking = reserved.get(pid);
-            if (!row || isLive(row) || !booking) return true;
-            if (sharedByAgreement.has(booking)) return false;
-            sharedByAgreement.add(booking);
-            return true;
+            return !booking || gone(bookings.find((b) => b.id === booking));
           });
-          check(`${name}: every child shown $20 off has a $20 of their own to take it from`, eachHasOne(offOnce, left), { off, standing: left.map((b) => b.participant_id ?? "nobody") });
+          check(`${name}: every child shown $20 off by a $20 their agreement did not name has one of their own to take it from`, eachHasOne(offOnce, left), { off, offOnce, standing: left.map((b) => b.participant_id ?? "nobody") });
           for (const [pid, amount] of shown) {
             const agreement = agreed.get(pid) ?? PRICE;
             if (spent.has(pid)) {
@@ -851,11 +885,22 @@ async function main() {
           }
           const used = bookings.filter((b) => b.credit_status !== "unused").map((b) => String(b.id)).sort();
           check(`${name}: each $20 marked used is one seat's payment, and none is used twice`, used.join() === [...spent.values()].sort().join(), { used, spent: [...spent] });
+          // The coach's lines: one for each time a $20 came off another paid
+          // seat. A mark taken back leaves its line (the coach clears it),
+          // so the count follows the most seats that were paid at one time.
+          const paidNaming = new Map<string, number>();
+          for (const row of (rowsOf("cohort_invites") as Row[]).filter((r) => r.status === "paid" && r.credit_booking_id)) {
+            paidNaming.set(String(row.credit_booking_id), (paidNaming.get(String(row.credit_booking_id)) ?? 0) + 1);
+          }
+          for (const [booking, count] of paidNaming) mostPaid.set(booking, Math.max(mostPaid.get(booking) ?? 0, count));
+          const expectedLines = [...mostPaid.values()].reduce((sum, most) => sum + Math.max(0, most - 1), 0);
+          check(`${name}: the coach has one line for each time a $20 came off another paid seat, and no other`, twiceLines().length === expectedLines, { lines: twiceLines().map((f) => f.ref), mostPaid: [...mostPaid] });
         }
       }
     }
     for (const kind of ["sign-up", "paid", "unmark", "lapse", "release", "unpaid", "refund", "repaid"]) check(`the wide run drew "${kind}" many times`, (drawn[kind] ?? 0) >= 20, drawn);
     check("the wide run holds the cases themselves, many times: a full-price agreement with a free $20 in reach, a pending child past its hold's time, a paid mark made again", held >= 20 && keptLapsed >= 20 && remarked >= 20, { held, keptLapsed, remarked });
+    check("…and, a few times, a receipt at an agreement's $20 off that another seat's payment had used already", honouredAgain >= 5, { honouredAgain });
     console.log(`Wide seeded run: ${WIDE_SEEDS.length} seeds, ${WIDE_SEEDS.length * WIDE_HOUSEHOLDS} households, ${events} events (${Object.entries(drawn).map(([k, n]) => `${k} ${n}`).join(", ")}), ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
 

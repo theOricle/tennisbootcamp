@@ -8,12 +8,20 @@
 // transfers arrive late. The first mark uses the $20. Before, the second
 // receipt read the full price against an agreement that said $20 off.
 //
-//   1  both receipts state their own agreement's amount, the $20 is used
-//      once and reserved for nobody, and the coach gets one "Needs a look"
-//      line saying it was quoted on two agreements
-//   2  no amount changes anywhere else: siblings, a first payment made in
-//      time, a sign-up in progress, and the family's own pages
-//   3  the rule on its own
+// The rule (fix round 132a): a recorded sign-up is shown and receipted the
+// amount its own written agreement states, on the receipt, the coach's
+// screen and the family's pages alike. Whenever that means one $20 has come
+// off more than one paid seat, the coach gets one "Needs a look" line for
+// each time it is honoured again.
+//
+//   1  one child, two lapsed sign-ups: both receipts state their own
+//      agreement's amount, the $20 is used once and reserved for nobody, and
+//      the coach gets one line
+//   2  every other way one $20 ends up on two agreements: a brother or
+//      sister, a sign-up still pending, a first payment made in time, a hold
+//      that was renewed, a mark taken back, two marks in the same moment
+//   3  what does not change: an agreement at the full price, and a new quote
+//   4  the rule and the words on their own
 //
 // The e-transfer route and the coach's actions are run whole against the
 // stand-in database, as in test-agreement-leftovers.ts. Nothing leaves this
@@ -25,8 +33,15 @@ import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-
 import { npmTestRuns } from "./run-tests.mjs";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
 import { moneyCAD } from "../lib/emailBodies";
-import { agreementQuotedAgain, type CreditHold, type CreditRow, type PaidCreditRow } from "../lib/agreementCredit";
-import { CREDIT_QUOTED_TWICE_KIND, PAYMENT_FLAGS_HEADING, paymentFlagLine, type PaymentFlag } from "../lib/paymentFlags";
+import { agreementBooking, honouredBefore, type CreditHold, type PaidCreditRow } from "../lib/agreementCredit";
+import {
+  CREDIT_QUOTED_TWICE_KIND,
+  PAYMENT_FLAGS_HEADING,
+  creditQuotedTwiceDetail,
+  creditQuotedTwiceRef,
+  paymentFlagLine,
+  type PaymentFlag,
+} from "../lib/paymentFlags";
 
 process.env.RESEND_API_KEY = "stand-in";
 process.env.BUSINESS_MAILING_ADDRESS = "1 Sample Street, Toronto, ON M0M 0M0";
@@ -88,7 +103,8 @@ const isInstructions = (m: SentMail) => /send your e-transfer/i.test(m.subject);
 async function main() {
   const { POST } = await import("../app/api/enroll/etransfer/route");
   const actions = await import("../lib/cohortActions");
-  const { adminMarkInvitePaid, adminMarkInviteUnpaid, inviteAmountDueCents, inviteAmountDue } = actions;
+  const { adminMarkInvitePaid, adminMarkInviteUnpaid, inviteAmountDueCents, inviteAmountDue, listInvitesForAccount } = actions;
+  const { etransferTotalCents } = await import("../lib/dashboardState");
   const { getCohortById } = await import("../lib/cohortsDb");
   const { listOpenPaymentFlags } = await import("../lib/paymentFlagsDb");
 
@@ -209,11 +225,11 @@ async function main() {
       const open = await quiet(() => listOpenPaymentFlags(late));
       const line = open.length === 1 ? paymentFlagLine(open[0]) : null;
       check(
-        `${tag}: the line says the $20 was quoted on two agreements, names ${label(early)} and leaves the decision to the coach`,
+        `${tag}: the line names Ana, says the $20 came off two agreements, names ${label(early)} and gives the coach both choices`,
         line !== null &&
-          line.title === "Ana Reyes: the $20 was quoted on two agreements" &&
-          line.body.includes(`this spot and the one in ${label(early)}`) &&
-          line.body.includes("Decide whether to settle the extra $20 with the family.") &&
+          line.title === "Ana Reyes: the $20 came off two agreements" &&
+          line.body.includes(`One $20 assessment credit came off two of Ana Reyes's agreements: this spot and the one in ${label(early)}.`) &&
+          line.body.includes("You can honour both, or ask the family for the second $20.") &&
           line.body.includes("Nothing has been charged or refunded."),
         line
       );
@@ -243,18 +259,37 @@ async function main() {
   }
 
   // ─── 2 ─────────────────────────────────────────────────────────────────────
-  console.log("2. No amount changes anywhere else");
+  console.log("2. Every other way one $20 ends up on two agreements: each amount is its agreement's, with one line each time");
+  /** The open lines of one cohort's page, as the coach reads them. */
+  const linesOn = async (cohortId: string) => (await quiet(() => listOpenPaymentFlags(cohortId))).filter((f) => f.kind === CREDIT_QUOTED_TWICE_KIND).map((f) => paymentFlagLine(f));
+  /** Every screen that shows an unpaid row's amount: the coach's and the family's. */
+  const everyoneSees = async (cohortId: string, pid: string) => [await coachSees(cohortId, pid), await familySees(cohortId, pid)].join();
+  const both = (cents: number) => [cents, cents].join();
+  /** The family's dashboard: each unpaid invitation's amount, and what one transfer for a cohort's adds up to. */
+  const dashboard = async (cohortId: string) => {
+    const invites = (await quiet(async () => listInvitesForAccount({ accountId: HOLDER.id, email: HOLDER.email, participantIds: PIDS, cohorts: [await cohort(A), await cohort(B)] }))).filter((i) => i.cohort_id === cohortId && i.status !== "paid");
+    return { amounts: invites.map((i) => i.amountDueCents).join(), total: etransferTotalCents(invites, PRICE) };
+  };
   {
-    // Two children, one cohort, one $20 (test-agreement-leftovers.ts, 12):
-    // the later of two late payments stays at the price, with no line.
+    // Two children, one cohort, one $20. Ana's agreement took it off and
+    // lapsed; Ben's, made after, took it off too and lapsed. This check
+    // changed on purpose (fix round 132a): it pinned the price for the later
+    // payment, against an agreement that said $20 off.
     household();
-    await signUp(A, 0);
+    const ana = await signUp(A, 0);
     lapse(A, "p1");
-    await signUp(A, 1);
+    const ben = await signUp(A, 1);
     lapse(A, "p2");
-    const ben = await markPaid(A, "p2");
-    const ana = await markPaid(A, "p1");
-    check(`a brother or sister is another child: Ben ${moneyCAD(OFF)}, then Ana ${moneyCAD(PRICE)}, and no line`, ben.stated === OFF && ana.stated === PRICE && flags().length === 0 && used().join() === "c1", { ben, ana, flags: flags() });
+    check(`a brother and a sister, one cohort: both agreements state ${moneyCAD(OFF)}`, ana.step.json.dueCents === OFF && ben.step.json.dueCents === OFF, { ana, ben });
+    const lapsedBoth = await dashboard(A);
+    check(`…and the family's dashboard adds their one transfer up to ${moneyCAD(2 * OFF)}, the two agreements' amounts (it added ${moneyCAD(OFF + PRICE)})`, lapsedBoth.amounts === both(OFF) && lapsedBoth.total === 2 * OFF, lapsedBoth);
+    const benPaid = await markPaid(A, "p2");
+    check(`…Ben's receipt states ${moneyCAD(OFF)}, with no line yet, and Ana is still shown ${moneyCAD(OFF)} by the coach's screen and the family's page`, benPaid.stated === OFF && flags().length === 0 && (await everyoneSees(A, "p1")) === both(OFF), { benPaid, sees: await everyoneSees(A, "p1") });
+    const anaPaid = await markPaid(A, "p1");
+    check(`…Ana's late receipt states ${moneyCAD(OFF)}, as her agreement did (it stated ${moneyCAD(PRICE)})`, anaPaid.result.ok && anaPaid.stated === OFF && used().join() === "c1", anaPaid);
+    const lines = await linesOn(A);
+    check("…and the coach gets one line that names both children and the cohort", flags().length === 1 && lines.length === 1 && lines[0].title === "Ana Reyes: the $20 came off two agreements" && lines[0].body.includes("came off two agreements: Ana Reyes's spot here and Ben Reyes's spot in this cohort."), { flags: flags(), lines });
+
     // The same, across two cohorts.
     household();
     await signUp(A, 0);
@@ -262,66 +297,207 @@ async function main() {
     await signUp(B, 1);
     lapse(B, "p2");
     const benB = await markPaid(B, "p2");
-    check(`…across two cohorts too: Ana is shown ${moneyCAD(PRICE)} on the coach's screen`, benB.stated === OFF && (await coachSees(A, "p1")) === PRICE, { benB, ana: await coachSees(A, "p1") });
+    check(`…across two cohorts too: Ana is shown ${moneyCAD(OFF)} by the coach's screen and the family's page`, benB.stated === OFF && (await everyoneSees(A, "p1")) === both(OFF), { benB, sees: await everyoneSees(A, "p1") });
     const anaA = await markPaid(A, "p1");
-    check(`…and her receipt states ${moneyCAD(PRICE)}, with no line`, anaA.stated === PRICE && flags().length === 0, { anaA, flags: flags() });
+    const linesA = await linesOn(A);
+    check(`…and her receipt states ${moneyCAD(OFF)}, with one line on her cohort's page that names Ben's`, anaA.stated === OFF && flags().length === 1 && linesA.length === 1 && linesA[0].body.includes("Ana Reyes's spot here and Ben Reyes's spot in Winter B.") && (await linesOn(B)).length === 0, { anaA, linesA });
   }
   {
-    // The second sign-up is paid in time: it took the $20 while pending, and
-    // the lapsed one's late transfer is the full price, as before.
+    // The second sign-up is still pending and has the $20 today. The lapsed
+    // one's own agreement said $20 off, so that is what every screen shows
+    // for it and what its late receipt states.
     household();
     await signUp(A, 0);
     lapse(A, "p1");
     await signUp(B, 0);
-    check(`while the second sign-up is still pending, the lapsed one is shown ${moneyCAD(PRICE)}`, (await coachSees(B, "p1")) === OFF && (await coachSees(A, "p1")) === PRICE, { a: await coachSees(A, "p1"), b: await coachSees(B, "p1") });
+    check(`while the second sign-up is still pending, both are shown ${moneyCAD(OFF)}, to the coach and to the family (the lapsed one read ${moneyCAD(PRICE)})`, (await everyoneSees(B, "p1")) === both(OFF) && (await everyoneSees(A, "p1")) === both(OFF), { a: await everyoneSees(A, "p1"), b: await everyoneSees(B, "p1") });
     const inTime = await markPaid(B, "p1");
+    check(`a first payment made in time states ${moneyCAD(OFF)} and uses the $20, with no line`, inTime.stated === OFF && used().join() === "c1" && flags().length === 0, { inTime, flags: flags() });
     const late = await markPaid(A, "p1");
-    check(`a second sign-up paid in time keeps the $20, and the lapsed one's late receipt states ${moneyCAD(PRICE)}, with no line`, inTime.stated === OFF && late.stated === PRICE && flags().length === 0 && used().join() === "c1", { inTime, late, flags: flags() });
+    const lines = await linesOn(A);
+    check(`…and the lapsed one's late receipt states ${moneyCAD(OFF)}, with one line (it stated ${moneyCAD(PRICE)}, with none)`, late.stated === OFF && flags().length === 1 && lines.length === 1 && used().join() === "c1", { late, flags: flags() });
+    check("…a line that does not say when either was paid", lines.length === 1 && !/ran out|late|in time|hold/i.test(`${lines[0].title} ${lines[0].body}`), lines);
+  }
+  {
+    // A paid hold's $20 is no proof that the payment used one (blocking
+    // point 1). Ana's two lapsed sign-ups and Ben's pending one all took the
+    // account's $20 off. Before: Ana's first late payment was the price;
+    // her second was read as a second use from the first one's hold, spent
+    // the $20 Ben's sign-up had, and wrote a line that was not true; and
+    // Ben, paying in time, was receipted the price against his agreement.
+    household();
+    const one = await signUp(A, 0);
+    lapse(A, "p1");
+    const two = await signUp(B, 0);
+    lapse(B, "p1");
+    const ben = await signUp(A, 1);
+    check(`Ana's two lapsed sign-ups and Ben's pending one: all three agreements state ${moneyCAD(OFF)}`, [one, two, ben].every((x) => x.step.json.dueCents === OFF && x.sent.status === 200), { one, two, ben });
+    check(`…and all three are shown ${moneyCAD(OFF)}, to the coach and to the family`, (await everyoneSees(A, "p1")) === both(OFF) && (await everyoneSees(B, "p1")) === both(OFF) && (await everyoneSees(A, "p2")) === both(OFF));
+    const oneTransfer = await dashboard(A);
+    check(`…and the family's dashboard adds Winter A's one transfer up to ${moneyCAD(2 * OFF)}: Ana's lapsed sign-up and Ben's pending one, each at its agreement's amount`, oneTransfer.amounts === both(OFF) && oneTransfer.total === 2 * OFF, oneTransfer);
+    const first = await markPaid(A, "p1");
+    check(`…Ana's first late receipt states ${moneyCAD(OFF)}, with no line: one paid seat has had the $20 off`, first.stated === OFF && flags().length === 0, { first, flags: flags() });
+    const second = await markPaid(B, "p1");
+    const lineB = await linesOn(B);
+    check(`…her second states ${moneyCAD(OFF)}, and its line is true: both of her paid seats had the $20 off`, second.stated === OFF && flags().length === 1 && lineB.length === 1 && lineB[0].body.includes("two of Ana Reyes's agreements: this spot and the one in Winter A.") && rowOf(A, "p1").credit_booking_id === "c1" && rowOf(B, "p1").credit_booking_id === "c1", { second, lineB });
+    check(`…Ben is still shown ${moneyCAD(OFF)}, to the coach and to the family`, (await everyoneSees(A, "p2")) === both(OFF), await everyoneSees(A, "p2"));
+    const benPaid = await markPaid(A, "p2");
+    check(`…and Ben, paying in time, is receipted ${moneyCAD(OFF)}, as his agreement states (it stated ${moneyCAD(PRICE)})`, benPaid.result.ok && benPaid.stated === OFF, benPaid);
+    check("…one more line, for the third time the $20 came off, and the $20 is used once", flags().length === 2 && used().join() === "c1" && reserving().length === 0, { flags: flags(), used: used() });
+  }
+  {
+    // A renewed hold paid in time is not late (blocking point 2). Winter A's
+    // "I've sent it" is pressed again after both lapsed: its hold runs
+    // again, though its invitation's own time is not moved. It is paid
+    // inside the new hold. Before, it was read as paid late, and Winter B's
+    // line said both were paid after their holds ran out.
+    await twoLapsed();
+    const renewed = await signUp(A, 0);
+    const rowA = rowOf(A, "p1");
+    const liveHold = rowsOf("seat_holds").some((h) => h.invite_id === rowA.id && h.status === "held" && Date.parse(String(h.expires_at)) > Date.now());
+    check(`a hold renewed after it lapsed runs again at ${moneyCAD(OFF)}, and its invitation's own time is not moved`, renewed.sent.status === 200 && renewed.step.json.dueCents === OFF && liveHold && Date.parse(String(rowA.expires_at)) < Date.now(), { renewed, liveHold, expires: rowA.expires_at });
+    const inTime = await markPaid(A, "p1");
+    const late = await markPaid(B, "p1");
+    const lines = await linesOn(B);
+    check(`…paid inside the new hold it states ${moneyCAD(OFF)}, and the other's late receipt states ${moneyCAD(OFF)}, with one line`, inTime.stated === OFF && late.stated === OFF && flags().length === 1 && lines.length === 1 && used().join() === "c1", { inTime, late, flags: flags() });
+    check("…and the line does not say both were paid after their holds ran out", lines.length === 1 && !/ran out|late|after their/i.test(lines[0].body) && lines[0].body.includes("two of Ana Reyes's agreements: this spot and the one in Winter A."), lines);
+  }
+  {
+    // The first payment in time, then a brother and a sister both paid late.
+    // Ana's and Ben's Winter A sign-ups lapsed, each with the $20 off; Ana's
+    // Winter B sign-up took it off too and is paid in time.
+    household();
+    await signUp(A, 0);
+    lapse(A, "p1");
+    await signUp(A, 1);
+    lapse(A, "p2");
+    const third = await signUp(B, 0);
+    const inTime = await markPaid(B, "p1");
+    check(`three agreements with the $20 off, the first payment in time: ${moneyCAD(OFF)}, and no line`, third.step.json.dueCents === OFF && inTime.stated === OFF && flags().length === 0 && used().join() === "c1", { third, inTime });
+    const ana = await markPaid(A, "p1");
+    check(`…Ana's late receipt states ${moneyCAD(OFF)}, with one line`, ana.stated === OFF && flags().length === 1, { ana, flags: flags() });
+    check(`…Ben is still shown ${moneyCAD(OFF)}, to the coach and to the family`, (await everyoneSees(A, "p2")) === both(OFF), await everyoneSees(A, "p2"));
+    const ben = await markPaid(A, "p2");
+    const lines = await linesOn(A);
+    check(`…and Ben's, paid last, states ${moneyCAD(OFF)} too (it stated ${moneyCAD(PRICE)}, with no line), with a line of its own`, ben.stated === OFF && flags().length === 2 && lines.length === 2 && used().join() === "c1", { ben, flags: flags() });
+    check(
+      "…each line names its own child and the seat paid first",
+      lines.some((l) => l.title.startsWith("Ana Reyes:") && l.body.includes("two of Ana Reyes's agreements: this spot and the one in Winter B.")) &&
+        lines.some((l) => l.title.startsWith("Ben Reyes:") && l.body.includes("Ben Reyes's spot here and Ana Reyes's spot in Winter B.")),
+      lines
+    );
+  }
+  {
+    // A's mark is taken back, then B is marked. B's receipt is its own
+    // agreement's amount. A is not a paid seat now, so the $20 has come off
+    // one paid seat and there is no line; marked again, A is the second, and
+    // the line is written then.
+    await twoLapsed();
+    const first = await markPaid(A, "p1");
+    await quiet(() => adminMarkInviteUnpaid(A, String(rowOf(A, "p1").id)));
+    check(`a mark taken back: the other is still shown ${moneyCAD(OFF)}, to the coach and to the family`, first.stated === OFF && rowOf(A, "p1").status !== "paid" && (await everyoneSees(B, "p1")) === both(OFF), { first, sees: await everyoneSees(B, "p1") });
+    const other = await markPaid(B, "p1");
+    check(`…and its receipt states ${moneyCAD(OFF)} (it stated ${moneyCAD(PRICE)}), with no line while it is the only paid seat`, other.result.ok && other.stated === OFF && flags().length === 0 && used().join() === "c1", { other, flags: flags() });
+    check(`…the seat whose mark was taken back is still shown ${moneyCAD(OFF)}`, (await everyoneSees(A, "p1")) === both(OFF), await everyoneSees(A, "p1"));
+    const again = await markPaid(A, "p1");
+    const lines = await linesOn(A);
+    check(`…marked again it is ${moneyCAD(OFF)} again, and the coach gets the one line, on its page, naming the other`, again.result.ok && (again.stated === OFF || again.receipts === 0) && flags().length === 1 && lines.length === 1 && lines[0].body.includes("this spot and the one in Winter B.") && used().join() === "c1", { again, flags: flags(), lines });
+    // The first seat's mark taken back and made again, with both paid: the
+    // same line, never a second one.
+    await quiet(() => adminMarkInviteUnpaid(B, String(rowOf(B, "p1").id)));
+    await markPaid(B, "p1");
+    check("…and whichever mark is taken back and made again after that, it is still one line", flags().length === 1 && used().join() === "c1", flags());
+  }
+  {
+    // Both marked in the same moment: each reads the records before the
+    // other has written. Before: both receipts at $20 off, and no line.
+    await twoLapsed();
+    mail.sent = [];
+    const [a, b] = await quiet(() => Promise.all([adminMarkInvitePaid(A, String(rowOf(A, "p1").id)), adminMarkInvitePaid(B, String(rowOf(B, "p1").id))]));
+    await quiet(() => runAfter());
+    const receipts = mail.sent.filter((m) => !isAgreement(m) && !isInstructions(m));
+    check(`two marks in the same moment: both go through, and both receipts state ${moneyCAD(OFF)}`, a.ok && b.ok && receipts.length === 2 && receipts.every((m) => m.text.includes(moneyCAD(OFF)) && !m.text.includes(moneyCAD(PRICE))), { a, b, receipts: receipts.map((m) => m.subject) });
+    check("…with exactly one line, and the $20 used once", flags().length === 1 && used().join() === "c1" && reserving().length === 0, { flags: flags(), used: used() });
+  }
+
+  // ─── 3 ─────────────────────────────────────────────────────────────────────
+  console.log("3. What does not change");
+  {
+    // An agreement at the full price stays at the full price. Ana's pending
+    // sign-up has the $20; Ben's agreement, made then, states the price.
+    household();
+    await signUp(A, 0);
+    const ben = await signUp(A, 1);
+    const mixed = await dashboard(A);
+    check(`one agreement with the $20 off and one at the full price add up to ${moneyCAD(OFF + PRICE)} on the family's dashboard, as before`, mixed.total === OFF + PRICE, mixed);
+    check(`an agreement at the full price is shown ${moneyCAD(PRICE)}, to the coach and to the family`, ben.step.json.dueCents === PRICE && (await everyoneSees(A, "p2")) === both(PRICE) && (await everyoneSees(A, "p1")) === both(OFF), { ben, sees: await everyoneSees(A, "p2") });
+    const anaPaid = await markPaid(A, "p1");
+    lapse(A, "p2");
+    const benPaid = await markPaid(A, "p2");
+    check(`…and receipted ${moneyCAD(PRICE)}, in time or late, with no line`, anaPaid.stated === OFF && benPaid.stated === PRICE && flags().length === 0 && used().join() === "c1" && !rowOf(A, "p2").credit_booking_id, { anaPaid, benPaid, flags: flags() });
   }
   {
     // Before either is paid, both read their agreement's amount (backlog
     // #129), on the coach's screen and the family's pages alike.
     await twoLapsed();
-    check(`before either is paid, both are shown ${moneyCAD(OFF)}, to the coach and to the family`, (await coachSees(A, "p1")) === OFF && (await coachSees(B, "p1")) === OFF && (await familySees(A, "p1")) === OFF && (await familySees(B, "p1")) === OFF);
+    check(`before either is paid, both are shown ${moneyCAD(OFF)}, to the coach and to the family`, (await everyoneSees(A, "p1")) === both(OFF) && (await everyoneSees(B, "p1")) === both(OFF));
     await markPaid(A, "p1");
-    // The family's pages and a sign-up in progress are as they were: the
-    // one $20 is used, so nothing new is quoted from it and none is reserved.
-    check(`after the first is paid, the family's pages read as before (${moneyCAD(PRICE)}) for the other`, (await familySees(B, "p1")) === PRICE, await familySees(B, "p1"));
-    const holdsBefore = rowsOf("seat_holds").length;
+    // The family sees what the coach sees (it read the price, while the
+    // coach's screen and the receipt said $20 off).
+    check(`after the first is paid, the family's page shows ${moneyCAD(OFF)} for the other, as the coach's screen does (it showed ${moneyCAD(PRICE)})`, (await familySees(B, "p1")) === OFF && (await coachSees(B, "p1")) === OFF, { family: await familySees(B, "p1"), coach: await coachSees(B, "p1") });
+    // A new quote is as it was: the used $20 is never quoted anew, none is
+    // reserved, and looking writes no line.
     const anew = await send({ stage: "agreement", cohortId: B, enrollmentMeta: metaFor(0) });
     check(`a new agreement for it states ${moneyCAD(PRICE)}: the used $20 is never quoted anew`, anew.json.dueCents === PRICE, anew);
-    check("…and no hold reserves the $20", reserving().length === 0, { reserving: reserving(), holdsBefore, holdsAfter: rowsOf("seat_holds").length });
+    check("…and no hold reserves the $20", reserving().length === 0, reserving());
     check("…and no line was written by looking", flags().length === 0, flags());
+    // A new sign-up by a brother or sister is quoted from what is unused,
+    // never from an agreement.
+    const ben = await send({ stage: "agreement", cohortId: A, enrollmentMeta: metaFor(1) });
+    check(`…nor is it quoted to a brother or sister signing up now: ${moneyCAD(PRICE)}`, ben.json.dueCents === PRICE, ben);
   }
 
-  // ─── 3 ─────────────────────────────────────────────────────────────────────
-  console.log("3. The rule on its own");
+  // ─── 4 ─────────────────────────────────────────────────────────────────────
+  console.log("4. The rule and the words on their own");
   {
     const now = new Date();
     const hourAgo = new Date(now.getTime() - 3600_000).toISOString();
-    const target: CreditRow = { id: "b", participantId: "p1", status: "expired", invitedAt: "2026-12-01T10:02:00.000Z", expiresAt: hourAgo, recorded: true };
-    const paid: PaidCreditRow = { id: "a", participantId: "p1", paidAt: now.toISOString(), expiresAt: hourAgo, creditBookingId: "c1" };
-    const hold = (id: string, inviteId: string, over: Partial<CreditHold> = {}): CreditHold => ({ id, invite_id: inviteId, status: "held", expires_at: hourAgo, paid_at: null, credit_booking_id: "c1", ...over });
-    const holds = [hold("h1", "a", { status: "paid", paid_at: now.toISOString() }), hold("h2", "b")];
-    const ask = (over: { target?: Partial<CreditRow>; paid?: Partial<PaidCreditRow>[]; holds?: CreditHold[] } = {}) =>
-      agreementQuotedAgain({ target: { ...target, ...over.target }, paid: (over.paid ?? [{}]).map((p) => ({ ...paid, ...p })), holds: over.holds ?? holds, now });
-    check("two lapsed sign-ups of one child, the first paid late with the $20 both agreements name: the second has its agreement's $20", JSON.stringify(ask()) === JSON.stringify({ bookingId: "c1", firstInviteId: "a" }), ask());
-    check("…read from the paid hold too, on a row that names no $20 (before migration 0018)", ask({ paid: [{ creditBookingId: null }] })?.bookingId === "c1");
-    check("another child's payment is never it", ask({ paid: [{ participantId: "p2" }] }) === null);
-    check("a row with no player on file is never it", ask({ target: { participantId: null }, paid: [{ participantId: null }] }) === null);
-    check("a first payment made in time is never it", ask({ paid: [{ paidAt: new Date(now.getTime() - 2 * 3600_000).toISOString() }] }) === null);
-    check("a first payment with no paid time on record is never it", ask({ paid: [{ paidAt: null }] }) === null);
-    check("a sign-up still pending is never it", ask({ target: { status: "invited", expiresAt: new Date(now.getTime() + 3600_000).toISOString() } }) === null);
-    check("an invitation with no sign-up recorded is never it", ask({ target: { recorded: false } }) === null);
-    check("an agreement at the full price is never it", ask({ holds: [holds[0], hold("h2", "b", { credit_booking_id: null })] }) === null);
-    check("a first payment that used another $20 is never it", ask({ paid: [{ creditBookingId: "c2" }] }) === null);
-    check("a first payment whose own agreement did not name that $20 is never it", ask({ holds: [hold("h1", "a", { status: "paid", paid_at: now.toISOString(), credit_booking_id: null }), holds[1]] }) === null);
-    check("with no paid seat there is nothing to read", ask({ paid: [] }) === null);
+    const hourAhead = new Date(now.getTime() + 3600_000).toISOString();
+    const hold = (id: string, over: Partial<CreditHold> = {}): CreditHold => ({ id, invite_id: "b", status: "held", expires_at: hourAgo, paid_at: null, credit_booking_id: "c1", ...over });
+    const row = { id: "b", recorded: true };
+    check("a lapsed sign-up's agreement names the $20 its hold kept", agreementBooking(row, [hold("h1")], now) === "c1");
+    check("…and a pending one's, and a released one's", agreementBooking(row, [hold("h1", { expires_at: hourAhead })], now) === "c1" && agreementBooking(row, [hold("h1", { status: "released" })], now) === "c1");
+    check("an invitation with no sign-up recorded has no agreement", agreementBooking({ id: "b", recorded: false }, [hold("h1")], now) === null);
+    check("an agreement at the full price names none", agreementBooking(row, [hold("h1", { credit_booking_id: null })], now) === null);
+    check("a later agreement at the full price replaces an earlier one with the $20 off", agreementBooking(row, [hold("h1"), hold("h2", { credit_booking_id: null })], now) === null);
+    check("another invitation's hold says nothing about this one", agreementBooking(row, [hold("h1", { invite_id: "a" })], now) === null && agreementBooking(row, [], now) === null);
+
+    const paid = (id: string, over: Partial<PaidCreditRow> = {}): PaidCreditRow => ({ id, paidAt: hourAgo, creditBookingId: "c1", ...over });
+    const ask = (rows: PaidCreditRow[]) => honouredBefore({ inviteId: "b", bookingId: "c1", paid: rows });
+    check("another paid seat whose own row names the $20: it came off before", JSON.stringify(ask([paid("a"), paid("b", { paidAt: now.toISOString() })])) === JSON.stringify({ count: 1, firstInviteId: "a" }), ask([paid("a"), paid("b")]));
+    check("a paid seat whose row names no $20 is never a first use, whatever its hold kept (it was read from the hold)", ask([paid("a", { creditBookingId: null })]) === null);
+    check("a paid seat that used another $20 is never it", ask([paid("a", { creditBookingId: "c2" })]) === null);
+    check("the seat's own row is never another seat", ask([paid("b")]) === null && ask([]) === null);
+    check("with two others, both are counted and the one paid first is named", JSON.stringify(ask([paid("z", { paidAt: now.toISOString() }), paid("a")])) === JSON.stringify({ count: 2, firstInviteId: "a" }));
+    check("no $20, nothing to count", honouredBefore({ inviteId: "b", bookingId: " ", paid: [paid("a", { creditBookingId: " " })] }) === null);
+
     // The words.
-    const flag = (detail: string | null): Pick<PaymentFlag, "kind" | "player_name" | "email" | "detail"> => ({ kind: CREDIT_QUOTED_TWICE_KIND, player_name: null, email: "p@example.com", detail });
+    const flag = (detail: string | null, player: string | null = null): Pick<PaymentFlag, "kind" | "player_name" | "email" | "detail"> => ({ kind: CREDIT_QUOTED_TWICE_KIND, player_name: player, email: "p@example.com", detail });
     const bare = paymentFlagLine(flag(null));
-    check("the line with no other cohort on record still says what happened and whose step it is", bare.title === "p@example.com: the $20 was quoted on two agreements" && bare.body.includes("this spot and another of this player's") && !/undefined|null|cohort:/.test(bare.body), bare);
-    check("the line carries no exclamation mark and no dash", ![bare, paymentFlagLine(flag("cohort:Winter A"))].some((l) => /[!—–]/.test(`${l.title} ${l.body}`)));
+    check("the line with nothing else on record still says what happened and whose step it is", bare.title === "p@example.com: the $20 came off two agreements" && bare.body.includes("two of p@example.com's agreements: this spot and the one in another cohort.") && !/undefined|null|\{|\}/.test(bare.body), bare);
+    const sibling = paymentFlagLine(flag(creditQuotedTwiceDetail({ cohort: null, sameCohort: true, player: "Ben Reyes" }), "Ana Reyes"));
+    check(
+      "the whole line, for a brother or sister in the same cohort",
+      sibling.title === "Ana Reyes: the $20 came off two agreements" &&
+        sibling.body ===
+          "One $20 assessment credit came off two agreements: Ana Reyes's spot here and Ben Reyes's spot in this cohort. The family paid the amount each agreement stated, so the $20 has come off twice. You can honour both, or ask the family for the second $20. Nothing has been charged or refunded.",
+      sibling
+    );
+    const lines = [bare, sibling, paymentFlagLine(flag(creditQuotedTwiceDetail({ cohort: "Winter A", player: null }))), paymentFlagLine(flag("not this kind's detail"))];
+    check("every form of the line gives the coach both choices and says nothing has moved", lines.every((l) => l.body.includes("You can honour both, or ask the family for the second $20.") && l.body.endsWith("Nothing has been charged or refunded.")), lines);
+    check("no form of it says \"settle the extra $20\", or when either was paid", !lines.some((l) => /settle|extra|ran out|late/i.test(`${l.title} ${l.body}`)), lines);
+    check("the line carries no exclamation mark and no dash", !lines.some((l) => /[!—–]/.test(`${l.title} ${l.body}`)));
+    check("the line's once-only name is the $20 and how many paid seats had it off before", creditQuotedTwiceRef("c1", 1) === "c1|1" && creditQuotedTwiceRef("c1", 2) === "c1|2");
   }
 
   // ─── wiring ────────────────────────────────────────────────────────────────
