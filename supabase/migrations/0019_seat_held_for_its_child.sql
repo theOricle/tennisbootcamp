@@ -69,8 +69,8 @@ begin
     -- Accents off (the letter and its mark apart, then the marks dropped),
     -- small letters, and everything that is no letter or digit to a space.
     v_text := lower(regexp_replace(normalize(v_text, NFKD), '[\u0300-\u036f]', '', 'g'));
-    v_text := regexp_replace(v_text, '[\u0080-\u00bf\u00d7\u00f7\u2000-\u2bff\u2e00-\u2e7f\u3000-\u303f]', ' ', 'g');
-    v_text := trim(regexp_replace(v_text, '[^a-z0-9\u0080-\uffff]+', ' ', 'g'));
+    v_text := regexp_replace(v_text, '[\x80-\u00bf\u00d7\u00f7\u2000-\u2bff\u2e00-\u2e7f\u3000-\u303f]', ' ', 'g');
+    v_text := trim(regexp_replace(v_text, '[^a-z0-9\x80-\uffff]+', ' ', 'g'));
     v_words := case when v_text = '' then '{}'::text[] else string_to_array(v_text, ' ') end;
     if n = 1 then v_a := v_words; else v_b := v_words; end if;
   end loop;

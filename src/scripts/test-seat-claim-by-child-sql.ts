@@ -376,7 +376,7 @@ async function main() {
       "Anne M. Cote", "Mary Jane Van Der Berg", "Mary Van Berg", "Mary J. V. Berg", "Mary Berg Van", "Li Wei", "Li Wey", "Li W",
       "Ava Reyes Jr.", "Ava Reyes 2", "Ava_Reyes", "Ava, Reyes", "Ava (Avie) Reyes", "Dr. Ava Reyes", "Ava Reyes – Smith",
       "Ava\tReyes", "Ava Reyes!", "Avá Reyès", "Ava  M.  R.", "Ava M R", "Ava R M", "Ava Rey", "Ava Reyesa", "Ava Reys",
-      "Abcd Efgh", "Abcd Efgx", "Abcd Efg", "Abcd Efghi", "Abcd Xfgh", "Abcd Efhg", "", " ", "-", "…", "'",
+      "Ava\u00b7Reyes", "Ava \u00abAvie\u00bb Reyes", "Ava\u0085Reyes", "Ava\u00a0Reyes", "Abcd Efgh", "Abcd Efgx", "Abcd Efg", "Abcd Efghi", "Abcd Xfgh", "Abcd Efhg", "", " ", "-", "…", "'",
     ];
     const answers = await rows<{ a: string; b: string; same: boolean | null }>(
       `select a.n as a, b.n as b, public.same_child_name(a.n, b.n) as same
