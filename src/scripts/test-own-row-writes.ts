@@ -25,6 +25,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 
 let failures = 0;
 function check(name: string, actual: unknown, expected: unknown = true) {
@@ -629,8 +630,7 @@ console.log("The clients");
     const source = read(file);
     check(`${file} is built with the public key, never the service-role key`, source.includes("NEXT_PUBLIC_SUPABASE_ANON_KEY") && !source.includes("SERVICE_ROLE"));
   }
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("this script is in the npm test chain", pkg.scripts.test.includes("src/scripts/test-own-row-writes.ts"));
+  check("npm test runs this script", npmTestRuns("src/scripts/test-own-row-writes.ts"));
 }
 
 if (failures > 0) {

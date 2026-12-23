@@ -32,6 +32,7 @@ import { setCohortRows } from "./stub-cohort-reads";
 import "./stub-static-images";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ProgramDetailPage from "../app/programs/[slug]/page";
@@ -445,8 +446,7 @@ function wiringChecks() {
     "the voice brief has the new lines, and the old ones as retired",
     voice.includes("No group here trains at that level.") && voice.includes("The groups here are for ages 16 and up.") && voice.includes("inside this program's levels")
   );
-  const testLine = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts.test;
-  check("npm test runs this file exactly once", count(testLine, "test-panel-levels-ages.ts") === 1);
+  check("npm test runs this file exactly once", npmTestRuns("src/scripts/test-panel-levels-ages.ts"));
 }
 
 async function main() {

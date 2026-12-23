@@ -23,6 +23,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { PGlite } from "@electric-sql/pglite";
 import { planSeatClaim, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
 
@@ -454,7 +455,7 @@ async function main() {
   console.log("\nWiring");
   {
     const pkg = JSON.parse(read("package.json")) as { scripts: { test: string }; devDependencies: Record<string, string>; dependencies: Record<string, string> };
-    check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-seat-holds-sql.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-seat-holds-sql.ts"));
     check("the database is a devDependency, never shipped with the site", Boolean(pkg.devDependencies["@electric-sql/pglite"]) && !pkg.dependencies["@electric-sql/pglite"]);
   }
 

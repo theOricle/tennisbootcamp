@@ -27,6 +27,7 @@
 import "./stub-server-only";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -678,8 +679,7 @@ console.log("The page hands the view its facts");
   const src = read("src/app/dashboard/page.tsx");
   check("Coming up gets the bookings, the invites and the clock the next step read", () => src.includes("      bookings={bookings}\n      invites={invites}\n      now={now}\n"));
   check("the page draws the loading and error states from the one file", () => src.includes("<Suspense fallback={<DashboardSkeleton />}>") && src.includes("return <DashboardErrorState />;"));
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", () => pkg.scripts.test.includes("npx tsx src/scripts/test-dashboard-one-look.ts"));
+  check("npm test runs this file", () => npmTestRuns("src/scripts/test-dashboard-one-look.ts"));
 }
 
 if (failed > 0) {

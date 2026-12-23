@@ -21,6 +21,7 @@ import "./stub-server-only";
 import { newId, rowsOf, setMigrated, setTables } from "./stub-seat-db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -847,8 +848,7 @@ async function main() {
     check("it ends with a verify block that reads and writes nothing", Boolean(verify) && /\bselect\b/.test(verify) && !/\b(insert|update|delete|create|alter|drop)\b/i.test(verify.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n")));
     const twin = planSeatClaim([], { cohortId: "c", email: "A@Example.com", kind: "card", seatKeys: ["n:a"], capacityMax: 1, paidSeats: 0, expiresAt: inMinutes(5) }, new Date(), () => "id-1");
     check("its TypeScript twin holds a seat, lowercasing the email as the routes do", twin.held && twin.holds[0].email === "a@example.com" && twin.holds[0].status === "held");
-    const pkg = read("package.json");
-    check("npm test runs this file", pkg.includes("npx tsx src/scripts/test-seats-and-counting.ts"));
+    check("npm test runs this file", npmTestRuns("src/scripts/test-seats-and-counting.ts"));
   }
 
   if (failed > 0) {

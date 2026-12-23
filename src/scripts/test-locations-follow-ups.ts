@@ -30,6 +30,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { COHORT_TOTAL_CENTS, COHORT_WEEKS, programGroups } from "../content/programs";
 import { COHORT_DETAIL_ROUTE, COHORT_PAGES, revalidateCohortPages } from "../lib/cohortRevalidate";
@@ -447,8 +448,7 @@ async function main() {
 
   // ── Wiring ──────────────────────────────────────────────────────────────
   console.log("Wiring");
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", () => pkg.scripts.test.includes("npx tsx src/scripts/test-locations-follow-ups.ts"));
+  check("npm test runs this file", () => npmTestRuns("src/scripts/test-locations-follow-ups.ts"));
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed.`);

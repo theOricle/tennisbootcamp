@@ -34,6 +34,7 @@ import { setCohortRows } from "./stub-cohort-reads";
 import "./stub-static-images";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { Fragment, cloneElement, createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import RefundPolicyPage from "../app/legal/refund-policy/page";
@@ -586,8 +587,7 @@ phoneChecks()
   .then(() => {
     // ── Wiring ──────────────────────────────────────────────────────────────
     console.log("Wiring");
-    const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-    check("npm test runs this script, once", count(pkg.scripts.test, "npx tsx src/scripts/test-groups-first.ts") === 1);
+    check("npm test runs this script, once", npmTestRuns("src/scripts/test-groups-first.ts"));
 
     if (failed > 0) {
       console.log(`\n${failed} check(s) failed.`);

@@ -29,6 +29,7 @@ import "./stub-server-only";
 import { setCohortRows } from "./stub-cohort-reads";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -363,8 +364,7 @@ locationsPageChecks()
   .then(() => {
     // ── Wiring ──────────────────────────────────────────────────────────────
     console.log("Wiring");
-    const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-    check("npm test runs this script", pkg.scripts.test.includes("npx tsx src/scripts/test-locations.ts"));
+    check("npm test runs this script", npmTestRuns("src/scripts/test-locations.ts"));
 
     if (failed > 0) {
       console.log(`\n${failed} check(s) failed.`);

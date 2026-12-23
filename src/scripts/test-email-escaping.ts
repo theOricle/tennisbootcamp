@@ -17,12 +17,13 @@
 //      inbox shows, in the plain text and in the subject.
 //   4. The links and labels the app makes still work, the card link included.
 //   5. Every builder the file exports is rendered here (the source is read
-//      with either line ending), and this script is in the npm test chain.
+//      with either line ending), and npm test runs this script.
 //
 // Pure: no network, no Resend, no env. Exits non-zero on any failure.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { escapeHtml } from "../lib/escapeHtml";
 import type { Recommendation } from "../lib/recommend";
 import { agreementTerms } from "../lib/agreementTerms";
@@ -477,8 +478,7 @@ console.log("Every builder is rendered here");
   check("every exported builder is rendered here, or has no typed field", exported.filter((b) => !covered.has(b)), []);
   check("…and every builder named here is one the file exports", [...covered].filter((b) => !exported.includes(b)), []);
   check("the builders escape with the one helper", source.includes('import { escapeHtml } from "@/lib/escapeHtml";') && !/function\s+escape/i.test(source));
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("this script is in the npm test chain", pkg.scripts.test.includes("src/scripts/test-email-escaping.ts"));
+  check("npm test runs this script", npmTestRuns("src/scripts/test-email-escaping.ts"));
 }
 
 if (failures > 0) {

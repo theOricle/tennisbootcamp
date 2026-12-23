@@ -23,7 +23,7 @@
 //      label; cohortActions, the account emails and the three routes that send
 //      them pass emailGroup(cohort), to the same people as before; the old
 //      first-slot and band labels are gone; the coach's own emails keep the
-//      label; this script is in the npm test chain.
+//      label; npm test runs this script.
 //
 // Sections 3 and 4 load emailGroup through import(), so sections 1 and 2
 // still run, and fail check by check, on a checkout from before #109.
@@ -32,6 +32,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { COHORT_TOTAL_CENTS, programGroups } from "../content/programs";
 import { groupCards } from "../lib/groupBlocks";
 import { escapeHtml } from "../lib/escapeHtml";
@@ -499,8 +500,7 @@ import("../lib/groupForEmail")
     }
     check("the webhook's note to the coach keeps the block's label", read("src/app/api/webhooks/stripe/route.ts").includes("cohortLabel: cohort?.label ?? cohortId,"));
 
-    const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-    check("this script is in the npm test chain", pkg.scripts.test.includes("npx tsx src/scripts/test-email-group-names.ts"));
+    check("npm test runs this script", npmTestRuns("src/scripts/test-email-group-names.ts"));
   })
   .then(() => {
     if (failed > 0) {

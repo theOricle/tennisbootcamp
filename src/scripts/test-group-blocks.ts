@@ -36,6 +36,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -539,8 +540,7 @@ console.log("The pages build their cards from the open blocks");
   check("the panel filters them as the dashboard does", panelSrc.includes("accountOpenCards(cards, { enrolledCohortIds: [], players })"));
   const card = read("src/components/sections/ProgramGroupCard.tsx");
   check("the card types no amount, no length and no day name of its own", !/\$\d/.test(card) && !/\b(Sundays|Saturdays|Wednesdays)\b/.test(card.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "")));
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-group-blocks.ts"));
+  check("npm test runs this file", npmTestRuns("src/scripts/test-group-blocks.ts"));
 }
 
 if (failed > 0) {

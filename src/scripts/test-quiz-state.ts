@@ -25,6 +25,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -539,7 +540,7 @@ check("the webhook reads the names from the rows it marked paid", read("src/app/
 // backlog #84 (a test payment's page says it was a test, and test-paid-only.ts
 // renders every state); a live payment's words are unchanged.
 check("the confirmation page tells a guest to check their email and what the dashboard shows", read("src/lib/paymentConfirmation.ts").includes("Check your email for the link to set up your account: it names the players you enrolled") && read("src/lib/paymentConfirmation.ts").includes("Your dashboard then shows this enrollment") && read("src/app/enroll/[cohortId]/confirmed/page.tsx").includes("enrollConfirmation({"));
-check("this script is in the npm test chain", JSON.parse(read("package.json")).scripts.test.includes("src/scripts/test-quiz-state.ts"));
+check("npm test runs this script", npmTestRuns("src/scripts/test-quiz-state.ts"));
 
 if (failed > 0) {
   console.error(`\n${failed} check(s) failed.`);

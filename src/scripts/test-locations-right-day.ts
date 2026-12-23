@@ -30,6 +30,7 @@ import "./stub-server-only";
 import { failCohortReads, setCohortRows } from "./stub-cohort-reads";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { COHORT_TOTAL_CENTS, COHORT_WEEKS, listedPrograms, programGroups } from "../content/programs";
@@ -425,8 +426,7 @@ async function main() {
 
   // ── Wiring ──────────────────────────────────────────────────────────────
   console.log("Wiring");
-  const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-  check("npm test runs this file", () => pkg.scripts.test.includes("npx tsx src/scripts/test-locations-right-day.ts"));
+  check("npm test runs this file", () => npmTestRuns("src/scripts/test-locations-right-day.ts"));
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed.`);

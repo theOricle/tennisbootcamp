@@ -14,6 +14,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import {
   AFTER_SETUP_DEFAULT,
   CODE_COPY,
@@ -566,7 +567,7 @@ function sourcePins() {
   }
 
   console.log("Wiring: this file runs in npm test");
-  check("package.json runs it", read("package.json").includes("npx tsx src/scripts/test-sign-in-code.ts"));
+  check("npm test runs it", npmTestRuns("src/scripts/test-sign-in-code.ts"));
 }
 
 flows()

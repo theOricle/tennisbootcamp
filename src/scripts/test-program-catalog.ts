@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -466,8 +467,7 @@ const dashboardView = read("src/app/dashboard/DashboardView.tsx");
 // Re-pinned for backlog #88: nor while "Open at your level" lists one.
 check("dashboard: a suggestion is one row with who, when and who it fits, shown only when no group with dates is listed", dashboardView.includes("programWhoWhenLine(groups)") && dashboardView.includes("`Fits ${fit.name ?? \"you\"}`") && dashboardView.includes("const showSuggestions = suggestions.length > 0 && signedInOpenCards(openGroups).length === 0 && openForTier.length === 0;") && !dashboardView.includes("<ProgramCardList"));
 check("dashboard: the aside is the locked secondary label, with no arrow typed after it", read("src/components/sections/OpenGroups.tsx").includes("Browse Programs") && !read("src/components/sections/OpenGroups.tsx").includes("Browse Programs →") && !dashboardView.includes("→") && !dashboardView.includes("View all"));
-const pkg = JSON.parse(read("package.json")) as { scripts: { test: string } };
-check("npm test runs this file", pkg.scripts.test.includes("npx tsx src/scripts/test-program-catalog.ts"));
+check("npm test runs this file", npmTestRuns("src/scripts/test-program-catalog.ts"));
 check("design-system.md documents the program cards", read("ops/briefs/design-system.md").includes("## Program cards"));
 
 if (failed > 0) {

@@ -14,6 +14,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmTestRuns } from "./run-tests.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TierLine } from "../components/tiers/TierLine";
@@ -314,10 +315,9 @@ check("the matrix label reads tier words and the band", matrix.includes("formatT
 check("admin rows show the tier with its level", players.includes("<TierChip level={player.level} showLevel />") && assessments.includes("showLevel"));
 check("Unranked is the one no-level word", !/Unleveled</.test(players) && !players.includes('"Unleveled"') && !read("src/components/participants/WhoIsThisFor.tsx").includes("Not leveled yet") && index.includes("export function UnrankedTag"));
 
-// Docs and the test chain.
+// Docs, and npm test runs this file.
 check("design-system.md documents the tier tokens", read("ops/briefs/design-system.md").includes("## Tier tokens"));
-// Only membership: another PR may append its own script after this one.
-check("test-tiers is in the npm test chain", JSON.parse(read("package.json")).scripts.test.includes("src/scripts/test-tiers.ts"));
+check("npm test runs test-tiers", npmTestRuns("src/scripts/test-tiers.ts"));
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Audit PR H (2026-10-10): player tier moments — the quiz's provisional tier
