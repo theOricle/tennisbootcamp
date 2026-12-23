@@ -90,6 +90,26 @@ export function setRpcFailure(next: RpcFailure | null): void {
   rpcFailure = next;
 }
 
+/**
+ * Which claim_seat_holds the database has: the one migration 0019 leaves
+ * (the default), or 0016's, as on a database where 0019 has not run.
+ */
+let claimRule: "0019" | "0016" = "0019";
+export function setSeatClaimRule(rule: "0019" | "0016"): void {
+  claimRule = rule;
+}
+
+/**
+ * Called as the claim function is entered, before it reads a row: a test
+ * holds one press there while another runs (two presses at the same
+ * instant). The function itself still runs whole, as under its lock.
+ */
+type RpcGate = (name: string, args: Record<string, unknown>) => Promise<void> | void;
+let rpcGate: RpcGate | null = null;
+export function setRpcGate(next: RpcGate | null): void {
+  rpcGate = next;
+}
+
 let afterQuery: AfterQuery | null = null;
 export function setAfterQuery(next: AfterQuery | null): void {
   afterQuery = next;
@@ -333,7 +353,12 @@ function query(table: string) {
 }
 
 /** claim_seat_holds, by its TypeScript twin, on the rows in memory. */
-function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+async function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+  if (rpcGate) await rpcGate(name, args);
+  return claimRpc(name, args);
+}
+
+function claimRpc(name: string, args: Record<string, unknown>): Promise<Answer> {
   const failed = rpcFailure?.(name) ?? null;
   if (failed === "throw") return Promise.reject(new Error("fetch failed"));
   if (failed === "empty") return Promise.resolve({ data: null, error: null });
@@ -381,7 +406,14 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
     },
     new Date(),
     newId,
-    invites as unknown as OpenInvitation[]
+    // With the name on file of the account's player each names, as the
+    // function joins it (0019).
+    invites.map((r) => ({
+      ...r,
+      participant_name:
+        ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ?? null,
+    })) as unknown as OpenInvitation[],
+    claimRule
   );
   tables.seat_holds = plan.holds;
   return Promise.resolve({

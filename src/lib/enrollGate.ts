@@ -904,6 +904,62 @@ function seatName(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/** A name as its words: accents, case and punctuation aside. */
+function nameWords(name: string | null | undefined): string[] {
+  return (name ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+}
+
+/** Two words one letter apart: one changed, added or dropped. */
+function oneLetterApart(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/**
+ * Whether a typed name is the name on file with its spelling edited (backlog
+ * #129): the same child, typed another way. Signed out, the sign-up page
+ * starts on the invited child's name and the family may change it: a middle
+ * name or an initial added or dropped, an accent, a hyphen, a surname put
+ * right by a letter.
+ *
+ * The first name must be the same word, and every other word of the shorter
+ * name must be in the longer one: the same word, its initial, or (four
+ * letters and up) one letter apart. A different first name is another
+ * child, however alike the rest: a sibling is never taken for the invited
+ * child. A first name alone is never enough when the name on file has more.
+ */
+export function sameChildName(onFile: string | null | undefined, typed: string | null | undefined): boolean {
+  const a = nameWords(onFile);
+  const b = nameWords(typed);
+  if (a.length === 0 || b.length === 0) return false;
+  if (a[0] !== b[0]) return false;
+  const [short, long] = a.length <= b.length ? [a.slice(1), b.slice(1)] : [b.slice(1), a.slice(1)];
+  if (short.length === 0) return long.length === 0;
+  const left = [...long];
+  return short.every((word) => {
+    const at = left.findIndex(
+      (other) =>
+        other === word ||
+        (word.length === 1 && other.startsWith(word)) ||
+        (other.length === 1 && word.startsWith(other)) ||
+        (word.length >= 4 && other.length >= 4 && oneLetterApart(word, other))
+    );
+    if (at < 0) return false;
+    left.splice(at, 1);
+    return true;
+  });
+}
+
 /**
  * Whether an invitation may be used for this player (backlog #121): one
  * that names a player is only ever used for that player.
@@ -911,7 +967,10 @@ function seatName(name: string | null | undefined): string {
  *   - It names an account's player (`participant_id`): for that player, by
  *     id; or, for a typed player (signed out, the sign-up page starts on the
  *     invited player's name), by that player's name on file (`nameOnFile`,
- *     spaces and case aside). A name that could not be read matches nobody.
+ *     spaces and case aside, or its spelling edited: sameChildName, backlog
+ *     #129. Before, an edit to the invited child's name made a second row at
+ *     the full price beside the invited one). A name that could not be read
+ *     matches nobody.
  *   - It names a typed player (`player_name`): for the player of that name.
  *   - It names nobody (sent to the email alone): for the first player on
  *     the request, as before.
@@ -935,7 +994,7 @@ export function inviteServesPlayer(input: {
     const own = (input.player.participantId ?? "").trim();
     if (own) return own === named;
     const onFile = seatName(input.nameOnFile);
-    return onFile !== "" && onFile === typed;
+    return onFile !== "" && (onFile === typed || sameChildName(input.nameOnFile, input.player.name));
   }
   const seat = seatName(input.invite.player_name);
   if (seat) return seat === typed;

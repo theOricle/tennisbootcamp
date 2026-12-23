@@ -1129,6 +1129,9 @@ async function inviteCredit(
   const siblings: Sibling[] = [];
   // A sibling's seat whose payment already used a $20 takes no other.
   const usedBySiblings: string[] = [];
+  // The account's paid seats (backlog #129): the $20 one names is used, even
+  // in the moment before its booking is marked so. They are never weighed.
+  const paidSiblingIds: string[] = [];
   if (accountId) {
     let answer: { data: unknown; error: { code?: string | null } | null };
     try {
@@ -1136,7 +1139,7 @@ async function inviteCredit(
         .from("cohort_invites")
         .select("*")
         .eq("user_id", accountId)
-        .in("status", ["invited", "expired"]);
+        .in("status", ["invited", "expired", "paid"]);
     } catch {
       throw new CreditRecordsUnavailable("invitations");
     }
@@ -1147,6 +1150,7 @@ async function inviteCredit(
     for (const row of (answer.data as Sibling[] | null) ?? []) {
       if (row.id === invite.id || sameRequest.includes(row.id)) continue;
       if ((row.credit_booking_id ?? "").trim()) usedBySiblings.push(row.credit_booking_id as string);
+      else if (row.status === "paid") paidSiblingIds.push(row.id);
       else siblings.push(row);
     }
   }
@@ -1171,8 +1175,26 @@ async function inviteCredit(
   // placeholder id is no uuid: Postgres refuses the whole read for one
   // value that is not (22P02), and a refused read here is a 503.
   const holds = await readAgreementHolds(
-    [...siblings.map((row) => row.id), ...(invite.id && invite.id !== PROSPECTIVE_INVITE_ID ? [invite.id] : [])]
+    [
+      ...siblings.map((row) => row.id),
+      ...paidSiblingIds,
+      ...(invite.id && invite.id !== PROSPECTIVE_INVITE_ID ? [invite.id] : []),
+    ]
   );
+  // A paid sibling's hold that was paid inside its own time kept the $20 it
+  // had reserved: that payment's own record of the $20 it used.
+  for (const hold of holds.tied) {
+    if (
+      hold.invite_id &&
+      paidSiblingIds.includes(hold.invite_id) &&
+      hold.status === "paid" &&
+      hold.credit_booking_id &&
+      hold.paid_at &&
+      new Date(hold.paid_at).getTime() < new Date(hold.expires_at).getTime()
+    ) {
+      usedBySiblings.push(hold.credit_booking_id);
+    }
+  }
   const seats = opts.exceptSeats;
   const ownEmail = seats?.email.trim().toLowerCase();
   const bookings = await loadCreditBookingsOrThrow({
@@ -1271,13 +1293,26 @@ export async function adminMarkInvitePaid(
     console.error("Mark paid refused, the credit records could not be read:", err instanceof Error ? err.name : typeof err);
     return { ok: false, error: MARK_PAID_RECORDS_ERROR };
   }
+  // The row names its $20 before it turns paid (backlog #129). Before, a
+  // row was paid for a moment with its $20 still reading unused and named
+  // nowhere, and a sibling's "I've sent it" in that moment was quoted the
+  // same $20. A mark that is then refused takes the name back off.
+  const namedEarly =
+    seatCredit && (invite.credit_booking_id ?? "").trim() !== seatCredit.bookingId
+      ? await keepSeatCredit(invite.id, seatCredit.bookingId)
+      : false;
   const result = await markInvitePaidAndMaybeConfirm({
     cohortId,
     inviteId,
     payment: { method: "etransfer", note },
     strict: true,
   });
-  if (!result.ok) return result;
+  if (!result.ok) {
+    if (namedEarly && seatCredit) {
+      await restoreSeatCredit(invite.id, seatCredit.bookingId, (invite.credit_booking_id ?? "").trim() || null);
+    }
+    return result;
+  }
 
   const amountCents = cohortBefore ? amountDueCents(cohortBefore.priceCents, seatCredit?.creditCents ?? 0) : null;
 
@@ -1285,6 +1320,12 @@ export async function adminMarkInvitePaid(
     console.error("E-transfer settlement bookkeeping failed (non-blocking):", err);
     return { creditNotRecorded: false };
   });
+  // A $20 whose "used" write failed is not yet this seat's on record: the
+  // name written before the mark comes back off, and "Record the $20" keeps
+  // it once the write goes through, as before.
+  if (settled.creditNotRecorded && namedEarly && seatCredit) {
+    await restoreSeatCredit(invite.id, seatCredit.bookingId, (invite.credit_booking_id ?? "").trim() || null, true);
+  }
   // The seat is marked paid either way. A $20 whose "used" write failed is
   // said on the coach's receipt line, with the step that records it (backlog
   // #108): logged only, it stayed spendable and nobody saw it.
@@ -1791,7 +1832,7 @@ export async function adminMatchSignup(
  * Until 0018 runs there is no column: nothing is kept, and a second mark
  * behaves as it did. Never throws.
  */
-async function keepSeatCredit(inviteId: string, bookingId: string): Promise<void> {
+async function keepSeatCredit(inviteId: string, bookingId: string): Promise<boolean> {
   try {
     const { error } = await createServiceClient()
       .from("cohort_invites")
@@ -1800,8 +1841,35 @@ async function keepSeatCredit(inviteId: string, bookingId: string): Promise<void
     if (error && !/credit_booking_id/i.test(error.message ?? "")) {
       console.error("The seat's $20 not kept on its row (non-blocking):", error.code ?? "unknown");
     }
+    return !error;
   } catch (err) {
     console.error("The seat's $20 not kept on its row (non-blocking):", err instanceof Error ? err.name : typeof err);
+    return false;
+  }
+}
+
+/**
+ * A mark that was refused after its row was given its $20's name, or one
+ * whose $20 could not be marked used (backlog #129): the row reads as it
+ * did before, and only if it still names that $20. Never throws.
+ */
+async function restoreSeatCredit(
+  inviteId: string,
+  bookingId: string,
+  before: string | null,
+  /** The seat was marked paid, and its $20's "used" write failed. */
+  paid = false
+): Promise<void> {
+  try {
+    const write = createServiceClient()
+      .from("cohort_invites")
+      .update({ credit_booking_id: before })
+      .eq("id", inviteId)
+      .eq("credit_booking_id", bookingId);
+    const { error } = await (paid ? write : write.neq("status", "paid"));
+    if (error) console.error("The seat's $20 not taken back off its row (non-blocking):", error.code ?? "unknown");
+  } catch (err) {
+    console.error("The seat's $20 not taken back off its row (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
 }
 
@@ -1839,7 +1907,9 @@ async function settleEtransferEnrollment(
       });
     }
     // The seat keeps which $20 its payment used, once it is marked used
-    // (backlog #127). One not marked yet is kept by "Record the $20".
+    // (backlog #127). One not marked yet is kept by "Record the $20". The
+    // mark wrote it before the row turned paid (backlog #129); written
+    // again here, it changes nothing.
     if (!creditNotRecorded) await keepSeatCredit(invite.id, credit.bookingId);
   }
 
