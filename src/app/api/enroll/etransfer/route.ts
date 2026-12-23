@@ -33,6 +33,7 @@ import {
   linkSeatHold,
   readInviteEnds,
   readOwnLiveHolds,
+  readOwnLiveHoldsOrNull,
   type PriorHold,
   readReservedCredits,
   releaseSeatHolds,
@@ -661,13 +662,22 @@ export async function POST(req: NextRequest) {
             // that was the family's before this request, as on any second
             // press. An ordinary second press, long after the first, comes
             // through here too: its read already had the seat as recorded.
-            const tiedNow = (
-              await readOwnLiveHolds({
-                cohortId: cohort.id,
-                email: String(enrollmentMeta.contactEmail),
-                seatKeys: playerSeatKeys,
-              })
-            ).filter((now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id);
+            const readAgain = await readOwnLiveHoldsOrNull({
+              cohortId: cohort.id,
+              email: String(enrollmentMeta.contactEmail),
+              seatKeys: playerSeatKeys,
+            });
+            // When this second read fails (fix round 129e), what this press
+            // read before its claim is kept for each of these seats, bounded
+            // by its invitation's end as below. That first read may have come
+            // between the other press's claim and its link, before the hold
+            // had its $20: so the $20 is not taken from it, and a put-back
+            // leaves the reservation the hold has. Before, the failed read
+            // answered "none", and the hold went back with the claim's full
+            // time and its $20 dropped.
+            const tiedNow = (readAgain ?? priorHolds.map((prior) => ({ ...prior, creditAsItStands: true }))).filter(
+              (now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id
+            );
             // This press's own claim has renewed each of these holds, so
             // the time read now is the renewed one. If this press fails
             // before it records, the hold goes back to the time it had
@@ -680,14 +690,22 @@ export async function POST(req: NextRequest) {
             // after its invitation ran out. So the invitation's own time is
             // read, and the earlier of the two is kept. The renewed time
             // stays only when neither is known.
+            //
+            // An invitation's end that has passed bounds nothing (129e), as
+            // in linkSeatHold: the press that recorded the seat kept its
+            // hold's own time then, and a put-back to that passed end left
+            // a family who had just been told their seat was held with no
+            // seat held.
             const inviteEnds = await readInviteEnds(tiedNow.map((now) => now.invite_id));
+            const endStillAhead = (inviteId: string | null) => {
+              const end = inviteId ? inviteEnds.get(inviteId) : null;
+              return end && new Date(end).getTime() > Date.now() ? end : null;
+            };
             const recordedSince = tiedNow.map((now) => ({
               ...now,
               expires_at:
-                restoredHoldEnd(
-                  priorHolds.find((prior) => prior.id === now.id)?.expires_at,
-                  now.invite_id ? inviteEnds.get(now.invite_id) : null
-                ) ?? now.expires_at,
+                restoredHoldEnd(priorHolds.find((prior) => prior.id === now.id)?.expires_at, endStillAhead(now.invite_id)) ??
+                now.expires_at,
             }));
             priorHolds = [...priorHolds.filter((prior) => !recordedSince.some((now) => now.id === prior.id)), ...recordedSince];
             for (const [i, id] of holdIdByPlayer.entries()) {

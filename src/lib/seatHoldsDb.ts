@@ -550,6 +550,11 @@ export type PriorHold = {
   expires_at: string;
   credit_booking_id: string | null;
   invite_id: string | null;
+  /**
+   * The hold's $20 could not be read (fix round 129e): a put-back leaves
+   * the reservation the hold has, and writes none.
+   */
+  creditAsItStands?: boolean;
 };
 
 /**
@@ -562,6 +567,19 @@ export async function readOwnLiveHolds(input: {
   email: string;
   seatKeys: readonly string[];
 }): Promise<PriorHold[]> {
+  return (await readOwnLiveHoldsOrNull(input)) ?? [];
+}
+
+/**
+ * The same read, for a caller that must tell a read that failed from one
+ * that found no hold (fix round 129e): null when the read failed. Empty when
+ * holds are not set up.
+ */
+export async function readOwnLiveHoldsOrNull(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[];
+}): Promise<PriorHold[] | null> {
   if (!configured() || input.seatKeys.length === 0) return [];
   try {
     const { data, error } = await createServiceClient()
@@ -573,7 +591,7 @@ export async function readOwnLiveHolds(input: {
       .in("seat_key", [...input.seatKeys]);
     if (error) {
       logFailure("Own holds read", error);
-      return [];
+      return notSetUp(error) ? [] : null;
     }
     const now = Date.now();
     return ((data as PriorHold[] | null) ?? [])
@@ -587,7 +605,7 @@ export async function readOwnLiveHolds(input: {
       }));
   } catch (err) {
     console.error("Own holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
-    return [];
+    return null;
   }
 }
 
@@ -641,6 +659,10 @@ export function restoredHoldEnd(priorEnd: string | null | undefined, inviteEnd: 
  * that is checked in the write itself. A hold that something else has tied
  * to another invitation since (the family's other tab recording the same
  * sign-up) is that record's now, and is left as it stands.
+ *
+ * A hold whose $20 could not be read (`creditAsItStands`, fix round 129e)
+ * goes back with its time and its invitation, and its reservation is left
+ * as the hold has it.
  */
 export async function giveBackSeatHolds(
   ids: readonly string[],
@@ -656,7 +678,12 @@ export async function giveBackSeatHolds(
     for (const inviteId of mayStandAt) {
       await updateHolds(
         "Seat hold restore",
-        { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+        {
+          kind: was.kind,
+          expires_at: was.expires_at,
+          ...(was.creditAsItStands ? {} : { credit_booking_id: was.credit_booking_id }),
+          invite_id: was.invite_id,
+        },
         { ids: [id], from: ["held"], whileInvite: { id: inviteId } }
       );
     }

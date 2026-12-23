@@ -53,6 +53,13 @@
 //      own end, when its read of the holds came before the first press's
 //      claim, came between that claim and its link, or failed
 //
+// And the fifth (129e):
+//
+//   4  (more) an invitation's end that has passed bounds nothing: a hold is
+//      never put back to a time already gone. And a second press whose read
+//      of the holds under its turn fails keeps what it read before its
+//      claim, bounded by the invitation's end, and leaves the hold's $20
+//
 // The claim function itself is run on a real Postgres in
 // test-seat-claim-by-child-sql.ts; the $20 after a paid mark and between two
 // lapsed sign-ups in test-agreement-leftovers.ts (sections 12 and 13).
@@ -692,7 +699,7 @@ async function main() {
     // still had the claim's full 48 hours. The first press then records (its
     // link ends the hold with her invitation), and the second claims.
     tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
-    const readBeforeTheLink = await (async () => {
+    const betweenTheClaimAndTheLink = async (asTheSecondClaims: () => void = () => undefined) => {
       await agreementStep(gran, "t-ava");
       mail.sent = [];
       let started = false;
@@ -715,6 +722,7 @@ async function main() {
           secondAtTheClaim = true;
           reached();
           await go;
+          asTheSecondClaims();
         });
         // If the second press never reaches its claim, the first is let go.
         const unstick = setTimeout(() => reached(), 4000);
@@ -732,8 +740,10 @@ async function main() {
       const other = second ? await (second as Promise<{ status: number; json: Record<string, unknown> }>) : { status: 0, json: {} };
       setRpcGate(null);
       await quiet(() => runAfter());
+      setReadFailure(null);
       return { first, second: other, before, after: { ...rowsOf("seat_holds")[0] }, secondAtTheClaim, holdAtSecondRead };
-    })();
+    };
+    const readBeforeTheLink = await betweenTheClaimAndTheLink();
     check(
       "129d, a second press that read the holds between the first press's claim and its link: what it read was her hold tied to her invitation with the claim's full 48 hours",
       readBeforeTheLink.secondAtTheClaim && readBeforeTheLink.holdAtSecondRead.invite_id === "i-ava" && readBeforeTheLink.holdAtSecondRead.status === "held" && hoursLeft(readBeforeTheLink.holdAtSecondRead) > 47,
@@ -780,6 +790,77 @@ async function main() {
     })();
     check("129d, a second press whose read of its own holds failed before its claim, and which then fails: her hold ends with her invitation, 6 hours on (it was left with the renewed 48)", readFailed.counted.status === 200 && readFailed.ownRead > 0 && readFailed.claimed && readFailed.refusedReads === 1 && endsWithHerInvitation(readFailed), { counted: readFailed.counted.status, ownRead: readFailed.ownRead, refusedReads: readFailed.refusedReads, claimed: readFailed.claimed, ...shown(readFailed) });
     check("…with her $20 and the first press's record as they stood, nothing sent and the turn given back", readFailed.after.credit_booking_id === avaCredit.id && nothingMore(), { mails: mail.sent.map((m) => m.subject), flags: flags() });
+
+    // An invitation's end that has passed bounds nothing (fix round 129e).
+    // Ava's own row still reads "invited", and its time ran out an hour ago.
+    // A press from the dashboard records her seat at that row and holds it
+    // for the block's 48 hours: the link leaves the hold's time alone when
+    // the row's own has passed. A second press then fails after its claim.
+    // Her hold was put back to the row's end, an hour gone: the family had
+    // just been told the seat was held, and no seat was held.
+    setSignedIn(HOLDER);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite({ expires_at: new Date(Date.now() - 3600 * 1000).toISOString() })] });
+    activated();
+    const lapsedRow = await (async () => {
+      const dashboard = signup(HOLDER.email, [AVA_PICKED]);
+      await agreementStep(dashboard);
+      const first = await sentIt(dashboard);
+      mail.sent = [];
+      const before = { ...rowsOf("seat_holds")[0] };
+      setRpcGate(() => {
+        setRpcGate(null);
+        toDraft();
+      });
+      const second = await sentIt(dashboard);
+      setRpcGate(null);
+      return { first, second, before, after: { ...rowsOf("seat_holds")[0] } };
+    })();
+    check(
+      "129e, her row reads invited and its time ran out an hour ago: a press from the dashboard records her seat at that row and holds it 48 hours",
+      lapsedRow.first.status === 200 && invites().length === 1 && invite("i-ava").payment_method === "etransfer" && hoursLeft(invite("i-ava")) < 0 && lapsedRow.before.invite_id === "i-ava" && lapsedRow.before.status === "held" && hoursLeft(lapsedRow.before) > 47,
+      { first: lapsedRow.first, rows: invites().map((i) => [i.id, i.status, i.payment_method, i.expires_at]), before: lapsedRow.before }
+    );
+    check("…and a second press that fails after its claim puts her hold back with the time it had (it was put back to the row's end, an hour gone)", asItStood(lapsedRow) && hoursLeft(lapsedRow.after) > 47, shown(lapsedRow));
+    check("…with her $20 as it stood, nothing sent, no second row and the turn given back", lapsedRow.after.credit_booking_id === lapsedRow.before.credit_booking_id && mail.sent.length === 0 && invites().length === 1 && rowsOf("enrollments").length === 1 && flags("etransfer_press").length === 0, { mails: mail.sent.map((m) => m.subject), flags: flags() });
+
+    // The read under the turn fails (fix round 129e). As in case 2 above,
+    // the second press read the holds between the first press's claim and
+    // its link: her hold tied to her invitation, with the claim's 48 hours
+    // and no $20 on it yet. The first press records, the second claims and
+    // takes the turn, and its second read of the holds fails. The press then
+    // fails (the block went back to draft). Her hold was put back as that
+    // first read had it: 48 hours, and its $20 reservation dropped.
+    setSignedIn(null);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    let holdReads = 0;
+    const rereadFailed = await betweenTheClaimAndTheLink(() =>
+      // The first read of the holds after the claim is the one under the turn.
+      setReadFailure((table) => (table === "seat_holds" && ++holdReads === 1 ? { code: "57014", message: "canceling statement due to statement timeout" } : null))
+    );
+    check(
+      "129e, a second press that read the holds between the first press's claim and its link (48 hours, no $20 yet), and whose read under its turn then fails",
+      rereadFailed.secondAtTheClaim && holdReads >= 1 && rereadFailed.holdAtSecondRead.invite_id === "i-ava" && (rereadFailed.holdAtSecondRead.credit_booking_id ?? null) === null && hoursLeft(rereadFailed.holdAtSecondRead) > 47 && rereadFailed.before.credit_booking_id === avaCredit.id,
+      { secondAtTheClaim: rereadFailed.secondAtTheClaim, holdReads, read: rereadFailed.holdAtSecondRead, before: rereadFailed.before }
+    );
+    check("…when it then fails, her hold ends with her invitation, 6 hours on (it went back with the 48 it first read)", endsWithHerInvitation(rereadFailed), shown(rereadFailed));
+    check("…and keeps her $20 (the reservation was dropped), with the first press's record as it stood, nothing sent and the turn given back", rereadFailed.after.credit_booking_id === avaCredit.id && nothingMore(), { credit: rereadFailed.after.credit_booking_id, mails: mail.sent.map((m) => m.subject), flags: flags() });
+
+    // The read that tells a failure from "no hold", and the put-back that leaves a $20 it could not read.
+    tables({ seat_holds: [{ id: "h-ava", cohort_id: "et", email: HOLDER.email, seat_key: "k-ava", kind: "etransfer", status: "held", expires_at: soon(), invite_id: "i-ava", credit_booking_id: avaCredit.id }] });
+    const readWhole = await holdsDb.readOwnLiveHoldsOrNull({ cohortId: "et", email: HOLDER.email, seatKeys: ["k-ava"] });
+    const readNone = await holdsDb.readOwnLiveHoldsOrNull({ cohortId: "et", email: HOLDER.email, seatKeys: ["k-other"] });
+    setReadFailure((table) => (table === "seat_holds" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+    const readRefused = await quiet(() => holdsDb.readOwnLiveHoldsOrNull({ cohortId: "et", email: HOLDER.email, seatKeys: ["k-ava"] }));
+    const readRefusedAsBefore = await quiet(() => holdsDb.readOwnLiveHolds({ cohortId: "et", email: HOLDER.email, seatKeys: ["k-ava"] }));
+    setReadFailure(null);
+    check("a read of the family's holds that fails answers null, and one that finds no hold answers none; the read every other caller uses answers none for both, as it did", readWhole?.length === 1 && readWhole[0].credit_booking_id === avaCredit.id && readNone?.length === 0 && readRefused === null && readRefusedAsBefore.length === 0, { readWhole, readNone, readRefused, readRefusedAsBefore });
+    const sixHours = String(rowsOf("seat_holds")[0].expires_at);
+    rowsOf("seat_holds")[0].expires_at = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+    const wasTied = { id: "h-ava", kind: "etransfer", expires_at: sixHours, credit_booking_id: null, invite_id: "i-ava" };
+    await quiet(() => holdsDb.giveBackSeatHolds(["h-ava"], [{ ...wasTied, creditAsItStands: true }]));
+    const keptCredit = { ...rowsOf("seat_holds")[0] };
+    await quiet(() => holdsDb.giveBackSeatHolds(["h-ava"], [wasTied]));
+    check("a hold put back with a $20 that could not be read gets its time and keeps the $20 it has; one whose $20 was read gets that back too, as it did", keptCredit.expires_at === sixHours && keptCredit.credit_booking_id === avaCredit.id && keptCredit.status === "held" && (rowsOf("seat_holds")[0].credit_booking_id ?? null) === null, { keptCredit, after: rowsOf("seat_holds")[0] });
 
     // The time a hold is put back with: the earlier of the two, whichever is known.
     const at = (hours: number) => new Date(Date.UTC(2027, 0, 1, hours)).toISOString();
