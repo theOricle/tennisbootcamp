@@ -38,6 +38,14 @@
 //   4  (more) two presses by the link, the second reading just after the
 //      first's claim: the second takes its turn, and each email goes once
 //
+// And the third fix round (129c):
+//
+//   4  (more) a second press that fails after its claim puts the hold back
+//      with the time it had, and is not left held for longer
+//   4  (more) signed in, a press by the link and one from the dashboard, the
+//      second reading just after the first's claim: the second takes its
+//      turn, and each email goes once
+//
 // The claim function itself is run on a real Postgres in
 // test-seat-claim-by-child-sql.ts; the $20 after a paid mark and between two
 // lapsed sign-ups in test-agreement-leftovers.ts (sections 12 and 13).
@@ -52,6 +60,7 @@ import {
   setAuthUsers,
   setFlagsMigrated,
   setMigrated,
+  setReadFailure,
   setRpcGate,
   setSeatClaimRule,
   setTables,
@@ -486,7 +495,7 @@ async function main() {
     // On that tie alone the second press took the seat for recorded, asked
     // for no turn and went on beside the first: one row, and each email
     // twice.
-    const justAfterTheClaim = async (meta: Meta, inviteToken: string) => {
+    const justAfterTheClaim = async (meta: Meta, inviteToken: string, secondPressBy: { inviteToken?: string } = { inviteToken }) => {
       await agreementStep(meta, inviteToken);
       mail.sent = [];
       let second: Promise<{ status: number; json: Record<string, unknown> }> | null = null;
@@ -511,7 +520,7 @@ async function main() {
         const held = new Promise<void>((resolve) => (letGo = resolve));
         // If the second press reaches neither, the first is let go.
         const unstick = setTimeout(() => letGo?.(), 4000);
-        second = ask({ cohortId: "et", enrollmentMeta: meta, inviteToken });
+        second = ask({ cohortId: "et", enrollmentMeta: meta, inviteToken: secondPressBy.inviteToken });
         await held;
         clearTimeout(unstick);
         firstHeld = false;
@@ -538,7 +547,96 @@ async function main() {
     mail.sent = [];
     const linkLater = await sentIt(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava");
     check("…and a later press by the link sends nothing, makes no row and leaves no turn", linkLater.status === 200 && mail.sent.length === 0 && invites().length === 1 && liveHolds(GRAN).length === 1 && rowsOf("enrollments").length === 1 && flags("etransfer_press").length === 0, { linkLater, mails: mail.sent.map((m) => m.subject), flags: flags() });
+
+    // The same race through a second door (fix round 129c): a signed-in
+    // family presses by the link in one tab and from the dashboard, with no
+    // link, in another. The first press's claim has tied Ava's hold to her
+    // invitation and recorded nothing yet. The press with no link read that
+    // tie as a transfer on record (the invitation is not one its own claim
+    // names), asked for no turn and went on beside the first: one row, and
+    // each email twice.
+    setSignedIn(HOLDER);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    activated();
+    const twoDoors = await justAfterTheClaim(signup(HOLDER.email, [AVA_PICKED]), "t-ava", {});
+    check(
+      "signed in, a press by the link and one from the dashboard just after its claim: her hold was tied to her invitation, with nothing recorded",
+      JSON.stringify(twoDoors.holdAtSecondRead) === JSON.stringify([["etransfer", "i-ava", "held"]]),
+      twoDoors.holdAtSecondRead
+    );
+    check("…the press from the dashboard asks for the seat's turn (it went on without one)", twoDoors.secondPress === "asked for the turn", twoDoors.secondPress);
+    check("…both are answered, with the same details", twoDoors.first.status === 200 && twoDoors.second?.status === 200 && details(twoDoors.first.json) === details(twoDoors.second.json), twoDoors);
+    check("…one row, one seat at that row, her $20 once, one pending record", invites().length === 1 && invite("i-ava").payment_method === "etransfer" && liveHolds(HOLDER.email).length === 1 && liveHolds(HOLDER.email)[0].invite_id === "i-ava" && liveHolds(HOLDER.email)[0].credit_booking_id === avaCredit.id && rowsOf("enrollments").length === 1, { rows: invites().length, holds: liveHolds(HOLDER.email), records: rowsOf("enrollments").length });
+    check("…and the instructions, the coach's notice and the account email once each (the first two went twice)", count(isInstructions) === 1 && count(isCoachNotice) === 1 && count(isAccountNotice) === 1, mail.sent.map((m) => m.subject));
+    check("…with the turn given back", flags("etransfer_press").length === 0, flags());
+    mail.sent = [];
+    const dashboardLater = await sentIt(signup(HOLDER.email, [AVA_PICKED]));
+    const linkAfterThat = await sentIt(signup(HOLDER.email, [AVA_PICKED]), "t-ava");
+    check("…and a later press from either door sends nothing, makes no row and leaves no turn", dashboardLater.status === 200 && linkAfterThat.status === 200 && mail.sent.length === 0 && invites().length === 1 && liveHolds(HOLDER.email).length === 1 && rowsOf("enrollments").length === 1 && flags("etransfer_press").length === 0, { dashboardLater, linkAfterThat, mails: mail.sent.map((m) => m.subject), flags: flags() });
+
+    // A second press that fails after its claim (fix round 129c). The first
+    // press recorded the seat a while ago, and 6 hours of its hold are left.
+    // The second press's claim renews the hold to the full 48, and the press
+    // then fails before it records anything: the hold goes back as it stood,
+    // with its 6 hours. It was left with the renewed 48: the press took the
+    // hold as it read it after its own claim for the one the family had
+    // before, so the seat stayed held long after its invitation ran out.
+    const hoursLeft = (hold: Record<string, unknown> | undefined) => (new Date(String(hold?.expires_at)).getTime() - Date.now()) / 3600000;
+    const secondPressFails = async (meta: Meta, inviteToken: string | undefined, failAtTheClaim: () => void) => {
+      await agreementStep(meta, inviteToken);
+      const first = await sentIt(meta, inviteToken);
+      const hold = rowsOf("seat_holds")[0];
+      hold.expires_at = soon();
+      const before = { ...hold };
+      mail.sent = [];
+      // The claim itself still runs whole, and renews the hold.
+      setRpcGate(() => {
+        setRpcGate(null);
+        failAtTheClaim();
+      });
+      const second = await sentIt(meta, inviteToken);
+      setRpcGate(null);
+      setReadFailure(null);
+      return { first, second, before, after: { ...rowsOf("seat_holds")[0] } };
+    };
+    const asItStood = (r: Awaited<ReturnType<typeof secondPressFails>>) =>
+      r.first.status === 200 &&
+      r.second.status !== 200 &&
+      r.after.id === r.before.id &&
+      r.after.status === "held" &&
+      r.after.expires_at === r.before.expires_at &&
+      r.after.invite_id === r.before.invite_id &&
+      r.after.credit_booking_id === r.before.credit_booking_id &&
+      r.after.kind === r.before.kind;
+    const shown = (r: Awaited<ReturnType<typeof secondPressFails>>) => ({ first: r.first.status, second: r.second, hoursBefore: hoursLeft(r.before).toFixed(2), hoursAfter: hoursLeft(r.after).toFixed(2), before: r.before, after: r.after });
+    const toDraft = () => {
+      rowsOf("cohorts")[0].status = "draft";
+    };
+    setSignedIn(null);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    const draftByLink = await secondPressFails(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava", toDraft);
+    check("a second press by the link that fails after its claim (the block went back to draft): her hold is put back with the 6 hours it had (it was left with the renewed 48)", asItStood(draftByLink) && hoursLeft(draftByLink.after) < 7, shown(draftByLink));
+    check("…with nothing sent, no second row and the turn given back", mail.sent.length === 0 && invites().length === 1 && rowsOf("enrollments").length === 1 && flags("etransfer_press").length === 0, { mails: mail.sent.map((m) => m.subject), flags: flags() });
+    tables();
+    const draftTyped = await secondPressFails(pat, undefined, toDraft);
+    check("the same with no link, a typed child: the hold keeps its 6 hours", asItStood(draftTyped) && hoursLeft(draftTyped.after) < 7 && mail.sent.length === 0 && flags("etransfer_press").length === 0, shown(draftTyped));
+    // A failure further on, once the seats are held: the amount cannot be read.
+    setSignedIn(HOLDER);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    activated();
+    const unreadable = await secondPressFails(signup(HOLDER.email, [AVA_PICKED]), "t-ava", () =>
+      setReadFailure((table) => (table === "assessment_bookings" ? { code: "57014", message: "canceling statement due to statement timeout" } : null))
+    );
+    check("…and when the amount cannot be read after the claim: the hold keeps its 6 hours and her $20", asItStood(unreadable) && hoursLeft(unreadable.after) < 7 && unreadable.after.credit_booking_id === avaCredit.id && mail.sent.length === 0 && flags("etransfer_press").length === 0, shown(unreadable));
+    // A second press that goes through is as it was: the hold ends when the
+    // invitation does, and nothing is sent.
+    setSignedIn(null);
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    const goesThrough = await secondPressFails(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava", () => undefined);
+    check("a second press that goes through is as it was: the hold ends with her invitation, and nothing is sent", goesThrough.second.status === 200 && goesThrough.after.id === goesThrough.before.id && goesThrough.after.expires_at === invite("i-ava").expires_at && goesThrough.after.invite_id === "i-ava" && mail.sent.length === 0 && flags("etransfer_press").length === 0, shown(goesThrough));
+
     // A press that fails after the other recorded leaves that record standing.
+    setSignedIn(null);
     tables();
     const lateTwo = await staleRead(signup("pat@example.com", [{ name: "Pat Lee" }, { name: "Quinn Lee" }], "Pat Lee"));
     check("two children on each press: a row and a seat for each, and each email once for each", lateTwo.first.status === 200 && lateTwo.second.status === 200 && invites().length === 2 && liveHolds("pat@example.com").length === 2 && count(isInstructions) === 2 && count(isCoachNotice) === 2, { rows: invites().length, mails: mail.sent.map((m) => m.subject) });

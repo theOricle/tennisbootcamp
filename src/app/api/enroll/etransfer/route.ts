@@ -635,21 +635,15 @@ export async function POST(req: NextRequest) {
           newHoldIdByPlayer[i] = priorHolds.some((prior) => prior.id === seat.id) ? null : seat.id;
         });
         unrecordedHoldIds = hold.seats.map((seat) => seat.id);
-        // A seat whose transfer is already on record (its hold was live and
-        // tied to its row before this press) needs no turn: nothing new is
-        // made or sent for it. A hold tied to the link's own invitation is
-        // not that: the claim itself makes that tie, before anything is
-        // recorded, so another press's claim may have made it a moment ago.
-        // Such a seat takes its turn like any other, and a second press by
-        // the link waits for the first to record.
-        const unrecorded = hold.seats
-          .filter(
-            (seat) =>
-              !priorHolds.some(
-                (prior) => prior.id === seat.id && prior.kind === "etransfer" && prior.invite_id && prior.invite_id !== claimedInviteId
-              )
-          )
-          .map((seat) => seat.id);
+        // Every seat takes its turn (fix round 129c), one whose hold was
+        // live and tied to a row before this press too. That tie does not
+        // say the transfer is on record: a claim by the link ties the hold
+        // to the link's invitation before anything is recorded, and so does
+        // the claim of a press from another door (the family's link in one
+        // tab, their dashboard in another), which this press cannot tell
+        // from its own. So a second press waits for one that is recording,
+        // and the turn's row then says whether the seat is recorded.
+        const unrecorded = hold.seats.map((seat) => seat.id);
         const turn = await takeEtransferPress(unrecorded);
         if (turn.status === "mine") {
           pressHoldIds = turn.holdIds;
@@ -663,14 +657,25 @@ export async function POST(req: NextRequest) {
             // else can record these seats while it is), and each seat the
             // other press recorded is taken as that press left it: a hold
             // that was the family's before this request, as on any second
-            // press.
+            // press. An ordinary second press, long after the first, comes
+            // through here too: its read already had the seat as recorded.
             const recordedSince = (
               await readOwnLiveHolds({
                 cohortId: cohort.id,
                 email: String(enrollmentMeta.contactEmail),
                 seatKeys: playerSeatKeys,
               })
-            ).filter((now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id);
+            )
+              .filter((now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id)
+              // This press's own claim has renewed each of these holds, so
+              // the time read now is the renewed one. A hold the family had
+              // before this request keeps the time it had then (fix round
+              // 129c): if this press fails before it records, the hold goes
+              // back to that time and is not left held for longer.
+              .map((now) => ({
+                ...now,
+                expires_at: priorHolds.find((prior) => prior.id === now.id)?.expires_at ?? now.expires_at,
+              }));
             priorHolds = [...priorHolds.filter((prior) => !recordedSince.some((now) => now.id === prior.id)), ...recordedSince];
             for (const [i, id] of holdIdByPlayer.entries()) {
               if (id && recordedSince.some((now) => now.id === id)) newHoldIdByPlayer[i] = null;
