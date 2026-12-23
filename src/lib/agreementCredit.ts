@@ -27,6 +27,12 @@
 //     agreement that said $20 off.
 //   - An invitation with no sign-up yet has no agreement: it is weighed from
 //     what the others leave, earliest first, as before.
+//   - The same child with two such lapsed sign-ups, both paid late (backlog
+//     #132): the first payment uses the $20, and the second is still marked
+//     paid at the amount its own agreement states (agreementQuotedAgain).
+//     The $20 is used once and reserved for nobody; the coach is told that
+//     it was quoted on two agreements, and decides. Before, the second
+//     receipt read the full price against an agreement that said $20 off.
 //
 // Every child is weighed in one order, so no two are ever shown the same
 // $20. Pure: the reads are in src/lib/cohortActions.ts (inviteCredit), and
@@ -193,4 +199,63 @@ export function creditForInvite(input: {
     else taken.add(credit.bookingId);
   }
   return null;
+}
+
+/** One of the account's paid invitations, as agreementQuotedAgain reads it. */
+export type PaidCreditRow = {
+  id: string;
+  participantId: string | null;
+  paidAt: string | null;
+  expiresAt: string | null;
+  /** The $20 the row says its payment used (migration 0018), when it names one. */
+  creditBookingId: string | null;
+};
+
+/**
+ * The $20 a late payment's own agreement quoted, when the same child's
+ * other lapsed sign-up, paid late too, has already used it (backlog #132).
+ * Null in every other case, and it is asked only once creditForInvite has
+ * found no $20 for the row.
+ *
+ * All of these, read from the records:
+ *   - the row's sign-up was recorded and has lapsed (it no longer shows as
+ *     pending), and the hold that carries its agreement names a $20;
+ *   - another paid invitation of the account is for the same player, by the
+ *     player's id;
+ *   - that one was marked paid after its own time had run out, so both were
+ *     lapsed when the first was paid (a child paid while still pending took
+ *     the $20 by the rule above, and this row then stays at the full price);
+ *   - its payment used that same $20, and its own agreement named it.
+ *
+ * The answer is this row's own agreement's $20 and the invitation that
+ * used it first. Nothing is reserved or marked used by this: the caller
+ * states the amount, and tells the coach.
+ */
+export function agreementQuotedAgain(input: {
+  /** The row as it stood before the mark. */
+  target: CreditRow;
+  paid: readonly PaidCreditRow[];
+  /** The holds tied to the row or to any of `paid`, oldest first. */
+  holds: readonly CreditHold[];
+  now: Date;
+}): { bookingId: string; firstInviteId: string } | null {
+  const { target, now } = input;
+  const player = (target.participantId ?? "").trim();
+  if (!player || !target.recorded || rowIsPending(target, now)) return null;
+  const agreement = agreementHoldOf(target.id, input.holds, now);
+  const booking = agreement && !agreement.live ? (agreement.hold.credit_booking_id ?? "").trim() : "";
+  if (!booking) return null;
+  const paidLate = (row: PaidCreditRow) =>
+    Boolean(row.paidAt && row.expiresAt) &&
+    new Date(row.paidAt as string).getTime() >= new Date(row.expiresAt as string).getTime();
+  const first = input.paid.find((row) => {
+    if (row.id === target.id || (row.participantId ?? "").trim() !== player || !paidLate(row)) return false;
+    const theirs = input.holds.filter((h) => h.invite_id === row.id);
+    const quoted = theirs.some((h) => (h.credit_booking_id ?? "").trim() === booking);
+    const used =
+      (row.creditBookingId ?? "").trim() ||
+      (theirs.find((h) => h.status === "paid" && h.credit_booking_id)?.credit_booking_id ?? "");
+    return quoted && used === booking;
+  });
+  return first ? { bookingId: booking, firstInviteId: first.id } : null;
 }

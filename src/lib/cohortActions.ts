@@ -32,7 +32,14 @@ import {
   readCreditState,
   type SeatCredit,
 } from "@/lib/assessmentCredit";
-import { CreditRecordsUnavailable, creditForInvite, type CreditRow } from "@/lib/agreementCredit";
+import {
+  CreditRecordsUnavailable,
+  agreementQuotedAgain,
+  creditForInvite,
+  rowIsPending,
+  type CreditRow,
+  type PaidCreditRow,
+} from "@/lib/agreementCredit";
 import { ETRANSFER_AMOUNT_CHANGED_ERROR } from "@/lib/agreementLines";
 import {
   inviteRowPlan,
@@ -60,7 +67,12 @@ import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } 
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { openCreditFlagBooking, recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
-import type { CreditOtherUse } from "@/lib/paymentFlags";
+import {
+  CREDIT_QUOTED_TWICE_KIND,
+  creditQuotedTwiceDetail,
+  creditQuotedTwiceRef,
+  type CreditOtherUse,
+} from "@/lib/paymentFlags";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailFailureForLog,
@@ -1071,10 +1083,24 @@ export async function flagDuplicatePayment(
 // minimum-to-run confirmation and its email behave exactly as after a card
 // payment. Card checkout stays available on every cohort.
 
-/** The invite's price after the assessment credit (for admin display). */
+/**
+ * The invite's price after the assessment credit, as the coach's screens
+ * show it. It is the amount "Mark paid" will state on the receipt (backlog
+ * #132): the same rule, the seat's own agreement included.
+ */
 export async function inviteAmountDueCents(invite: CreditInvite, cohort: Cohort): Promise<number> {
-  return (await inviteAmountDue(invite, cohort)).amountDueCents;
+  const due = await inviteAmountDue(invite, cohort);
+  if (due.creditBookingId) return due.amountDueCents;
+  const own = await ownAgreementCredit(invite);
+  return amountDueCents(cohort.priceCents, own?.creditCents ?? 0);
 }
+
+/**
+ * A seat's $20, and, when it is one its own agreement quoted after the same
+ * child's other late payment had used it (backlog #132), the invitation
+ * that used it first.
+ */
+type InviteCredit = SeatCredit & { quotedAgain?: { firstInviteId: string; firstCohortId: string | null } };
 
 /** The slice of an invite the credit rule reads; `id` and `invited_at` place it among its account's invitations. */
 type CreditInvite = Pick<InviteRow, "email" | "participant_id" | "user_id"> &
@@ -1220,6 +1246,80 @@ async function inviteCredit(
 }
 
 /**
+ * The $20 a late payment's own agreement quoted, when the rule above finds
+ * none for it because the same child's other late payment has used it
+ * (backlog #132; agreementQuotedAgain, src/lib/agreementCredit.ts). Asked by
+ * the coach's "Mark paid" and the coach's screens only, and only after
+ * inviteCredit answered none. Never by a sign-up in progress: nothing is
+ * quoted anew from it, and nothing is reserved or marked used here.
+ *
+ * It reads the account's paid invitations and the holds tied to them and to
+ * this one. It fails closed, as inviteCredit does: a read that fails throws
+ * CreditRecordsUnavailable.
+ */
+async function ownAgreementCredit(invite: CreditInvite): Promise<InviteCredit | null> {
+  const accountId = invite.user_id ?? null;
+  const player = invite.participant_id ?? null;
+  // Only a recorded sign-up of an account's player that is no longer paid
+  // or pending can be one: anything else is answered without a read.
+  if (!accountId || !player || !invite.id || invite.id === PROSPECTIVE_INVITE_ID) return null;
+  if (invite.payment_method !== "etransfer" || !invite.expires_at) return null;
+  const now = new Date();
+  const target: CreditRow = {
+    id: invite.id,
+    participantId: player,
+    // A seat just marked paid is weighed as it stood before the mark.
+    status: !invite.status || invite.status === "paid" ? "invited" : invite.status,
+    invitedAt: invite.invited_at ?? now.toISOString(),
+    expiresAt: invite.expires_at,
+    recorded: true,
+  };
+  if (rowIsPending(target, now)) return null;
+  type PaidRow = Pick<InviteRow, "id" | "cohort_id" | "participant_id" | "expires_at" | "paid_at" | "credit_booking_id">;
+  let answer: { data: unknown; error: { code?: string | null } | null };
+  try {
+    answer = await createServiceClient()
+      .from("cohort_invites")
+      .select("*")
+      .eq("user_id", accountId)
+      .eq("participant_id", player)
+      .eq("status", "paid");
+  } catch {
+    throw new CreditRecordsUnavailable("invitations");
+  }
+  if (answer.error) {
+    console.error("Paid invites read failed:", answer.error.code ?? "unknown");
+    throw new CreditRecordsUnavailable("invitations");
+  }
+  const paidRows = ((answer.data as PaidRow[] | null) ?? []).filter((row) => row.id !== invite.id);
+  if (paidRows.length === 0) return null;
+  const holds = await readAgreementHolds([invite.id, ...paidRows.map((row) => row.id)]);
+  const again = agreementQuotedAgain({
+    target,
+    paid: paidRows.map(
+      (row): PaidCreditRow => ({
+        id: row.id,
+        participantId: row.participant_id ?? null,
+        paidAt: row.paid_at ?? null,
+        expiresAt: row.expires_at ?? null,
+        creditBookingId: (row.credit_booking_id ?? "").trim() || null,
+      })
+    ),
+    holds: holds.tied,
+    now,
+  });
+  if (!again) return null;
+  return {
+    bookingId: again.bookingId,
+    creditCents: ASSESSMENT_CREDIT_CENTS,
+    quotedAgain: {
+      firstInviteId: again.firstInviteId,
+      firstCohortId: paidRows.find((row) => row.id === again.firstInviteId)?.cohort_id ?? null,
+    },
+  };
+}
+
+/**
  * inviteAmountDueCents, plus the booking whose $20 it takes off (if any).
  * The credit is the one the invite row itself reaches: its player's own, else
  * one linked to its account but to no player (creditsForSeats) — the
@@ -1286,9 +1386,13 @@ export async function adminMarkInvitePaid(
   // written (backlog #127): the receipt states it and the settlement spends
   // it, so the two cannot differ. If the records cannot be read, nothing is
   // marked: an amount is never worked out on a guess.
-  let seatCredit: SeatCredit | null;
+  // A late payment whose agreement quoted a $20 that the same child's other
+  // late payment has used since is still marked at its agreement's amount
+  // (backlog #132), and the coach is told below.
+  let seatCredit: InviteCredit | null;
   try {
     seatCredit = await inviteCredit(invite);
+    seatCredit ??= await ownAgreementCredit(invite);
   } catch (err) {
     console.error("Mark paid refused, the credit records could not be read:", err instanceof Error ? err.name : typeof err);
     return { ok: false, error: MARK_PAID_RECORDS_ERROR };
@@ -1330,6 +1434,7 @@ export async function adminMarkInvitePaid(
   // said on the coach's receipt line, with the step that records it (backlog
   // #108): logged only, it stayed spendable and nobody saw it.
   const credit = settled.creditNotRecorded ? { creditNotRecorded: true as const } : {};
+  if (seatCredit?.quotedAgain) await flagCreditQuotedTwice(cohortId, invite, seatCredit.bookingId, seatCredit.quotedAgain);
 
   const cohortAfter = await getCohortById(cohortId);
   const decision = planPaymentReceipt({
@@ -1346,6 +1451,36 @@ export async function adminMarkInvitePaid(
 
   const receipt = await sendMarkPaidReceipt(invite, cohortAfter ?? cohortBefore ?? null, amountCents);
   return { ok: true, receipt, ...credit };
+}
+
+/**
+ * The coach's "Needs a look" line for a seat marked paid at the amount its
+ * own agreement states, when that $20 had already come off the same
+ * child's other late payment (backlog #132). Written once per seat and
+ * booking; it names the other cohort when the records hold it. Nothing is
+ * charged, refunded or reserved: the coach decides. Never throws.
+ */
+async function flagCreditQuotedTwice(
+  cohortId: string,
+  invite: InviteRef,
+  bookingId: string,
+  first: { firstInviteId: string; firstCohortId: string | null }
+): Promise<void> {
+  try {
+    const player = invite.participant_id ? await getParticipant(invite.participant_id).catch(() => null) : null;
+    const elsewhere = first.firstCohortId && first.firstCohortId !== cohortId ? first.firstCohortId : null;
+    const label = elsewhere ? ((await getCohortById(elsewhere).catch(() => null))?.label ?? "").trim() : "";
+    await recordPaymentFlag({
+      kind: CREDIT_QUOTED_TWICE_KIND,
+      ref: creditQuotedTwiceRef(bookingId, invite.id),
+      cohortId,
+      email: invite.email,
+      playerName: player?.full_name ?? seatNameOf(invite),
+      detail: creditQuotedTwiceDetail(label || null),
+    });
+  } catch (err) {
+    console.error("The $20 quoted on two agreements was not noted (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
 }
 
 /**

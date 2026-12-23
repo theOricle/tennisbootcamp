@@ -16,7 +16,20 @@
 import { normalizeParticipantName } from "@/lib/participantInput";
 import { paidInviteHit } from "@/lib/stripeOutcome";
 
-export type PaymentFlagKind = "double_payment" | "credit_not_recorded" | typeof CANCELLED_NOTICE_KIND;
+export type PaymentFlagKind =
+  | "double_payment"
+  | "credit_not_recorded"
+  | typeof CREDIT_QUOTED_TWICE_KIND
+  | typeof CANCELLED_NOTICE_KIND;
+
+/**
+ * One $20 quoted on two agreements, both paid (backlog #132): the same
+ * child's two sign-ups lapsed, each agreement had taken the same $20 off,
+ * and both transfers arrived late. Each receipt reads its own agreement's
+ * amount, so the $20 came off two prices though it is used once. The line
+ * tells the coach, who decides; "Mark checked" clears it.
+ */
+export const CREDIT_QUOTED_TWICE_KIND = "credit_quoted_twice";
 
 /**
  * Not a line for the coach: the record that the coach was emailed about a
@@ -201,6 +214,19 @@ export function flagInviteId(flag: Pick<PaymentFlag, "kind" | "detail">): string
   return match ? match[1] : null;
 }
 
+// ─── One $20 quoted on two agreements, both paid late (backlog #132) ─────────
+
+/** The once-only name of the line: the $20, and the seat marked paid second. */
+export function creditQuotedTwiceRef(bookingId: string, inviteId: string): string {
+  return `${bookingId}|${inviteId}`;
+}
+
+/** The fact kept with the flag: the other cohort's label, when it is another cohort and the records name it. */
+export function creditQuotedTwiceDetail(otherCohortLabel: string | null): string | null {
+  const label = (otherCohortLabel ?? "").trim().slice(0, 200);
+  return label ? `cohort:${label}` : null;
+}
+
 /** The heading over the flags on the group's admin page. */
 export const PAYMENT_FLAGS_HEADING = "Needs a look";
 
@@ -227,6 +253,14 @@ export function paymentFlagLine(flag: Pick<PaymentFlag, "kind" | "player_name" |
     return {
       title: `${who}: the $20 assessment credit was not recorded as used`,
       body: `The spot is marked paid with the $20 off, but the credit still reads unused, so it could come off a second price. Choose ${RECORD_CREDIT_BUTTON}.`,
+    };
+  }
+  if (flag.kind === CREDIT_QUOTED_TWICE_KIND) {
+    const label = /^cohort:(.+)$/.exec(flag.detail ?? "")?.[1]?.trim() ?? "";
+    const where = label ? `this spot and the one in ${label}` : "this spot and another of this player's";
+    return {
+      title: `${who}: the $20 was quoted on two agreements`,
+      body: `The same $20 assessment credit was quoted on two agreements: ${where}. Both were paid after their holds ran out, and each receipt reads the amount its agreement stated, so the $20 came off both prices. Decide whether to settle the extra $20 with the family. Nothing has been charged or refunded.`,
     };
   }
   return { title: `${who}: a payment needs a look`, body: flag.detail ?? "" };
