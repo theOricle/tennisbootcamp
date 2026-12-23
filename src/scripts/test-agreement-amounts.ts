@@ -822,7 +822,22 @@ async function main() {
             }
           }
           const off = [...shown].filter(([pid, amount]) => amount === PRICE - 2000 && !spent.has(pid)).map(([pid]) => pid);
-          check(`${name}: every child shown $20 off has a $20 of their own to take it from`, eachHasOne(off, left), { off, standing: left.map((b) => b.participant_id ?? "nobody") });
+          // Backlog #129: sign-ups that have lapsed or been released, each
+          // with an agreement that took the same $20 off, are each shown
+          // their own agreement's amount. The $20 is one, and only the one
+          // that is paid uses it, so they stand for it once here. Before,
+          // the $20 was ranked to one of them and the other read the full
+          // price against its agreement.
+          const sharedByAgreement = new Set<string>();
+          const offOnce = off.filter((pid) => {
+            const row = (rowsOf("cohort_invites") as Row[]).find((r) => String(r.participant_id) === pid && r.status !== "paid");
+            const booking = reserved.get(pid);
+            if (!row || isLive(row) || !booking) return true;
+            if (sharedByAgreement.has(booking)) return false;
+            sharedByAgreement.add(booking);
+            return true;
+          });
+          check(`${name}: every child shown $20 off has a $20 of their own to take it from`, eachHasOne(offOnce, left), { off, standing: left.map((b) => b.participant_id ?? "nobody") });
           for (const [pid, amount] of shown) {
             const agreement = agreed.get(pid) ?? PRICE;
             if (spent.has(pid)) {

@@ -18,6 +18,7 @@
 import Module from "node:module";
 import { planSeatClaim, type OpenInvitation, type SeatHold } from "../lib/seatHolds";
 import { paidInviteOf, paidSeatCount } from "../lib/paidSeats";
+import { sameChildName } from "../lib/childName";
 
 type Resolve = (this: unknown, request: string, ...rest: unknown[]) => string;
 type Row = Record<string, unknown>;
@@ -88,6 +89,28 @@ type RpcFailure = (name: string) => DbError | "throw" | "empty" | null;
 let rpcFailure: RpcFailure | null = null;
 export function setRpcFailure(next: RpcFailure | null): void {
   rpcFailure = next;
+}
+
+/**
+ * Which claim_seat_holds the database has: 0016's (the default, as on the
+ * live database until migration 0019 runs there), or the one 0019 leaves.
+ * A test of the new rule asks for it by name. With 0019 the database also
+ * has its public.same_child_name().
+ */
+let claimRule: "0019" | "0016" = "0016";
+export function setSeatClaimRule(rule: "0019" | "0016"): void {
+  claimRule = rule;
+}
+
+/**
+ * Called as the claim function is entered, before it reads a row: a test
+ * holds one press there while another runs (two presses at the same
+ * instant). The function itself still runs whole, as under its lock.
+ */
+type RpcGate = (name: string, args: Record<string, unknown>) => Promise<void> | void;
+let rpcGate: RpcGate | null = null;
+export function setRpcGate(next: RpcGate | null): void {
+  rpcGate = next;
 }
 
 let afterQuery: AfterQuery | null = null;
@@ -189,6 +212,11 @@ function query(table: string) {
     if (op === "select" && readFailure) {
       const failed = readFailure(table);
       if (failed) return { data: null, error: failed, count: null };
+    }
+    // Migration 0015 grants the server select, insert and update on
+    // payment_flags, and no delete: one is refused, as the database would.
+    if (op === "delete" && table === "payment_flags") {
+      return { data: null, error: { code: "42501", message: "permission denied for table payment_flags" }, count: null };
     }
     if (op === "delete") {
       const gone = new Set(matching());
@@ -333,11 +361,20 @@ function query(table: string) {
 }
 
 /** claim_seat_holds, by its TypeScript twin, on the rows in memory. */
-function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+async function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
+  if (rpcGate && name === "claim_seat_holds") await rpcGate(name, args);
+  return claimRpc(name, args);
+}
+
+function claimRpc(name: string, args: Record<string, unknown>): Promise<Answer> {
   const failed = rpcFailure?.(name) ?? null;
   if (failed === "throw") return Promise.reject(new Error("fetch failed"));
   if (failed === "empty") return Promise.resolve({ data: null, error: null });
   if (failed) return Promise.resolve({ data: null, error: failed });
+  // Migration 0019's own helper: there once 0019 has run, and not before.
+  if (name === "same_child_name" && migrated && claimRule === "0019") {
+    return Promise.resolve({ data: sameChildName(String(args.p_on_file ?? ""), String(args.p_typed ?? "")), error: null });
+  }
   if (name !== "claim_seat_holds" || !migrated) {
     return Promise.resolve({
       data: null,
@@ -381,7 +418,14 @@ function rpc(name: string, args: Record<string, unknown>): Promise<Answer> {
     },
     new Date(),
     newId,
-    invites as unknown as OpenInvitation[]
+    // With the name on file of the account's player each names, as the
+    // function joins it (0019).
+    invites.map((r) => ({
+      ...r,
+      participant_name:
+        ((tables.participants ?? []).find((p) => p.id === r.participant_id)?.full_name as string | undefined) ?? null,
+    })) as unknown as OpenInvitation[],
+    claimRule
   );
   tables.seat_holds = plan.holds;
   return Promise.resolve({

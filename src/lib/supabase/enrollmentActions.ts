@@ -6,7 +6,9 @@ import {
   enrollmentNoticePlan,
   enrollmentRowsToLink,
   ilikePattern,
+  rowsWithEmail,
 } from "@/lib/enrollmentLink";
+import { normalizeParticipantName } from "@/lib/participantInput";
 import { accountNeedsSetup, recordSetupEmail, setupEmailSentFor } from "@/lib/enrollPlayers";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
 import { createServiceClient } from "./service";
@@ -35,6 +37,14 @@ export type EnrollmentPayload = {
    * owner signs in through their own emailed link (linkEnrollmentsToAccount).
    */
   userId: string | null;
+  /**
+   * One pending record for each child and block (backlog #129): when given,
+   * the record this child already has for the block (findPendingEnrollmentId)
+   * is answered and nothing is saved. `except` are records earlier players
+   * on the same request used. Left out, a record is always saved, as before
+   * (the card checkout).
+   */
+  onePerChild?: { except: readonly string[] };
 };
 
 function supabaseConfigured(): boolean {
@@ -91,6 +101,36 @@ export async function saveEnrollmentToSupabase(
     return null;
   }
 
+  if (data.onePerChild && data.status === "pending") {
+    const onRecord = await findPendingEnrollmentId({
+      cohortId: data.cohortId,
+      contactEmail: data.contactEmail,
+      participantName: data.participantName,
+      userId: data.userId,
+      except: data.onePerChild.except,
+    });
+    if (onRecord) {
+      // The record is this sign-up's now, so it keeps this sign-up's
+      // consent: when the family ticked the agreement, and the waiver they
+      // ticked. A record left by an earlier sign-up that lapsed would
+      // otherwise go on saying the old time and the old waiver version.
+      // Guarded on "pending": a record paid in the meantime is left as it
+      // is. A write that fails changes nothing else: the record is still
+      // the child's one.
+      try {
+        const { error: consentError } = await createServiceClient()
+          .from("enrollments")
+          .update({ consent_agreed_at: data.consentAgreedAt || null, waiver_version: data.waiverVersion ?? null })
+          .eq("id", onRecord)
+          .eq("status", "pending");
+        if (consentError) console.error("Consent not saved on the reused sign-up record (non-blocking):", consentError.code ?? "unknown");
+      } catch (err) {
+        console.error("Consent not saved on the reused sign-up record (non-blocking):", err instanceof Error ? err.name : typeof err);
+      }
+      return onRecord;
+    }
+  }
+
   const supabase = createServiceClient();
 
   const { data: row, error } = await supabase
@@ -122,6 +162,48 @@ export async function saveEnrollmentToSupabase(
   }
 
   return (row as { id: string } | null)?.id ?? null;
+}
+
+/**
+ * The pending record a sign-up already has for this child and block
+ * (backlog #129), oldest first, or null: the same block, the same contact
+ * email, the same name (spaces and capitals aside) and the same owner (the
+ * signed-in account, or nobody). `except` are records earlier players on
+ * the same request used, so two children of one name keep a record each.
+ * A read that fails finds none, and the caller saves one as it did before.
+ */
+export async function findPendingEnrollmentId(input: {
+  cohortId: string;
+  contactEmail: string;
+  participantName: string | null | undefined;
+  userId: string | null;
+  except?: readonly string[];
+}): Promise<string | null> {
+  if (!supabaseConfigured()) return null;
+  const email = input.contactEmail.trim();
+  const wanted = normalizeParticipantName(input.participantName);
+  if (!email || !input.cohortId || !wanted) return null;
+  try {
+    const { data, error } = await createServiceClient()
+      .from("enrollments")
+      .select("id, contact_email, participant_name, user_id, created_at")
+      .eq("cohort_id", input.cohortId)
+      .eq("status", "pending")
+      .ilike("contact_email", ilikePattern(email))
+      .order("created_at", { ascending: true });
+    if (error) return null;
+    type Found = { id: string; contact_email: string | null; participant_name: string | null; user_id: string | null };
+    const rows = rowsWithEmail((data as Found[] | null) ?? [], email, (row) => row.contact_email);
+    const found = rows.find(
+      (row) =>
+        !(input.except ?? []).includes(row.id) &&
+        (row.user_id ?? null) === (input.userId ?? null) &&
+        normalizeParticipantName(row.participant_name) === wanted
+    );
+    return found?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

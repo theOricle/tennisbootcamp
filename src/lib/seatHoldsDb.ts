@@ -90,6 +90,54 @@ export async function countLiveSeatHolds(cohortId: string): Promise<number | nul
   }
 }
 
+// ─── Which rule the seat claim counts by (backlog #129) ──────────────────────
+
+/** How long "0019 has not run" is taken as read before the database is asked again. */
+const CHILD_RULE_RECHECK_MS = 60_000;
+let childRule: { byChild: boolean; at: number } | null = null;
+
+/** Forget what was read of the claim's rule: the next read asks the database. For the tests, which change it. */
+export function forgetSeatClaimRule(): void {
+  childRule = null;
+}
+
+/**
+ * Whether the seat claim keeps a spot for its own child (migration 0019 has
+ * run). Read from the database itself: 0019 brings public.same_child_name(),
+ * so that function answering means the claim counts by child, and "no such
+ * function" means it counts as it did (0016).
+ *
+ * The pages count held seats as the claim does, so a card never shows a seat
+ * the claim then refuses. The two rules differ in one case: a hold tied to
+ * no invitation, under an invited family's email, for another child than
+ * the invited one. 0016 takes it for the invited child's spot; 0019 counts
+ * both. A sibling's e-transfer press that stopped dead between taking the
+ * seat and writing its row leaves such a hold for as long as the hold lasts
+ * (so does a sibling's card checkout, once cards hold seats). A page that
+ * counted the old way after 0019 would then show one seat more than the
+ * claim gives. So the pages ask which rule the claim has, and count by it.
+ *
+ * Any other answer (an error, no database) reads as the old rule, which is
+ * what the pages did before. Once the new rule has been seen it is kept for
+ * the life of the process (a migration is never taken back); the old one is
+ * asked about again after a minute. Never throws.
+ */
+export async function seatClaimKeepsChildSpots(): Promise<boolean> {
+  if (!configured()) return false;
+  if (childRule && (childRule.byChild || Date.now() - childRule.at < CHILD_RULE_RECHECK_MS)) return childRule.byChild;
+  let byChild = false;
+  try {
+    const supabase = createServiceClient();
+    const { data, error } = await supabase.rpc("same_child_name", { p_on_file: "a b", p_typed: "a b" });
+    byChild = !error && data === true;
+    if (error && !notSetUp(error)) logFailure("Seat claim rule read", error);
+  } catch (err) {
+    console.error("Seat claim rule read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  childRule = { byChild, at: Date.now() };
+  return byChild;
+}
+
 /**
  * What holds each group's seats, read once for a page: other people's seats
  * being paid for, the invited players' held spots, and the paid seats on the
@@ -106,6 +154,8 @@ export async function readHeldDetail(
 ): Promise<Record<string, HeldSeats> | null> {
   const holds = await readSeatHolds(cohortIds);
   if (!holds) return null;
+  // The claim's own rule for a hold tied to no invitation (seatClaimKeepsChildSpots).
+  const byChild = await seatClaimKeepsChildSpots();
   const ids = [...new Set(cohortIds.filter(Boolean))];
   type InviteRecord = OpenInvitation & { player_name?: string | null };
   let invites: InviteRecord[] = [];
@@ -126,8 +176,15 @@ export async function readHeldDetail(
       if (rowRead.error) logFailure("Paid rows read", rowRead.error);
       invites = (inviteRead.data as InviteRecord[] | null) ?? [];
       enrollments = (rowRead.data as typeof enrollments | null) ?? [];
+      // The paid seats' players by name; and, when the claim counts by
+      // child, the invited ones too: a spot is then for its player by name
+      // as well as by id.
       const players = [
-        ...new Set(invites.filter((i) => i.status === "paid" && i.participant_id).map((i) => i.participant_id as string)),
+        ...new Set(
+          invites
+            .filter((i) => (i.status === "paid" || byChild) && i.participant_id)
+            .map((i) => i.participant_id as string)
+        ),
       ];
       if (players.length > 0) {
         const { data } = await supabase.from("participants").select("id, full_name").in("id", players);
@@ -146,7 +203,14 @@ export async function readHeldDetail(
       {
         paying: heldSeats(holds, id, now, exceptIds),
         // The visitor's own holds stand for nobody's invitation here.
-        invited: invitedSpots(invites, holds, id, now, (h) => exceptIds.includes(h.id)),
+        invited: invitedSpots(
+          byChild ? invites.map((i) => ({ ...i, participant_name: names.get(i.participant_id ?? "") ?? null })) : invites,
+          holds,
+          id,
+          now,
+          (h) => exceptIds.includes(h.id),
+          byChild
+        ),
         own,
         paidOnRecord: paidSeatCount(
           invites
@@ -486,6 +550,11 @@ export type PriorHold = {
   expires_at: string;
   credit_booking_id: string | null;
   invite_id: string | null;
+  /**
+   * The hold's $20 could not be read (fix round 129e): a put-back leaves
+   * the reservation the hold has, and writes none.
+   */
+  creditAsItStands?: boolean;
 };
 
 /**
@@ -498,6 +567,19 @@ export async function readOwnLiveHolds(input: {
   email: string;
   seatKeys: readonly string[];
 }): Promise<PriorHold[]> {
+  return (await readOwnLiveHoldsOrNull(input)) ?? [];
+}
+
+/**
+ * The same read, for a caller that must tell a read that failed from one
+ * that found no hold (fix round 129e): null when the read failed. Empty when
+ * holds are not set up.
+ */
+export async function readOwnLiveHoldsOrNull(input: {
+  cohortId: string;
+  email: string;
+  seatKeys: readonly string[];
+}): Promise<PriorHold[] | null> {
   if (!configured() || input.seatKeys.length === 0) return [];
   try {
     const { data, error } = await createServiceClient()
@@ -509,7 +591,7 @@ export async function readOwnLiveHolds(input: {
       .in("seat_key", [...input.seatKeys]);
     if (error) {
       logFailure("Own holds read", error);
-      return [];
+      return notSetUp(error) ? [] : null;
     }
     const now = Date.now();
     return ((data as PriorHold[] | null) ?? [])
@@ -523,8 +605,45 @@ export async function readOwnLiveHolds(input: {
       }));
   } catch (err) {
     console.error("Own holds read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
-    return [];
+    return null;
   }
+}
+
+/**
+ * When each of these invitations ends, by id (fix round 129d). A hold tied
+ * to an invitation never outlives it: a request that puts such a hold back
+ * reads the invitation's own time here and not the time its own claim gave
+ * the hold. An invitation with no time, or one that cannot be read, is left
+ * out. Never throws.
+ */
+export async function readInviteEnds(inviteIds: readonly (string | null)[]): Promise<Map<string, string>> {
+  const ends = new Map<string, string>();
+  const ids = [...new Set(inviteIds.filter((id): id is string => Boolean(id)))];
+  if (!configured() || ids.length === 0) return ends;
+  try {
+    const { data, error } = await createServiceClient().from("cohort_invites").select("id, expires_at").in("id", ids);
+    if (error) {
+      logFailure("Invitation ends read", error);
+      return ends;
+    }
+    for (const row of (data as { id: string; expires_at: string | null }[] | null) ?? []) {
+      if (row.expires_at && !Number.isNaN(new Date(row.expires_at).getTime())) ends.set(row.id, row.expires_at);
+    }
+  } catch (err) {
+    console.error("Invitation ends read failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+  return ends;
+}
+
+/**
+ * The time a hold tied to an invitation is put back with: the earlier of
+ * the time it had before the request (when that is known) and its
+ * invitation's own end. Null when neither is known.
+ */
+export function restoredHoldEnd(priorEnd: string | null | undefined, inviteEnd: string | null | undefined): string | null {
+  const known = [priorEnd, inviteEnd].filter((t): t is string => Boolean(t) && !Number.isNaN(new Date(String(t)).getTime()));
+  if (known.length === 0) return null;
+  return known.reduce((a, b) => (new Date(b).getTime() < new Date(a).getTime() ? b : a));
 }
 
 /**
@@ -540,6 +659,10 @@ export async function readOwnLiveHolds(input: {
  * that is checked in the write itself. A hold that something else has tied
  * to another invitation since (the family's other tab recording the same
  * sign-up) is that record's now, and is left as it stands.
+ *
+ * A hold whose $20 could not be read (`creditAsItStands`, fix round 129e)
+ * goes back with its time and its invitation, and its reservation is left
+ * as the hold has it.
  */
 export async function giveBackSeatHolds(
   ids: readonly string[],
@@ -555,7 +678,12 @@ export async function giveBackSeatHolds(
     for (const inviteId of mayStandAt) {
       await updateHolds(
         "Seat hold restore",
-        { kind: was.kind, expires_at: was.expires_at, credit_booking_id: was.credit_booking_id, invite_id: was.invite_id },
+        {
+          kind: was.kind,
+          expires_at: was.expires_at,
+          ...(was.creditAsItStands ? {} : { credit_booking_id: was.credit_booking_id }),
+          invite_id: was.invite_id,
+        },
         { ids: [id], from: ["held"], whileInvite: { id: inviteId } }
       );
     }

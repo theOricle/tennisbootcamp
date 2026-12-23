@@ -165,6 +165,8 @@ export async function setEnrollmentStatusByEmail(params: {
   limit?: number;
   /** A flip that never falls back to the whole household (enrollmentRowsToFlip). */
   only?: "participant" | "single";
+  /** The name is an account's player's name on file: the same child typed another way moves too (enrollmentRowsToFlip). */
+  sameChild?: { except: readonly string[] };
 }): Promise<number[]> {
   try {
     const sheets = getSheets();
@@ -187,6 +189,7 @@ export async function setEnrollmentStatusByEmail(params: {
         playerName: params.playerName,
         limit: params.limit,
         only: params.only,
+        sameChild: params.sameChild,
       }
     );
     if (changed.length === 0) return [];

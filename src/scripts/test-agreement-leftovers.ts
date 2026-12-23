@@ -21,7 +21,7 @@
 // process; sample people only (example.com).
 
 import "./stub-server-only";
-import { createServiceClient, rowsOf, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
+import { createServiceClient, rowsOf, setAfterQuery, setAuthUsers, setReadFailure, setTables, setWriteFailure } from "./stub-seat-db";
 import { NextRequest, mail, runAfter, setSignedIn, type SentMail } from "./stub-route-run";
 import { readFileSync } from "node:fs";
 import { npmTestRuns } from "./run-tests.mjs";
@@ -584,7 +584,7 @@ async function main() {
   setAuthUsers([]);
 
   // ─── 12 ────────────────────────────────────────────────────────────────────
-  console.log("12. An abandoned sign-up takes nothing from a newer one paid late");
+  console.log("12. Two lapsed sign-ups and one $20: each is its own agreement's amount");
   {
     // Ana's sign-up takes the family's one $20 off and is abandoned: it
     // lapses. Ben then signs up, and his agreement takes that $20 off. His
@@ -595,18 +595,99 @@ async function main() {
     const ben = await signUp([1]);
     check(`Ben's agreement states ${moneyCAD(OFF)}`, ben.step.json.dueCents === OFF, ben.step.json.dueCents);
     lapse("p2", true);
-    check(`both lapsed: Ben, the newer sign-up, is shown ${moneyCAD(OFF)}, and Ana's abandoned one ${moneyCAD(PRICE)} (the older one took the $20)`, (await shown("p2")) === OFF && (await shown("p1")) === PRICE, { ana: await shown("p1"), ben: await shown("p2") });
+    // Backlog #129: each is shown what its own agreement states. Before, the
+    // $20 was ranked to the newer sign-up and Ana's read the full price
+    // against an agreement that said $20 off.
+    check(`both lapsed: Ben is shown ${moneyCAD(OFF)}, as his agreement states, and Ana ${moneyCAD(OFF)}, as hers does (it read ${moneyCAD(PRICE)})`, (await shown("p2")) === OFF && (await shown("p1")) === OFF, { ana: await shown("p1"), ben: await shown("p2") });
     const paid = await markPaid("p2");
     check(`Ben's late transfer marked paid: the receipt states ${moneyCAD(OFF)}, as his agreement did, and the $20 is used`, paid.result.ok && paid.stated === OFF && used().join() === "c1", { paid, used: used() });
     const ana = await markPaid("p1");
-    check(`…and Ana's, if it ever comes, is ${moneyCAD(PRICE)}`, ana.stated === PRICE && used().length === 1, { ana, used: used() });
+    check(`…and Ana's, if it comes after, is ${moneyCAD(PRICE)}: the one $20 is used, and never twice`, ana.stated === PRICE && used().length === 1, { ana, used: used() });
+    // The other way round: Ana's transfer is the one that arrives.
+    household([null]);
+    await signUp([0]);
+    lapse("p1", true);
+    await signUp([1]);
+    lapse("p2", true);
+    const anaFirst = await markPaid("p1");
+    check(`the other way round, Ana's late transfer marked paid: the receipt states ${moneyCAD(OFF)}, as her agreement did (it stated ${moneyCAD(PRICE)}), and the $20 is used`, anaFirst.result.ok && anaFirst.stated === OFF && used().join() === "c1", { anaFirst, used: used() });
+    check(`…and Ben is then shown ${moneyCAD(PRICE)}: the $20 is on one paid seat only`, (await shown("p2")) === PRICE, await shown("p2"));
+    // A child still pending keeps the $20 from both.
+    household([null]);
+    await signUp([0]);
+    lapse("p1", true);
+    await signUp([1]);
+    check(`while Ben is still pending the $20 is his: Ana's lapsed sign-up is shown ${moneyCAD(PRICE)}`, (await shown("p2")) === OFF && (await shown("p1")) === PRICE, { ana: await shown("p1"), ben: await shown("p2") });
     // The rule on its own.
     const now = new Date();
     const dead = (id: string, pid: string, minute: number): CreditRow => ({ id, participantId: pid, status: "expired", invitedAt: new Date(Date.parse("2026-12-01T10:00:00.000Z") + minute * 60000).toISOString(), expiresAt: past(), recorded: true });
     const gone = (id: string, inviteId: string): CreditHold => ({ id, invite_id: inviteId, status: "released", expires_at: past(), paid_at: null, credit_booking_id: "c1" } as CreditHold);
     const booking = { id: "c1", user_id: "u1", participant_id: null, email: HOLDER.email, name: "Dana Reyes", status: "completed", paid: true, credit_status: "unused", created_at: "2026-11-10T00:00:00.000Z" };
     const ask = (target: CreditRow, other: CreditRow) => creditForInvite({ target, others: [other], holds: [gone("h1", "a"), gone("h2", "b")], liveCreditHolds: [], bookings: [booking], accountId: "u1", claimed: [], now })?.bookingId ?? null;
-    check("the rule: of two lapsed sign-ups naming one $20, the newer has it", ask(dead("b", "p2", 2), dead("a", "p1", 1)) === "c1" && ask(dead("a", "p1", 1), dead("b", "p2", 2)) === null);
+    check("the rule: of two lapsed sign-ups whose agreements name one $20, each has it by its own agreement", ask(dead("b", "p2", 2), dead("a", "p1", 1)) === "c1" && ask(dead("a", "p1", 1), dead("b", "p2", 2)) === "c1");
+    const fresh: CreditRow = { id: "n", participantId: "p3", status: "expired", invitedAt: "2026-12-01T10:09:00.000Z", expiresAt: past(), recorded: false };
+    const askOf = (target: CreditRow, others: CreditRow[]) => creditForInvite({ target, others, holds: [gone("h1", "a"), gone("h2", "b")], liveCreditHolds: [], bookings: [booking], accountId: "u1", claimed: [], now })?.bookingId ?? null;
+    check("…and a row with no agreement gets none of it", askOf(fresh, [dead("a", "p1", 1), dead("b", "p2", 2)]) === null);
+    const unnamed = (id: string, pid: string, minute: number): CreditRow => ({ ...dead(id, pid, minute), recorded: false });
+    const none = (target: CreditRow, other: CreditRow) => creditForInvite({ target, others: [other], holds: [], liveCreditHolds: [], bookings: [booking], accountId: "u1", claimed: [], now })?.bookingId ?? null;
+    check("…and a $20 no agreement names still goes to one row only", [none(unnamed("b", "p2", 2), unnamed("a", "p1", 1)), none(unnamed("a", "p1", 1), unnamed("b", "p2", 2))].filter(Boolean).length === 1);
+  }
+
+  // ─── 13 ────────────────────────────────────────────────────────────────────
+  console.log("13. A seat just marked paid and its $20: no sibling is quoted it in between");
+  {
+    // What a sibling's sign-up is quoted at the moment the paid seat's hold
+    // has turned paid and its $20 has not yet been marked used.
+    const quotedInBetween = async (pid: string) => {
+      let between: unknown = "never asked";
+      let asked = false;
+      setAfterQuery(async (table, op, payload) => {
+        if (asked || table !== "seat_holds" || op !== "update" || (payload as Row | null)?.status !== "paid") return;
+        asked = true;
+        const unusedThen = used().length === 0;
+        address = (address % 250) + 1;
+        const step = await send({ stage: "agreement", cohortId: "et", enrollmentMeta: metaFor([1]) });
+        between = unusedThen ? step.json.dueCents : "the $20 already read used";
+      });
+      const paid = await markPaid(pid);
+      setAfterQuery(null);
+      return { paid, between };
+    };
+    // Ana's sign-up is pending, with the family's one $20 off.
+    household([null]);
+    await signUp([0]);
+    const pending = await quotedInBetween("p1");
+    check(`Ana is marked paid at ${moneyCAD(OFF)}; Ben, asking in between, is quoted ${moneyCAD(PRICE)} (he was quoted her $20 too)`, pending.paid.result.ok && pending.paid.stated === OFF && pending.between === PRICE, pending);
+    check("…and the $20 is used once", used().join() === "c1", used());
+    // Ana's sign-up has lapsed, and her transfer arrives late.
+    household([null]);
+    await signUp([0]);
+    lapse("p1", true);
+    const late = await quotedInBetween("p1");
+    check(`the same for a late transfer: Ana ${moneyCAD(OFF)}, Ben in between ${moneyCAD(PRICE)}`, late.paid.result.ok && late.paid.stated === OFF && late.between === PRICE, late);
+    check(`…and her row names the $20 it used`, rowOf("p1").credit_booking_id === "c1" && used().join() === "c1", { row: rowOf("p1").credit_booking_id, used: used() });
+    // A $20 whose "used" write fails stays named on the paid seat: a sibling
+    // is not quoted it while it still reads unused.
+    household([null]);
+    await signUp([0]);
+    setWriteFailure((table, op) => (table === "assessment_bookings" && op === "update" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+    const unrecorded = await markPaid("p1");
+    setWriteFailure(null);
+    address = (address % 250) + 1;
+    const after = await send({ stage: "agreement", cohortId: "et", enrollmentMeta: metaFor([1]) });
+    check(`a $20 whose "used" write failed is still Ana's: Ben is quoted ${moneyCAD(PRICE)}`, unrecorded.result.ok && used().length === 0 && after.json.dueCents === PRICE, { unrecorded, used: used(), ben: after.json.dueCents });
+    // A mark that is refused leaves the row as it was.
+    household([null]);
+    await signUp([0]);
+    rowsOf("cohorts")[0].status = "draft";
+    const refusedMark = await markPaid("p1");
+    rowsOf("cohorts")[0].status = "inviting";
+    check("a mark that is refused names no $20 on the row", refusedMark.result.ok === false && !rowOf("p1").credit_booking_id && used().length === 0, { refusedMark, row: rowOf("p1").credit_booking_id });
+    setWriteFailure((table, op, payload) => (table === "cohort_invites" && op === "update" && (payload as Row | null)?.status === "paid" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
+    const failedMark = await markPaid("p1");
+    setWriteFailure(null);
+    check("…and one whose paid write fails takes the name back off", failedMark.result.ok === false && !rowOf("p1").credit_booking_id && rowOf("p1").status === "invited" && used().length === 0, { failedMark, row: rowOf("p1") });
+    check(`…so Ana is still shown ${moneyCAD(OFF)}`, (await shown("p1")) === OFF, await shown("p1"));
   }
 
   // ─── wiring ────────────────────────────────────────────────────────────────

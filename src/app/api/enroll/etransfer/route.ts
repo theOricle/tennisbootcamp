@@ -31,12 +31,23 @@ import {
   etransferCreditReserver,
   giveBackSeatHolds,
   linkSeatHold,
+  readInviteEnds,
   readOwnLiveHolds,
+  readOwnLiveHoldsOrNull,
   type PriorHold,
   readReservedCredits,
   releaseSeatHolds,
+  restoredHoldEnd,
   seatHoldStore,
 } from "@/lib/seatHoldsDb";
+import {
+  clearAccountEmailFailed,
+  etransferPressEnded,
+  giveBackEtransferPress,
+  noteAccountEmailFailed,
+  takeEtransferPress,
+  takeFailedAccountEmails,
+} from "@/lib/etransferPress";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import { etransferMemo } from "@/lib/paymentTransitions";
 import { currentUser } from "@/lib/household";
@@ -156,6 +167,13 @@ export async function POST(req: NextRequest) {
   // The invite rows this request tied a hold to: a hold it only renewed is
   // put back while it still stands at its old invitation or at one of these.
   const tiedInviteIds: string[] = [];
+  // The seats whose turn this press has taken (backlog #129): given back
+  // when the request ends, whichever way it ends.
+  let pressHoldIds: string[] = [];
+  // The seats this press recorded: their turn's row says so once the turn
+  // is given back, so a press whose read of the holds was out of date
+  // knows it.
+  const recordedHoldIds: string[] = [];
   const closeUnrecordedSeats = async () => {
     const seats = unrecordedSeats;
     unrecordedSeats = [];
@@ -395,20 +413,33 @@ export async function POST(req: NextRequest) {
     // claim that errors any other way (`failed`, backlog #110) refuses here:
     // the records could not be reached, so try again.
     const playerSeatKeys = seatKeys(players);
-    // The invitation whose link the family holds, when it is the first
-    // player's (backlog #121): one that names another player is that
-    // player's spot, so it is not tied to this player's hold and is not
-    // left out of the count for them.
+    // The invitation whose link the family holds is the spot of the player
+    // it names, wherever that player is on the request (backlog #129): it
+    // is tied to that player's hold and left out of the count for them.
+    // Before, it was looked for on the first player only (backlog #121), so
+    // a relative sending a brother and then the invited child, for the last
+    // two seats, had the child's own held spot counted against them and was
+    // told the group was full. One that names nobody on the request is
+    // nobody's here: it stays held, and counted.
     const linkInvite = claimedInvite(gate.lookup);
-    const claimedInviteId =
-      linkInvite &&
-      (await inviteIsForPlayer(
-        linkInvite,
-        { participantId: players[0]?.participantId, name: players[0]?.name ?? enrollmentMeta.participantName },
-        0
-      ))
-        ? linkInvite.id
-        : null;
+    let linkPlayer = -1;
+    if (linkInvite) {
+      for (const [k, player] of players.entries()) {
+        const serves = await inviteIsForPlayer(
+          linkInvite,
+          { participantId: player.participantId, name: player.name ?? enrollmentMeta.participantName },
+          k
+        );
+        if (serves) {
+          linkPlayer = k;
+          break;
+        }
+      }
+    }
+    const claimedInviteId = linkInvite && linkPlayer >= 0 ? linkInvite.id : null;
+    // The claim ties the link's invitation to the first seat it is asked
+    // for, so that seat is the invited player's.
+    const claimOrder = [...players.keys()].sort((a, b) => Number(b === linkPlayer) - Number(a === linkPlayer));
 
     const ownSeats = { cohortId, email: String(enrollmentMeta.contactEmail), seatKeys: playerSeatKeys };
     // Each player's hold when this request took it new (not one it renewed).
@@ -572,23 +603,121 @@ export async function POST(req: NextRequest) {
     const holdIdByPlayer: (string | null)[] = players.map(() => null);
     if (cohort) {
       const paidSeats = sheet.status === "ok" ? paidSeatRows(sheet.snapshot, cohort.id) ?? 0 : 0;
-      priorHolds = await readOwnLiveHolds({
-        cohortId: cohort.id,
-        email: String(enrollmentMeta.contactEmail),
-        seatKeys: playerSeatKeys,
-      });
-      const hold = await holdSeatsForPayment(seatHoldStore, {
-        cohortId: cohort.id,
-        email: String(enrollmentMeta.contactEmail),
-        kind: "etransfer",
-        seatKeys: playerSeatKeys,
-        capacityMax: cohort.capacityMax,
-        paidSeats,
-        expiresAt: holdExpiresAt,
-        // The invitation whose link the family holds is theirs, whatever
-        // email they typed: it never counts against them.
-        inviteIds: claimedInviteId ? [claimedInviteId] : [],
-      });
+      // Read, claim, then take the seats' turn (backlog #129). A press that
+      // finds another press recording the same seat waits for it to end and
+      // starts again from the read: by then the other press's row and hold
+      // are there to be read, and this one is an ordinary second press. It
+      // makes no second row and sends nothing. Before, two presses at the
+      // same instant each read "nothing recorded yet", each made a row and
+      // each sent the instructions and the coach's notice.
+      const claimSeats = async () => {
+        priorHolds = await readOwnLiveHolds({
+          cohortId: cohort.id,
+          email: String(enrollmentMeta.contactEmail),
+          seatKeys: playerSeatKeys,
+        });
+        return holdSeatsForPayment(seatHoldStore, {
+          cohortId: cohort.id,
+          email: String(enrollmentMeta.contactEmail),
+          kind: "etransfer",
+          seatKeys: claimOrder.map((i) => playerSeatKeys[i]),
+          capacityMax: cohort.capacityMax,
+          paidSeats,
+          expiresAt: holdExpiresAt,
+          // The invitation whose link the family holds is theirs, whatever
+          // email they typed: it never counts against them.
+          inviteIds: claimedInviteId ? [claimedInviteId] : [],
+        });
+      };
+      let hold = await claimSeats();
+      for (let attempt = 0; hold.status === "held"; attempt++) {
+        hold.seats.forEach((seat, n) => {
+          const byKey = playerSeatKeys.indexOf(seat.key);
+          const i = byKey >= 0 ? byKey : claimOrder[n];
+          holdIdByPlayer[i] = seat.id;
+          newHoldIdByPlayer[i] = priorHolds.some((prior) => prior.id === seat.id) ? null : seat.id;
+        });
+        unrecordedHoldIds = hold.seats.map((seat) => seat.id);
+        // Every seat takes its turn (fix round 129c), one whose hold was
+        // live and tied to a row before this press too. That tie does not
+        // say the transfer is on record: a claim by the link ties the hold
+        // to the link's invitation before anything is recorded, and so does
+        // the claim of a press from another door (the family's link in one
+        // tab, their dashboard in another), which this press cannot tell
+        // from its own. So a second press waits for one that is recording,
+        // and the turn's row then says whether the seat is recorded.
+        const unrecorded = hold.seats.map((seat) => seat.id);
+        const turn = await takeEtransferPress(unrecorded);
+        if (turn.status === "mine") {
+          pressHoldIds = turn.holdIds;
+          if (turn.recorded.length > 0) {
+            // The holds were read before the claim, and another press
+            // recorded one of these seats after that read and gave its turn
+            // back before this press asked for it. The read is out of date:
+            // it says nothing was recorded, and on it this press would send
+            // the instructions and the coach's notice a second time. The
+            // holds are read again now the turn is this press's (nothing
+            // else can record these seats while it is), and each seat the
+            // other press recorded is taken as that press left it: a hold
+            // that was the family's before this request, as on any second
+            // press. An ordinary second press, long after the first, comes
+            // through here too: its read already had the seat as recorded.
+            const readAgain = await readOwnLiveHoldsOrNull({
+              cohortId: cohort.id,
+              email: String(enrollmentMeta.contactEmail),
+              seatKeys: playerSeatKeys,
+            });
+            // When this second read fails (fix round 129e), what this press
+            // read before its claim is kept for each of these seats, bounded
+            // by its invitation's end as below. That first read may have come
+            // between the other press's claim and its link, before the hold
+            // had its $20: so the $20 is not taken from it, and a put-back
+            // leaves the reservation the hold has. Before, the failed read
+            // answered "none", and the hold went back with the claim's full
+            // time and its $20 dropped.
+            const tiedNow = (readAgain ?? priorHolds.map((prior) => ({ ...prior, creditAsItStands: true }))).filter(
+              (now) => turn.recorded.includes(now.id) && now.kind === "etransfer" && now.invite_id
+            );
+            // This press's own claim has renewed each of these holds, so
+            // the time read now is the renewed one. If this press fails
+            // before it records, the hold goes back to the time it had
+            // (fix round 129c) and never past its invitation's own end
+            // (129d). The time this press read before its claim is not
+            // enough: that read can be missing (it came before the other
+            // press's claim, or it failed) or out of date (it came between
+            // the other press's claim and its link, when the hold still had
+            // the claim's full time), and the hold was then left held long
+            // after its invitation ran out. So the invitation's own time is
+            // read, and the earlier of the two is kept. The renewed time
+            // stays only when neither is known.
+            //
+            // An invitation's end that has passed bounds nothing (129e), as
+            // in linkSeatHold: the press that recorded the seat kept its
+            // hold's own time then, and a put-back to that passed end left
+            // a family who had just been told their seat was held with no
+            // seat held.
+            const inviteEnds = await readInviteEnds(tiedNow.map((now) => now.invite_id));
+            const endStillAhead = (inviteId: string | null) => {
+              const end = inviteId ? inviteEnds.get(inviteId) : null;
+              return end && new Date(end).getTime() > Date.now() ? end : null;
+            };
+            const recordedSince = tiedNow.map((now) => ({
+              ...now,
+              expires_at:
+                restoredHoldEnd(priorHolds.find((prior) => prior.id === now.id)?.expires_at, endStillAhead(now.invite_id)) ??
+                now.expires_at,
+            }));
+            priorHolds = [...priorHolds.filter((prior) => !recordedSince.some((now) => now.id === prior.id)), ...recordedSince];
+            for (const [i, id] of holdIdByPlayer.entries()) {
+              if (id && recordedSince.some((now) => now.id === id)) newHoldIdByPlayer[i] = null;
+            }
+          }
+        }
+        // No turn to wait for, or waited twice already: on as before.
+        if (turn.status !== "theirs" || attempt >= 2) break;
+        if (!(await etransferPressEnded(turn.holdIds))) break;
+        hold = await claimSeats();
+      }
       if (hold.status === "failed") {
         await ticket.release();
         return NextResponse.json({ error: RECORDS_UNAVAILABLE_ERROR }, { status: 503 });
@@ -598,11 +727,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: seatHeldError(cohort, hold.by) }, { status: 409 });
       }
       if (hold.status === "held") {
-        hold.seats.forEach((seat, i) => {
-          holdIdByPlayer[i] = seat.id;
-          newHoldIdByPlayer[i] = priorHolds.some((prior) => prior.id === seat.id) ? null : seat.id;
-        });
-        unrecordedHoldIds = hold.seats.map((seat) => seat.id);
         // The cohort, read again now the seats are held (fix round 96b), as
         // /api/checkout does: a Back to draft that landed since the gate
         // read it is seen here, and one that lands after this sees the hold.
@@ -724,6 +848,12 @@ export async function POST(req: NextRequest) {
         paid: false,
       },
     };
+    // The pending records this request has used, one for each player.
+    const pendingRecordIds: string[] = [];
+    // The players told on an earlier press, and the seats newly told on
+    // this one: who an account email that failed is sent again for.
+    const toldBefore: { holdId: string; name: string; enrollmentId: string | null }[] = [];
+    const newlyToldHoldIds: string[] = [];
     const claimedInviteIds: string[] = [];
     // A $20 another open payment has reserved is not this transfer's to use;
     // this transfer's own earlier holds do not count against it.
@@ -778,6 +908,7 @@ export async function POST(req: NextRequest) {
           await releaseSeatHolds([holdId]);
         } else {
           keptHoldIds.push(holdId);
+          recordedHoldIds.push(holdId);
           await linkSeatHold(holdId, {
             inviteId: result.inviteId,
             expiresAt: result.inviteExpiresAt,
@@ -821,9 +952,16 @@ export async function POST(req: NextRequest) {
           waiverVersion: consent.waiverVersion,
           status: "pending",
           userId: ownerId,
+          // One pending record for each child and block (backlog #129): a
+          // press that finds this child's is the same sign-up, and saves no
+          // second. Before, every press saved one more.
+          onePerChild: { except: pendingRecordIds },
         });
+        if (enrollmentId) pendingRecordIds.push(enrollmentId);
+        const name = (player.name ?? enrollmentMeta.participantName ?? "").trim();
+        if (alreadyTold && holdId) toldBefore.push({ holdId, name, enrollmentId });
         if (!alreadyTold) {
-          const name = (player.name ?? enrollmentMeta.participantName ?? "").trim();
+          if (holdId) newlyToldHoldIds.push(holdId);
           if (!owingPlayerNotYetTold) {
             notice.enrollmentId = enrollmentId;
             notice.enrolled.participantName = name || null;
@@ -842,13 +980,40 @@ export async function POST(req: NextRequest) {
           // every player on the request has been recorded, so it reads who
           // is newly told: a second press for the same players sends nothing
           // (backlog #121), and one that adds a player names that player.
+          // An account email the mail service refused is sent again by a
+          // later press (backlog #129): the refusal is kept against the
+          // seats it was for, and the press that takes it sends it, naming
+          // those players. Before, the button never sent it again while the
+          // hold lasted. One that went leaves nothing to take, so it is
+          // never sent twice.
+          //
+          // The taking and the sending are one piece of work. Next starts
+          // every `after` callback at the same time, so as two callbacks the
+          // second read "nobody newly told" before the first had taken the
+          // refusal: the refusal was taken and nothing was sent, for good.
           after(async () => {
-            if (!owingPlayerNotYetTold) return;
-            await notifyEnrollmentAccount(notice).catch((err) =>
-              console.error(
-                "Activation link after e-transfer intent failed (non-blocking):",
-                err
-              )
+            const owed = await takeFailedAccountEmails(toldBefore.map((told) => told.holdId));
+            const again = toldBefore.filter((told) => owed.includes(told.holdId));
+            if (again.length > 0) {
+              if (!owingPlayerNotYetTold) {
+                notice.enrollmentId = again[0].enrollmentId;
+                notice.enrolled.participantName = again[0].name || null;
+              }
+              for (const told of again) {
+                if (told.name && !notice.enrolled.playerNames.includes(told.name)) notice.enrolled.playerNames.push(told.name);
+              }
+            }
+            // Nobody newly told, and no account email owed: nothing goes.
+            if (!owingPlayerNotYetTold && again.length === 0) return;
+            // If it is refused it is kept, against the seats newly told and
+            // the seats it was owed for.
+            const againSeats = again.map((told) => told.holdId);
+            await notifyEnrollmentAccount(notice).then(
+              () => clearAccountEmailFailed(newlyToldHoldIds),
+              async (err) => {
+                console.error("Activation link after e-transfer intent failed (non-blocking):", err);
+                await noteAccountEmailFailed([...newlyToldHoldIds, ...againSeats]);
+              }
             );
           });
         }
@@ -912,5 +1077,7 @@ export async function POST(req: NextRequest) {
     await closeUnrecordedSeats();
     console.error("E-transfer enroll API error:", err);
     return NextResponse.json({ error: "Couldn't record your e-transfer." }, { status: 500 });
+  } finally {
+    await giveBackEtransferPress(pressHoldIds, recordedHoldIds);
   }
 }

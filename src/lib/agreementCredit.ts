@@ -18,6 +18,13 @@
 //   - A sign-up that has lapsed or been released holds nothing. If its
 //     transfer arrives late it gets its $20 only when no pending child has
 //     taken it in the meantime.
+//   - Two sign-ups that have both lapsed, each with an agreement that took
+//     the same $20 off (the second was made after the first lapsed), are
+//     each shown the amount their own agreement states (backlog #129). The
+//     one whose transfer arrives is marked paid at that amount, and the $20
+//     is then used. Before, the $20 was ranked to the newer of the two, so
+//     the older one's late transfer read the full price against an
+//     agreement that said $20 off.
 //   - An invitation with no sign-up yet has no agreement: it is weighed from
 //     what the others leave, earliest first, as before.
 //
@@ -119,8 +126,9 @@ export function creditForInvite(input: {
     if (tier(a) !== tier(b)) return tier(a) - tier(b);
     const byTime = a.invitedAt === b.invitedAt ? a.id.localeCompare(b.id) : a.invitedAt.localeCompare(b.invitedAt);
     // Pending rows in the order they were made. Among rows that have lapsed
-    // or been released, the newest first: a sign-up the family abandoned
-    // earlier takes nothing from the one they made after it and paid late.
+    // or been released, the newest first, for a $20 none of their
+    // agreements names. One an agreement names follows that agreement,
+    // whatever the order (below).
     return tier(a) === 0 ? byTime : -byTime;
   });
   const ids = new Set(order.map((row) => row.id));
@@ -149,21 +157,28 @@ export function creditForInvite(input: {
   }
 
   const taken = new Set<string>(input.claimed ?? []);
+  // The $20s that lapsed sign-ups have by their own agreements. One of them
+  // stays open to another lapsed sign-up whose agreement names it too: the
+  // $20 follows the agreement that quoted it, so whichever of the two is
+  // paid, its receipt is its agreement's amount. To every other row it is
+  // taken.
+  const byLapsedAgreement = new Set<string>();
   for (const row of order) {
     const agreement = agreements.get(row.id) ?? null;
     let credit: SeatCredit | null = null;
     // Agreed at the full price: no $20, now or later.
     const fullPrice = row.recorded && agreement !== null && !agreement.hold.credit_booking_id;
     if (!fullPrice) {
+      const named = agreement && (row.recorded || agreement.live) ? (agreement.hold.credit_booking_id ?? null) : null;
       const blocked = new Set(taken);
       for (const [booking, keeper] of keptBy) if (keeper !== row.id) blocked.add(booking);
+      for (const booking of byLapsedAgreement) if (!(tier(row) === 1 && booking === named)) blocked.add(booking);
       const weigh = (bookings: readonly CreditBooking[], without: Iterable<string> = blocked) =>
         decideCredits({ accountId: input.accountId, seats: [row.participantId], bookings, claimed: without })[0] ?? null;
       // The $20 its agreement names first, while it still stands: one that
       // is kept for this row is its own whatever else was counted as taken
       // (a caller counts every reserved $20 as taken), and one it merely
       // names is its own while nobody else has it.
-      const named = agreement && (row.recorded || agreement.live) ? (agreement.hold.credit_booking_id ?? null) : null;
       if (named) {
         const own = input.bookings.filter((b) => b.id === named);
         credit = keptBy.get(named) === row.id ? weigh(own, []) : weigh(own);
@@ -171,7 +186,11 @@ export function creditForInvite(input: {
       credit ??= weigh(input.bookings);
     }
     if (row.id === target.id) return credit;
-    if (credit) taken.add(credit.bookingId);
+    if (!credit) continue;
+    const ownAgreements =
+      tier(row) === 1 && row.recorded && (agreements.get(row.id)?.hold.credit_booking_id ?? null) === credit.bookingId;
+    if (ownAgreements) byLapsedAgreement.add(credit.bookingId);
+    else taken.add(credit.bookingId);
   }
   return null;
 }

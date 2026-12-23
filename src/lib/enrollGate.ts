@@ -24,6 +24,7 @@ import { cohortAdmitsLevel } from "@/lib/tiers";
 import { DECLINED_INVITE_ERROR } from "@/lib/checkoutInvite";
 import { emailBelongsToAccount } from "@/lib/enrollmentLink";
 import { normalizeEmail } from "@/lib/supabase/adminUsers";
+import { sameChildName } from "@/lib/childName";
 
 /** What getInviteByToken reported, as far as the gate cares. */
 export type GateInviteLookup =
@@ -311,6 +312,14 @@ export function enrollmentRowsToFlip(
      *                exactly one; else none.
      */
     only?: "participant" | "single";
+    /**
+     * `playerName` is an account's player's name on file (backlog #129):
+     * when no row is in that exact name, the rows in the same child's name
+     * typed another way move (sameChildName), as the database's rows do
+     * (inviteRowPlan). Never a row in one of the `except` names: that is
+     * another invite's player.
+     */
+    sameChild?: { except: readonly string[] };
   }
 ): number[] {
   const cohortCol = snapshot.header.indexOf("cohort_id");
@@ -351,7 +360,12 @@ export function enrollmentRowsToFlip(
   if (wanted) {
     const nameCol = snapshot.header.indexOf("participant_name");
     if (nameCol === -1) return [];
-    const named = pass(null).filter((n) => seatName(snapshot.rows[n - 2]?.[nameCol]) === wanted);
+    const nameAt = (n: number) => snapshot.rows[n - 2]?.[nameCol];
+    let named = pass(null).filter((n) => seatName(nameAt(n)) === wanted);
+    if (named.length === 0 && params.sameChild) {
+      const theirs = new Set(params.sameChild.except.map((name) => seatName(name)).filter(Boolean));
+      named = pass(null).filter((n) => !theirs.has(seatName(nameAt(n))) && sameChildName(params.playerName, nameAt(n)));
+    }
     return typeof params.limit === "number" ? named.slice(0, Math.max(0, Math.floor(params.limit))) : named;
   }
   return pass(null);
@@ -904,6 +918,10 @@ function seatName(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+// The same child, typed another way (backlog #129): the rule lives in
+// src/lib/childName.ts, where the seat rules read it too.
+export { sameChildName };
+
 /**
  * Whether an invitation may be used for this player (backlog #121): one
  * that names a player is only ever used for that player.
@@ -911,7 +929,10 @@ function seatName(name: string | null | undefined): string {
  *   - It names an account's player (`participant_id`): for that player, by
  *     id; or, for a typed player (signed out, the sign-up page starts on the
  *     invited player's name), by that player's name on file (`nameOnFile`,
- *     spaces and case aside). A name that could not be read matches nobody.
+ *     spaces and case aside, or its spelling edited: sameChildName, backlog
+ *     #129. Before, an edit to the invited child's name made a second row at
+ *     the full price beside the invited one). A name that could not be read
+ *     matches nobody.
  *   - It names a typed player (`player_name`): for the player of that name.
  *   - It names nobody (sent to the email alone): for the first player on
  *     the request, as before.
@@ -935,7 +956,7 @@ export function inviteServesPlayer(input: {
     const own = (input.player.participantId ?? "").trim();
     if (own) return own === named;
     const onFile = seatName(input.nameOnFile);
-    return onFile !== "" && onFile === typed;
+    return onFile !== "" && (onFile === typed || sameChildName(input.nameOnFile, input.player.name));
   }
   const seat = seatName(input.invite.player_name);
   if (seat) return seat === typed;

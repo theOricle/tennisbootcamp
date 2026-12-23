@@ -41,6 +41,7 @@
 // Pure: no Supabase import. src/scripts/test-seats-and-counting.ts drives it.
 
 import { normalizeParticipantName } from "@/lib/participantInput";
+import { sameChildName } from "@/lib/childName";
 
 export type PaidInvite = {
   email: string | null;
@@ -172,9 +173,19 @@ export type InviteRowPlan = {
    * The same on the Sheet: every row for the email (`all`, as before the
    * player's name was kept), the rows in one player's name (at most `limit`
    * of them, oldest first, when another invite names the same player), or
-   * none.
+   * none. `sameChild`: the seat names an account's player, and where the
+   * Sheet has no row in the exact name its rows are found as the
+   * database's were: the same child typed another way (sameChildName),
+   * never a row in one of the `except` names (another invite's player).
    */
-  sheet: "all" | "none" | { name: string; limit?: number };
+  sheet: "all" | "none" | { name: string; limit?: number; sameChild?: { except: string[] } };
+  /**
+   * The name the rows moved take (backlog #129): set when they were found
+   * as the same child typed another way. The row and the seat then read one
+   * name, so they are one seat and are counted once, as when the coach
+   * matches a sign-up to a paid seat by hand.
+   */
+  takeName?: string;
 };
 
 /**
@@ -201,6 +212,17 @@ export type InviteRowPlan = {
  *     behind.
  *   - `namesStored` false is the database before migration 0014, with no
  *     name on the invite to go by: every row for the email, as before.
+ *   - The invite names an account's player (`nameOnFile`) and no row is in
+ *     that exact name (backlog #129): the rows in the same child's name
+ *     typed another way move (sameChildName: the same first name, a middle
+ *     name, an initial, a hyphen, an accent or a letter of the surname
+ *     aside), and take the name on file (`takeName`). Signed out, the
+ *     sign-up page starts on the invited child's name and the family may
+ *     edit it: before, that child's sign-up record and Sheet row stayed
+ *     pending after the coach marked the seat paid. A row in another
+ *     invite's player's exact name (`otherSeatNames`) is that player's and
+ *     never moves. A seat that names a typed player is still that exact
+ *     name's.
  */
 export function inviteRowPlan(input: {
   namesStored: boolean;
@@ -213,20 +235,43 @@ export function inviteRowPlan(input: {
    * still in the status this mark moves out of. Left out, none.
    */
   sameNameOthers?: number;
+  /** The seat's name is an account's player's name on file (the invite names that player). */
+  nameOnFile?: boolean;
+  /** The players the email's other invites in the group name: a row in one of those exact names is theirs. */
+  otherSeatNames?: readonly (string | null | undefined)[];
 }): InviteRowPlan {
   if (!input.namesStored) return { ids: input.rows.map((r) => r.id), sheet: "all" };
   const wanted = normalizeParticipantName(input.seatName);
   if (wanted) {
-    const own = input.rows
-      .filter((r) => normalizeParticipantName(r.participant_name) === wanted)
-      .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
+    const oldestFirst = (a: { created_at?: string | null }, b: { created_at?: string | null }) =>
+      (a.created_at ?? "").localeCompare(b.created_at ?? "");
+    const sameChild = input.nameOnFile === true;
+    const exact = input.rows.filter((r) => normalizeParticipantName(r.participant_name) === wanted).sort(oldestFirst);
+    // The same child typed another way, only when no row is in the exact name.
+    const theirs = new Set((input.otherSeatNames ?? []).map((n) => normalizeParticipantName(n)).filter(Boolean));
+    const edited =
+      exact.length === 0 && sameChild
+        ? input.rows
+            .filter(
+              (r) =>
+                !theirs.has(normalizeParticipantName(r.participant_name)) && sameChildName(input.seatName, r.participant_name)
+            )
+            .sort(oldestFirst)
+        : [];
+    const own = exact.length > 0 ? exact : edited;
     if (own.length > 0) {
-      const name = (own[0].participant_name ?? "").trim();
+      const onFile = (input.seatName ?? "").trim();
+      // The Sheet is told the name as the row has it. Rows found as the
+      // same child typed another way take the name on file, so the Sheet is
+      // told that name and finds its own rows the way these were found.
+      const name = exact.length > 0 ? (own[0].participant_name ?? "").trim() : onFile;
+      const extra = sameChild ? { sameChild: { except: [...theirs] } } : {};
+      const takeName = exact.length === 0 ? { takeName: onFile } : {};
       const others = Math.max(0, Math.floor(input.sameNameOthers ?? 0));
-      if (others === 0) return { ids: own.map((r) => r.id), sheet: { name } };
+      if (others === 0) return { ids: own.map((r) => r.id), sheet: { name, ...extra }, ...takeName };
       // One row at least, and one left for each other child of that name.
       const take = Math.max(1, own.length - others);
-      return { ids: own.slice(0, take).map((r) => r.id), sheet: { name, limit: take } };
+      return { ids: own.slice(0, take).map((r) => r.id), sheet: { name, limit: take, ...extra }, ...takeName };
     }
   }
   return { ids: [], sheet: "none" };

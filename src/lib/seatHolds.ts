@@ -20,6 +20,7 @@
 // Pure and client-safe: no Supabase, Next or React import.
 
 import { normalizeParticipantName } from "@/lib/participantInput";
+import { sameChildName } from "@/lib/childName";
 
 /** How long a card checkout holds its seats, as the sign-up page says it. */
 export const CARD_HOLD_MINUTES = 30;
@@ -116,6 +117,10 @@ export type OpenInvitation = {
   expires_at: string;
   invited_at?: string | null;
   participant_id?: string | null;
+  /** The typed player a seat names (migration 0014), when the row carries it. */
+  player_name?: string | null;
+  /** The name on file of the account's player it names, when the reader joined it. */
+  participant_name?: string | null;
 };
 
 /** One invited player's held spot: every open invitation to the same email and player is this one spot. */
@@ -126,7 +131,40 @@ export type InvitedSpot = {
   /** The account's player the invitation names, or null. */
   participantId: string | null;
   invitedAt: string;
+  /**
+   * The seat keys of the player it names (seatKey): the account's player by
+   * id and by the name on file, or the typed player by name. Empty when it
+   * names nobody.
+   */
+  keys?: string[];
+  /** It names nobody: sent to the email alone. */
+  open?: boolean;
+  /** The name on file of the account's player it names, when the reader joined it. */
+  nameOnFile?: string | null;
 };
+
+/**
+ * Whether a seat key is for the player an invited spot names (migration
+ * 0019): one of the spot's own keys, or, for a spot that names an account's
+ * player, a typed name that is that player's name on file typed another way
+ * (sameChildName). The sign-up gate takes an edited name for the invited
+ * child the same way (inviteServesPlayer), so the claim must too: with the
+ * exact name alone, a family who edited the invited child's name and had no
+ * link was refused her last seat. A spot that names a typed player is that
+ * exact name's, as at the gate. public.same_child_name() is the same test
+ * in the database function.
+ */
+export function spotIsFor(spot: InvitedSpot, seatKey: string): boolean {
+  if ((spot.keys ?? []).includes(seatKey)) return true;
+  if (!spot.participantId || !seatKey.startsWith("n:")) return false;
+  return sameChildName(spot.nameOnFile, seatKey.slice(2));
+}
+
+/** A name as a seat key carries it, or null for none. */
+function nameSeatKey(name: string | null | undefined): string | null {
+  const n = normalizeParticipantName(name);
+  return n ? `n:${n}` : null;
+}
 
 /**
  * The invited spots of one group, earliest first: an invitation still
@@ -142,13 +180,21 @@ export type InvitedSpot = {
  *     the same email, tied to no invitation, stands for that email's
  *     earliest invited spot. `ignoreHold` leaves a claim's own holds out of
  *     that (they are renewed, not counted).
+ *
+ * `byChild` is the seat claim's rule since migration 0019 (backlog #129): a
+ * family's hold stands for an invited spot only when it is for the player
+ * that spot names, or the spot names nobody. Before, any hold under the
+ * email stood for the email's earliest spot, so a sibling's checkout hid the
+ * spot held for the invited child and another family could take it. A page
+ * leaves it out and counts as it did.
  */
 export function invitedSpots(
   invitations: readonly OpenInvitation[],
   holds: readonly SeatHold[],
   cohortId: string,
   now: Date,
-  ignoreHold: (hold: SeatHold) => boolean = () => false
+  ignoreHold: (hold: SeatHold) => boolean = () => false,
+  byChild = false
 ): InvitedSpot[] {
   const live = holds.filter((h) => h.cohort_id === cohortId && holdIsLive(h, now));
   const tied = new Set(live.filter((h) => h.invite_id).map((h) => h.invite_id as string));
@@ -159,19 +205,42 @@ export function invitedSpots(
     const email = i.email.trim().toLowerCase();
     const key = `${email}|${i.participant_id ?? ""}`;
     const at = i.invited_at ?? "";
-    const g = groups.get(key);
-    if (!g) groups.set(key, { id: i.id, ids: [i.id], email, participantId: i.participant_id ?? null, invitedAt: at });
-    else {
+    let g = groups.get(key);
+    if (!g) {
+      g = { id: i.id, ids: [i.id], email, participantId: i.participant_id ?? null, invitedAt: at, keys: [], open: false, nameOnFile: null };
+      groups.set(key, g);
+    } else {
       g.ids.push(i.id);
       if (at < g.invitedAt || (at === g.invitedAt && i.id < g.id)) {
         g.id = i.id;
         g.invitedAt = at;
       }
     }
+    // Who the spot is for, as a seat key names a player.
+    const named = i.participant_id
+      ? [`p:${i.participant_id}`, nameSeatKey(i.participant_name)]
+      : [nameSeatKey(i.player_name)];
+    for (const k of named) if (k && !(g.keys as string[]).includes(k)) (g.keys as string[]).push(k);
+    if (!i.participant_id && !nameSeatKey(i.player_name)) g.open = true;
+    if (i.participant_id && !g.nameOnFile && (i.participant_name ?? "").trim()) g.nameOnFile = i.participant_name;
   }
   const byTime = (x: InvitedSpot, y: InvitedSpot) =>
     x.invitedAt === y.invitedAt ? x.id.localeCompare(y.id) : x.invitedAt.localeCompare(y.invitedAt);
   const spots = [...groups.values()].sort(byTime);
+  if (byChild) {
+    // A hold tied to no invitation stands for the spot of the player it is
+    // for; one for a player no invitation names stands for the email's spot
+    // that names nobody.
+    const untied = live.filter((h) => !h.invite_id && !ignoreHold(h));
+    const namesAPlayer = (h: SeatHold) =>
+      spots.some((s) => s.email === h.email && s.participantId && spotIsFor(s, h.seat_key));
+    return spots.filter(
+      (spot) =>
+        !untied.some(
+          (h) => h.email === spot.email && (spotIsFor(spot, h.seat_key) || (Boolean(spot.open) && !namesAPlayer(h)))
+        )
+    );
+  }
   // A card checkout under the same email is that email's earliest invited spot.
   const paying = new Map<string, number>();
   for (const h of live) {
@@ -192,6 +261,13 @@ export type OwnInvitations = {
   email?: string | null;
   /** How many spots under the email are theirs; left out, all of them (a page's view). */
   emailSeats?: number;
+  /**
+   * The players being paid for, as seat keys (the seat claim since migration
+   * 0019, backlog #129). With it, a spot under the email is the asker's own
+   * only when it is for one of these players or names nobody, and at most
+   * one for each seat the link's own spot does not cover.
+   */
+  seatKeys?: readonly string[];
 };
 
 /**
@@ -206,8 +282,19 @@ export function invitedSeatsAgainst(spots: readonly InvitedSpot[], room: number,
   const ids = own.inviteIds ?? [];
   const email = (own.email ?? "").trim().toLowerCase();
   const byLink = counted.filter((spot) => spot.ids.some((id) => ids.includes(id)));
-  const byEmail = counted.filter((spot) => !byLink.includes(spot) && email !== "" && spot.email === email);
-  const emailSeats = own.emailSeats === undefined ? byEmail.length : Math.max(0, own.emailSeats);
+  const keys = own.seatKeys;
+  const byEmail = counted.filter(
+    (spot) =>
+      !byLink.includes(spot) &&
+      email !== "" &&
+      spot.email === email &&
+      (!keys || (spot.open ?? true) || keys.some((k) => spotIsFor(spot, k)))
+  );
+  const emailSeats = keys
+    ? Math.max(0, keys.length - byLink.length)
+    : own.emailSeats === undefined
+      ? byEmail.length
+      : Math.max(0, own.emailSeats);
   return counted.length - byLink.length - Math.min(byEmail.length, emailSeats);
 }
 
@@ -294,13 +381,21 @@ export type SeatClaimPlan =
  * payer's own (invitedSeatsAgainst). `claim.paidSeats` is the paid
  * count the function settles on: the larger of the caller's and the
  * database's own, read inside the lock.
+ *
+ * A spot held for one child stays that child's (migration 0019, backlog
+ * #129): of the spots under the payer's own email, only one that is for a
+ * player on this payment, or that names nobody, is theirs. Before, any spot
+ * under the email was, so with one seat left and held for an invited child,
+ * a sibling under the same email took it. `rule: "0016"` is the function as
+ * it stands until 0019 runs.
  */
 export function planSeatClaim(
   holds: readonly SeatHold[],
   claim: SeatClaim,
   now: Date,
   newId: () => string,
-  invitations: readonly OpenInvitation[] = []
+  invitations: readonly OpenInvitation[] = [],
+  rule: "0019" | "0016" = "0019"
 ): SeatClaimPlan {
   const email = claim.email.trim().toLowerCase();
   const credits = claim.creditBookingIds ?? [];
@@ -322,13 +417,16 @@ export function planSeatClaim(
   ).length;
   const paid = Math.max(0, claim.paidSeats);
   const renewed = (h: SeatHold) => claim.seatKeys.some((k) => mine(h, k));
-  const spots = invitedSpots(invitations, rows, claim.cohortId, now, renewed);
+  const byChild = rule === "0019";
+  const spots = invitedSpots(invitations, rows, claim.cohortId, now, renewed, byChild);
   const byLink = spots.filter((spot) => spot.ids.some((id) => (claim.inviteIds ?? []).includes(id))).length;
-  const invited = invitedSeatsAgainst(spots, claim.capacityMax - paid - others, {
-    inviteIds: claim.inviteIds,
-    email,
-    emailSeats: Math.max(0, claim.seatKeys.length - byLink),
-  });
+  const invited = invitedSeatsAgainst(
+    spots,
+    claim.capacityMax - paid - others,
+    byChild
+      ? { inviteIds: claim.inviteIds, email, seatKeys: claim.seatKeys }
+      : { inviteIds: claim.inviteIds, email, emailSeats: Math.max(0, claim.seatKeys.length - byLink) }
+  );
   if (paid + others + invited + claim.seatKeys.length > claim.capacityMax) {
     return { held: false, by: invited > 0 ? "invite" : "payment", holds: rows };
   }
