@@ -637,9 +637,18 @@ export async function POST(req: NextRequest) {
         unrecordedHoldIds = hold.seats.map((seat) => seat.id);
         // A seat whose transfer is already on record (its hold was live and
         // tied to its row before this press) needs no turn: nothing new is
-        // made or sent for it.
+        // made or sent for it. A hold tied to the link's own invitation is
+        // not that: the claim itself makes that tie, before anything is
+        // recorded, so another press's claim may have made it a moment ago.
+        // Such a seat takes its turn like any other, and a second press by
+        // the link waits for the first to record.
         const unrecorded = hold.seats
-          .filter((seat) => !priorHolds.some((prior) => prior.id === seat.id && prior.kind === "etransfer" && prior.invite_id))
+          .filter(
+            (seat) =>
+              !priorHolds.some(
+                (prior) => prior.id === seat.id && prior.kind === "etransfer" && prior.invite_id && prior.invite_id !== claimedInviteId
+              )
+          )
           .map((seat) => seat.id);
         const turn = await takeEtransferPress(unrecorded);
         if (turn.status === "mine") {

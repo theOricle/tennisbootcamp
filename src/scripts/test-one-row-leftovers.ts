@@ -33,6 +33,11 @@
 //   9  a pending record that is reused keeps the new consent
 //   10 the pages count held seats by the rule the claim has
 //
+// And the second fix round (129b):
+//
+//   4  (more) two presses by the link, the second reading just after the
+//      first's claim: the second takes its turn, and each email goes once
+//
 // The claim function itself is run on a real Postgres in
 // test-seat-claim-by-child-sql.ts; the $20 after a paid mark and between two
 // lapsed sign-ups in test-agreement-leftovers.ts (sections 12 and 13).
@@ -474,6 +479,65 @@ async function main() {
     tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
     const lateInvited = await staleRead(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava");
     check("the same for the invited child by her link: one row, her $20 once, each email once", lateInvited.first.status === 200 && lateInvited.second.status === 200 && invites().length === 1 && liveHolds(GRAN).length === 1 && liveHolds(GRAN)[0].credit_booking_id === avaCredit.id && count(isInstructions) === 1 && count(isCoachNotice) === 1, { answers: lateInvited, mails: mail.sent.map((m) => m.subject) });
+    // Two presses by the link, the second reading just after the first's
+    // claim (fix round 129b). The first press has claimed, so Ava's hold is
+    // tied to her invitation, and has recorded nothing yet: it is held as it
+    // takes the seat's turn while the second press runs up to its own turn.
+    // On that tie alone the second press took the seat for recorded, asked
+    // for no turn and went on beside the first: one row, and each email
+    // twice.
+    const justAfterTheClaim = async (meta: Meta, inviteToken: string) => {
+      await agreementStep(meta, inviteToken);
+      mail.sent = [];
+      let second: Promise<{ status: number; json: Record<string, unknown> }> | null = null;
+      let firstHeld = false;
+      let letGo: (() => void) | null = null;
+      let secondPress = "";
+      let holdAtSecondRead: unknown = null;
+      setAfterQuery(async (table, op, payload) => {
+        const row = (Array.isArray(payload) ? payload[0] : payload) as Record<string, unknown> | null;
+        if (firstHeld) {
+          // Only the second press runs while the first is held.
+          if (secondPress) return;
+          if (table === "payment_flags" && op === "insert" && row?.kind === "etransfer_press") secondPress = "asked for the turn";
+          else if (table === "cohort_invites" && op === "update") secondPress = "recorded without a turn";
+          if (secondPress) letGo?.();
+          return;
+        }
+        // The first press has claimed and is taking the seat's turn.
+        if (second || table !== "payment_flags" || op !== "insert" || row?.kind !== "etransfer_press") return;
+        holdAtSecondRead = rowsOf("seat_holds").map((h) => [h.kind, h.invite_id, h.status]);
+        firstHeld = true;
+        const held = new Promise<void>((resolve) => (letGo = resolve));
+        // If the second press reaches neither, the first is let go.
+        const unstick = setTimeout(() => letGo?.(), 4000);
+        second = ask({ cohortId: "et", enrollmentMeta: meta, inviteToken });
+        await held;
+        clearTimeout(unstick);
+        firstHeld = false;
+      });
+      const first = await ask({ cohortId: "et", enrollmentMeta: meta, inviteToken });
+      const other = second ? await (second as Promise<{ status: number; json: Record<string, unknown> }>) : null;
+      setAfterQuery(null);
+      await quiet(() => runAfter());
+      return { first, second: other, secondPress, holdAtSecondRead };
+    };
+    tables({ participants: [ava], assessment_bookings: [avaCredit], cohort_invites: [avaInvite()] });
+    const linkTwice = await justAfterTheClaim(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava");
+    check(
+      "two presses by the link, the second reading just after the first's claim: her hold was tied to her invitation by that claim, with nothing recorded",
+      JSON.stringify(linkTwice.holdAtSecondRead) === JSON.stringify([["etransfer", "i-ava", "held"]]),
+      linkTwice.holdAtSecondRead
+    );
+    check("…the second press asks for the seat's turn (it went on without one)", linkTwice.secondPress === "asked for the turn", linkTwice.secondPress);
+    check("…both are answered, with the same details", linkTwice.first.status === 200 && linkTwice.second?.status === 200 && details(linkTwice.first.json) === details(linkTwice.second.json), linkTwice);
+    check("…one row, one seat at that row, her $20 once, one pending record", invites().length === 1 && invite("i-ava").payment_method === "etransfer" && liveHolds(GRAN).length === 1 && liveHolds(GRAN)[0].invite_id === "i-ava" && liveHolds(GRAN)[0].credit_booking_id === avaCredit.id && rowsOf("enrollments").length === 1, { rows: invites().length, holds: liveHolds(GRAN), records: rowsOf("enrollments").length });
+    check("…and the instructions and the coach's notice once each (each went twice)", count(isInstructions) === 1 && count(isCoachNotice) === 1, mail.sent.map((m) => m.subject));
+    check("…with the turn given back", flags("etransfer_press").length === 0, flags());
+    // An ordinary second press by the link, long after the first: nothing new.
+    mail.sent = [];
+    const linkLater = await sentIt(signup(GRAN, [AVA_TYPED], "Gran Reyes"), "t-ava");
+    check("…and a later press by the link sends nothing, makes no row and leaves no turn", linkLater.status === 200 && mail.sent.length === 0 && invites().length === 1 && liveHolds(GRAN).length === 1 && rowsOf("enrollments").length === 1 && flags("etransfer_press").length === 0, { linkLater, mails: mail.sent.map((m) => m.subject), flags: flags() });
     // A press that fails after the other recorded leaves that record standing.
     tables();
     const lateTwo = await staleRead(signup("pat@example.com", [{ name: "Pat Lee" }, { name: "Quinn Lee" }], "Pat Lee"));

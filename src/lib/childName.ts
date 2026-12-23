@@ -12,7 +12,9 @@ function nameWords(name: string | null | undefined): string[] {
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    // Marks stay: in many scripts a vowel is a combining mark, and two names
+    // that differ by one are two children. (Latin accents went above.)
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
     .trim()
     .split(" ")
     .filter(Boolean);

@@ -377,6 +377,13 @@ async function main() {
       "Ava Reyes Jr.", "Ava Reyes 2", "Ava_Reyes", "Ava, Reyes", "Ava (Avie) Reyes", "Dr. Ava Reyes", "Ava Reyes – Smith",
       "Ava\tReyes", "Ava Reyes!", "Avá Reyès", "Ava  M.  R.", "Ava M R", "Ava R M", "Ava Rey", "Ava Reyesa", "Ava Reys",
       "Ava\u00b7Reyes", "Ava \u00abAvie\u00bb Reyes", "Ava\u0085Reyes", "Ava\u00a0Reyes", "Abcd Efgh", "Abcd Efgx", "Abcd Efg", "Abcd Efghi", "Abcd Xfgh", "Abcd Efhg", "", " ", "-", "…", "'",
+      // Scripts where a vowel or a sound is a combining mark (fix round 129b):
+      // the mark is part of the name, so two names that differ by one are
+      // two children, in the database's rule and in the code's alike.
+      "सीमा शर्मा", "सोमा शर्मा", "सीमा शर्म", "सीमा", "सीमा श. शर्मा", "शर्मा सीमा", "शर्मा सोमा",
+      "রিমা দাস", "রুমা দাস", "மீனா குமார்", "மோனா குமார்", "மீனா குமர்",
+      "สมชาย ใจดี", "สมชัย ใจดี", "مُحَمَّد علي", "محمد علي", "מֹשֶׁה כהן", "משה כהן",
+      "ながの はな", "なかの はな", "김 민준", "김 민춘", "Nguyễn Văn An", "Nguyen Van An",
     ];
     const answers = await rows<{ a: string; b: string; same: boolean | null }>(
       `select a.n as a, b.n as b, public.same_child_name(a.n, b.n) as same
@@ -387,6 +394,22 @@ async function main() {
     const yes = answers.filter((r) => r.same === true && r.a !== r.b).length;
     const no = answers.filter((r) => r.same === false).length;
     check("…and the pairs hold many of both answers", yes > 100 && no > 1000, { yes, no });
+    // The names a mark sets apart: each pair is two children, on both sides.
+    const apart: [string, string][] = [
+      ["सीमा शर्मा", "सोमा शर्मा"],
+      ["রিমা দাস", "রুমা দাস"],
+      ["மீனா குமார்", "மோனா குமார்"],
+      ["สมชาย ใจดี", "สมชัย ใจดี"],
+      ["ながの はな", "なかの はな"],
+    ];
+    const asOne = apart.filter(
+      ([a, b]) => sameChildName(a, b) || answers.find((r) => r.a === a && r.b === b)?.same !== false || !sameChildName(a, a) || !sameChildName(b, b)
+    );
+    check("…two names a combining mark sets apart are two children, in the code as in the database (the code took them for one)", asOne.length === 0, asOne);
+    check(
+      "…and a Latin accent is still no difference",
+      sameChildName("Zoë Reyes", "Zoe Reyes") && sameChildName("Nguyễn Văn An", "Nguyen Van An") && answers.find((r) => r.a === "Nguyễn Văn An" && r.b === "Nguyen Van An")?.same === true
+    );
     const [nulls] = await rows<{ a: boolean; b: boolean; c: boolean }>(
       "select public.same_child_name(null, 'Ava Reyes') as a, public.same_child_name('Ava Reyes', null) as b, public.same_child_name(null, null) as c"
     );
