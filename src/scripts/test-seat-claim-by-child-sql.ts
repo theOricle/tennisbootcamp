@@ -17,12 +17,17 @@
 // answer on every one; and a family with no link who edited the invited
 // child's name still gets her last seat, as 0016 gave it.
 //
+// A name's exact key (fix round 133a): 0019 writes it in the small letters
+// the site writes it in, not in the database's own lower(). A seat held
+// for a typed name goes to that name in capitals too, and a paid player is
+// one seat, with a dotted capital I, a sharp s or a Greek final sigma in it.
+//
 //   npx tsx src/scripts/test-seat-claim-by-child-sql.ts
 
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { planSeatClaim, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
+import { planSeatClaim, seatKey, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
 import { sameChildName } from "../lib/childName";
 import { npmTestRuns } from "./run-tests.mjs";
 
@@ -334,31 +339,39 @@ async function main() {
         v.keeps_a_childs_spot === true &&
         v.takes_an_edited_name === true &&
         v.counts_each_paid_row === true &&
+        v.keys_in_table_letters === true &&
         v.claim_security_definer === true &&
         v.anon_can_claim === false &&
         v.authenticated_can_claim === false &&
         v.service_role_can_claim === true &&
         v.same_child_function === true &&
         v.same_child_rule === true &&
+        v.exact_name_function === true &&
+        v.exact_name_key === true &&
         v.anon_can_compare === false &&
         v.authenticated_can_compare === false &&
         v.service_role_can_compare === true &&
-        Object.keys(v).length === 13,
+        v.anon_can_key === false &&
+        v.authenticated_can_key === false &&
+        v.service_role_can_key === true &&
+        Object.keys(v).length === 19,
       v
     );
     const body = file.split("-- verify:")[0].replace(/^\s*--.*$/gm, "");
     check(
-      "it replaces the claim function and adds the name rule, and nothing else: no table, column, index or policy",
+      "it replaces the claim function and adds the name rule and a name's small letters, and nothing else: no table, column, index or policy",
       !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate|insert\s+into|update\s+public|delete\s+from)/i.test(
         body.split("create or replace function public.claim_seat_holds")[0]
       ) &&
         !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate)/i.test(body) &&
-        (body.match(/create or replace function/gi) ?? []).length === 2 &&
-        (body.match(/create or replace function public\.(claim_seat_holds|same_child_name)\(/gi) ?? []).length === 2,
+        (body.match(/create or replace function/gi) ?? []).length === 3 &&
+        (body.match(/create or replace function public\.(claim_seat_holds|same_child_name|name_small_letters)\(/gi) ?? []).length === 3,
       null
     );
     const [{ n: helpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'same_child_name'");
     check("…one name rule, not a second beside it", Number(helpers) === 1, helpers);
+    const [{ n: keyHelpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'name_small_letters'");
+    check("…and one function for a name's small letters", Number(keyHelpers) === 1, keyHelpers);
     const [{ n }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'claim_seat_holds'");
     check("…and leaves one claim function, not a second beside it", Number(n) === 1, n);
   }
@@ -418,6 +431,50 @@ async function main() {
       `select has_function_privilege('anon', 'public.same_child_name(text, text)', 'execute') as anon,
               has_function_privilege('authenticated', 'public.same_child_name(text, text)', 'execute') as authed,
               has_function_privilege('service_role', 'public.same_child_name(text, text)', 'execute') as server`
+    );
+    check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
+  }
+
+  console.log("\nA name's exact key: the database writes it as the site does (0019)");
+  {
+    // The site's key for the typed name, put to a seat held for the same
+    // name in capitals. The database's own lower() wrote another key for
+    // each of these, and the family was told the seat was held.
+    const typedTwoWays: [string, string, string][] = [
+      ["a dotted capital I", "İPEK IŞIK", "İpek Işik"],
+      ["a capital sharp s", "ANNA STRAẞE", "Anna Straße"],
+      ["a Greek final sigma", "ΝΙΚΟΣ ΠΑΠΠΑΣ", "Νικος Παππας"],
+      ["an accent on a capital", "ÉMILE ROUX", "Émile Roux"],
+    ];
+    for (const [why, onSeat, typed] of typedTwoWays) {
+      await reset([{ id: I_TYPED, email: MUM, player_name: onSeat }]);
+      const own = await claim({ email: MUM, seatKeys: [seatKey({ name: typed })], capacity: 1 }, "0019");
+      check(`a seat held for a typed name with ${why} goes to that name, typed in small letters`, own.held === true && own.agrees, { onSeat, typed, key: seatKey({ name: typed }), own });
+      await reset([{ id: I_TYPED, email: MUM, player_name: typed }]);
+      const back = await claim({ email: MUM, seatKeys: [seatKey({ name: onSeat })], capacity: 1 }, "0019");
+      check("…and the other way round", back.held === true && back.agrees, { key: seatKey({ name: onSeat }), back });
+    }
+    await reset([{ id: I_TYPED, email: MUM, player_name: "İpek Işık" }]);
+    const other = await claim({ email: MUM, seatKeys: [seatKey({ name: "Ipek Isik" })], capacity: 1 }, "0019");
+    check("…a typed name's seat is still that exact name's: without the dots it is another name", other.held === false && other.by === "invite" && other.agrees, other);
+    // A paid player is one seat: the paid invitation and the paid sign-up
+    // row carry the one name, in capitals and in small letters.
+    for (const [why, onSeat, typed] of typedTwoWays) {
+      await reset();
+      await db.exec(
+        `insert into public.cohort_invites (id, cohort_id, email, status, expires_at, player_name, payment_method)
+           values (${lit(uuid(120))}, ${lit(C)}, ${lit(OTHER)}, 'paid', '2099-01-01T00:00:00Z', ${lit(onSeat)}, 'etransfer');
+         insert into public.enrollments (cohort_id, contact_email, participant_name, status) values (${lit(C)}, ${lit(OTHER)}, ${lit(typed)}, 'paid');`
+      );
+      const next = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 2 }, "0019");
+      check(`a paid player with ${why} in the name is one seat, not two: the next family gets the other`, next.held === true, next);
+      const full = await claim({ email: GRAN, seatKeys: ["n:zed"], capacity: 2 }, "0019");
+      check("…and the group is then full", full.held === false && full.by === "payment", full);
+    }
+    const [may] = await rows<{ anon: boolean; authed: boolean; server: boolean }>(
+      `select has_function_privilege('anon', 'public.name_small_letters(text)', 'execute') as anon,
+              has_function_privilege('authenticated', 'public.name_small_letters(text)', 'execute') as authed,
+              has_function_privilege('service_role', 'public.name_small_letters(text)', 'execute') as server`
     );
     check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
   }

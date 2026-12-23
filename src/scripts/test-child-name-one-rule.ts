@@ -14,15 +14,31 @@
 //   4. More than 10,000 generated pairs across scripts: the same answer on
 //      every one.
 //   5. Latin names answer exactly as they did before #133.
+//   6. 0019's verify block: the names it puts to the live database, each
+//      with the site's answer, written from one list.
+//   7. A name's exact key is in the same small letters on both sides
+//      (normalizeParticipantName, public.name_small_letters()): the dotted
+//      capital I, the sharp s, the Greek final sigma.
 //
 //   npx tsx src/scripts/test-child-name-one-rule.ts
 
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sameChildName } from "../lib/childName";
-import { NAME_CHARS, NAME_SMALL, NAME_UNICODE, nameCharRanges, nameSmallLetters } from "../lib/childNameTable";
-import { nameCharsFromUnicode, nameSmallFromUnicode, sqlTableLines } from "./child-name-rule";
+import { nameInSmallLetters, sameChildName } from "../lib/childName";
+import { NAME_CHARS, NAME_LOWER, NAME_SMALL, NAME_UNICODE, nameCharRanges, nameLowerLetters, nameSmallLetters } from "../lib/childNameTable";
+import { normalizeParticipantName } from "../lib/participantInput";
+import {
+  nameCharsFromUnicode,
+  nameLowerFromUnicode,
+  nameSmallFromUnicode,
+  sqlLowerLine,
+  sqlTableLines,
+  sqlText,
+  sqlVerifyLines,
+  VERIFY_KEYS,
+  VERIFY_NAMES,
+} from "./child-name-rule";
 import { npmTestRuns } from "./run-tests.mjs";
 
 let failed = 0;
@@ -39,6 +55,13 @@ const migration = readFileSync(join(process.cwd(), "supabase/migrations", FILE),
 /** 0019's name rule alone: it reads no table, so it runs on an empty database. */
 const START = "create or replace function public.same_child_name(";
 const ruleSql = migration.slice(migration.indexOf(START), migration.indexOf("$$;", migration.indexOf(START)) + 3);
+/** 0019's small letters for a name's exact key: it reads no table either. */
+const KEY_START = "create or replace function public.name_small_letters(";
+const keySql = migration.slice(migration.indexOf(KEY_START), migration.indexOf("$$;", migration.indexOf(KEY_START)) + 3);
+/** 0019's claim function, and its verify block. */
+const CLAIM_START = "create or replace function public.claim_seat_holds(";
+const claimSql = migration.slice(migration.indexOf(CLAIM_START), migration.indexOf("$$;", migration.indexOf(CLAIM_START)) + 3);
+const verifySql = migration.slice(migration.indexOf("-- verify:"));
 
 /** A name as its code points, for a failure anyone can read. */
 const show = (name: string) => `${name} [${Array.from(name, (c) => c.codePointAt(0)!.toString(16)).join(" ")}]`;
@@ -237,6 +260,11 @@ async function main() {
       null
     );
     check("0019 is plain ASCII: nothing in it changes when it is pasted", !/[^\x00-\x7f]/.test(migration));
+    const header = migration.slice(0, migration.indexOf(START)).replace(/\n-- /g, " ");
+    check(
+      "0019 says what it does ask its engine: normalize(), and to run its regular expressions",
+      ruleSql.includes("normalize(v_text, NFKD)") && header.includes("Two things each side does still ask its own engine. normalize()") && header.includes("regular expressions below") && !/neither side asks/i.test(header)
+    );
     const ranges = nameCharRanges();
     check(
       "the table's ranges are in order and never touch",
@@ -253,16 +281,38 @@ async function main() {
     if (process.versions.unicode === NAME_UNICODE) {
       check(`the table is Unicode ${NAME_UNICODE}'s letters, marks and numbers`, nameCharsFromUnicode() === NAME_CHARS);
       check("…and its small letters are that Unicode's, with the Greek final sigma read as sigma", nameSmallFromUnicode() === NAME_SMALL && small.get("ς") === "σ" && small.get("Σ") === "σ");
+      check("…and so are the small letters of an exact key", nameLowerFromUnicode() === NAME_LOWER);
     } else {
-      // A newer Node knows newer characters. The table stays as written, on
-      // both sides, until src/scripts/child-name-rule.ts moves it.
+      // The table is checked against Unicode only by a Node that has the
+      // table's own version. Another Node, older or newer, knows other
+      // characters: CI runs Node 20, which has Unicode 15.1, so these checks
+      // do not run there. They run where the table is written (see
+      // src/scripts/child-name-rule.ts). Everywhere, the checks around this
+      // one hold the site and 0019 to the table as written.
       console.log(`  - this Node has Unicode ${process.versions.unicode}; the table is ${NAME_UNICODE}'s and is checked against that version only`);
       check("the table still holds the plain letters and digits", ["a", "z", "A", "Z", "0", "9", "é", "я", "ω", "민", "田"].every(inTable) && ![" ", "-", "'", ".", "・"].some(inTable));
     }
     await db.exec(ruleSql);
     await db.exec(ruleSql);
+    await db.exec(keySql);
+    await db.exec(keySql);
     const [{ n }] = (await db.query<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'same_child_name'")).rows;
     check("the rule runs, and runs again: one function", Number(n) === 1, n);
+  }
+
+  /** The database's small letters for each name, in order. */
+  async function smallInDatabase(list: readonly (string | null)[]): Promise<(string | null)[]> {
+    const out: (string | null)[] = [];
+    for (let i = 0; i < list.length; i += 2000) {
+      const { rows } = await db.query<{ small: string | null }>(
+        `select '|' || public.name_small_letters(p.name->>0) as small
+           from jsonb_array_elements($1::jsonb) with ordinality as p(name, at) order by p.at`,
+        [JSON.stringify(list.slice(i, i + 2000).map((name) => [name]))]
+      );
+      // Behind a bar: the driver drops a U+FEFF that starts an answer.
+      out.push(...rows.map((r) => (r.small === null ? null : r.small.slice(1))));
+    }
+    return out;
   }
 
   /** One pair, put to both; `same` is the answer both must give. */
@@ -318,6 +368,14 @@ async function main() {
     both("four syllables and up, one syllable apart, is one put right, as four letters are", "이 지민서연", "이 지민서현", true);
     both("…and three are not", "이 지민서", "이 지민수", false);
     both("another surname is another child", "이 지민", "김 지민", false);
+    // A Han character is a whole part of a name too.
+    both("a Han character is never an initial: a one-character name is not a longer one cut short", "王 明", "王 明华", false);
+    both("…with a word between", "王 小 明", "王 小 明华", false);
+    both("…a Han character above U+FFFF neither", "王 \u{20bb7}", "王 \u{20bb7}\u{20000}", false);
+    both("…nor one in the first extension", "王 \u3400", "王 \u3400\u3401", false);
+    both("…the same name is still the same child", "王 明华", "王　明华", true);
+    both("…with a middle name added too", "王 明", "王 小 明", true);
+    both("…and kana still cuts short to its first letter, as Latin does", "たなか は", "たなか はな", true);
   }
 
   {
@@ -404,6 +462,125 @@ async function main() {
     const got = await inDatabase(list.map((p) => [p.a, p.b] as const));
     const apart = list.filter((p, i) => got[i] !== sameChildName(p.a, p.b));
     check("…and the database gives each the same answer", apart.length === 0, apart.slice(0, 5).map((p) => [show(p.a), show(p.b)]));
+  }
+
+  console.log("\n6. 0019's verify block: known names, put to the live database");
+  {
+    const lines = sqlVerifyLines();
+    check(
+      "same_child_rule is the list, pair for pair, each with the site's answer",
+      VERIFY_NAMES.length >= 17 && verifySql.includes(`  case when s.oid is null then false else\n${lines.rule.join("\n")}\n  end `),
+      lines.rule.filter((line) => !verifySql.includes(line))
+    );
+    check(
+      "exact_name_key is the list, name for name, each with the site's key",
+      VERIFY_KEYS.length >= 4 && verifySql.includes(`  case when k.oid is null then false else\n${lines.keys.join("\n")}\n  end `),
+      lines.keys.filter((line) => !verifySql.includes(line))
+    );
+    const got = await inDatabase(VERIFY_NAMES.map(([a, b]) => [a, b] as const));
+    VERIFY_NAMES.forEach(([a, b, same], i) =>
+      check(
+        `${show(a)} and ${show(b)}: ${same ? "one child" : "two children"}, on the site and in the database`,
+        sameChildName(a, b) === same && got[i] === same,
+        { site: sameChildName(a, b), database: got[i] }
+      )
+    );
+    check(
+      "the list holds both answers, and names only the live database can show: jamo, a far mark, letters above U+FFFF",
+      VERIFY_NAMES.filter(([, , same]) => same).length >= 8 &&
+        VERIFY_NAMES.filter(([, , same]) => !same).length >= 6 &&
+        VERIFY_NAMES.some(([a, b]) => /[\u1100-\u11ff]/.test(a + b)) &&
+        VERIFY_NAMES.some(([a, b]) => (a + b).includes("\u20d7")) &&
+        VERIFY_NAMES.filter(([a, b]) => /[\u{10000}-\u{10ffff}]/u.test(a + b)).length >= 3
+    );
+    const small = await smallInDatabase(VERIFY_KEYS.map(([name]) => name));
+    VERIFY_KEYS.forEach(([name, key], i) =>
+      check(`${show(name)} has the key ${show(key)}, on the site and in the database`, normalizeParticipantName(name) === key && small[i] === key, {
+        site: show(normalizeParticipantName(name)),
+        database: small[i] === null ? null : show(small[i]!),
+      })
+    );
+    const [{ rule, keys }] = (
+      await db.query<{ rule: boolean; keys: boolean }>(`select (${lines.rule.join("\n")}) as rule, (${lines.keys.join("\n")}) as keys`)
+    ).rows;
+    check("the two as the file writes them: both true here", rule === true && keys === true, { rule, keys });
+    check("the verify block asks no engine its Unicode version: unicode_version() is absent before PostgreSQL 17", !/unicode_version/i.test(migration));
+  }
+
+  console.log("\n7. A name's exact key: the same small letters on both sides");
+  {
+    check("the key's small letters are in 0019, once, as the table has them", keySql.split("\n").filter((l) => l === sqlLowerLine()).length === 1 && !/\blower\s*\(/i.test(keySql));
+    const lower = nameLowerLetters();
+    check(
+      "each capital has one small letter that is no capital, and the dotted capital I is spelled out on both sides",
+      lower.size > 1400 && [...lower].every(([from, to]) => Array.from(from).length === 1 && Array.from(to).length === 1 && !lower.has(to)) && !lower.has("\u0130") && nameInSmallLetters("\u0130") === "i\u0307" && keySql.includes("replace(p_name, E'\\u0130', E'i\\u0307')"),
+      lower.size
+    );
+    check(
+      "the claim builds a name's key with them, three times, and never with the database's own lower()",
+      claimSql.split("public.name_small_letters(regexp_replace(trim(coalesce(").length === 4 && !/\blower\s*\(\s*regexp_replace/i.test(claimSql) && (claimSql.match(/\blower\s*\(/gi) ?? []).length === (claimSql.match(/\blower\s*\(\s*trim\s*\(\s*(i\.email|en\.contact_email)\s*\)/gi) ?? []).length,
+      null
+    );
+    // The same name typed two ways is one key; the site said so before, and
+    // the database's own lower() did not always.
+    const oneKey: [string, string, string][] = [
+      ["the Turkish dotted capital I", "İPEK IŞIK", "İpek Işik"],
+      ["…as an i and a dot above", "İpek", "i\u0307pek"],
+      ["the German capital sharp s", "STRAẞE", "straße"],
+      ["the Greek final sigma, in capitals and in small letters", "ΝΙΚΟΣ ΠΑΠΠΑΣ", "Νικος Παππας"],
+      ["…and typed as the sigma inside a word", "Νικος", "νικοσ"],
+      ["a capital with its accent on", "ÉMILE ROUX", "Émile Roux"],
+      ["a Cyrillic name", "ИВАН ПЕТРОВ", "иван петров"],
+      ["a name in capitals above U+FFFF", "\u{1e900}\u{1e901}", "\u{1e922}\u{1e923}"],
+    ];
+    const twoKeys: [string, string, string][] = [
+      ["the dotless i is not an i", "ipek ışık", "ipek isik"],
+      ["…and the dotted capital I is not a plain I", "İpek", "Ipek"],
+      ["a sharp s is not two s", "Straße", "STRASSE"],
+      ["an accent is part of an exact name", "José", "Jose"],
+    ];
+    const dbKeys = await smallInDatabase([...oneKey, ...twoKeys].flatMap(([, a, b]) => [a, b]));
+    [...oneKey, ...twoKeys].forEach(([why, a, b], i) => {
+      const same = i < oneKey.length;
+      const site = [normalizeParticipantName(a), normalizeParticipantName(b)];
+      const database = [dbKeys[2 * i], dbKeys[2 * i + 1]];
+      check(
+        `${why}: ${same ? "one key" : "two keys"}, and the same on the site and in the database`,
+        (site[0] === site[1]) === same && site[0] === database[0] && site[1] === database[1],
+        { a: show(a), b: show(b), site: site.map(show), database: database.map((k) => (k === null ? null : show(k))) }
+      );
+    });
+    // Generated names in every script, any character mixed in.
+    const names: string[] = [];
+    for (const script of Object.keys(SCRIPTS)) for (const p of [...pairs(script, 400), ...pairs(script, 100, true)]) names.push(p.a, p.b);
+    names.push(...[0x130, 0x131, 0xdf, 0x1e9e, 0x3a3, 0x3c2, 0x3c3, 0x1c4, 0x1c5, 0x1c6, 0x212a, 0x2126, 0x212b, 0x10400, 0x1e900].map((c) => `a${String.fromCodePoint(c)} ${String.fromCodePoint(c)}b${String.fromCodePoint(c)}`));
+    const got = await smallInDatabase(names);
+    const differ = names.map((n, i) => ({ n, site: nameInSmallLetters(n), database: got[i] })).filter((x) => x.site !== x.database);
+    check(
+      `${names.length} generated names: the site and the database write each in the same small letters`,
+      names.length >= 10000 && got.length === names.length && differ.length === 0 && names.filter((n) => nameInSmallLetters(n) !== n).length > 3000,
+      { differ: differ.length, first: differ.slice(0, 5).map((x) => ({ name: show(x.n), site: show(x.site), database: x.database === null ? null : show(x.database) })) }
+    );
+    // As on main: the key is toLowerCase(), but for a sigma at a word's end.
+    const latin = names.filter((n) => /^[\u0000-\u024f\u0300-\u036f\u1e00-\u1eff\u2000-\u206f]*$/.test(n));
+    check(
+      `a Latin name's key is what toLowerCase() made it before (${latin.length} of them)`,
+      latin.length > 300 && latin.every((n) => nameInSmallLetters(n) === n.toLowerCase()) && ["İpek Işık", "STRAẞE", "Ǆ ǅ", "ÅSE Ø", "K Å Ω"].every((n) => nameInSmallLetters(n) === n.toLowerCase()),
+      latin.filter((n) => nameInSmallLetters(n) !== n.toLowerCase()).slice(0, 5).map(show)
+    );
+    if (process.versions.unicode === NAME_UNICODE) {
+      const off: string[] = [];
+      for (let c = 0; c < 0x110000; c++) {
+        if (c >= 0xd800 && c <= 0xdfff) continue;
+        const s = String.fromCodePoint(c);
+        if (nameInSmallLetters(s) !== (c === 0x3c2 ? "σ" : s.toLowerCase())) off.push(c.toString(16));
+      }
+      check("…and every character's, the final sigma aside", off.length === 0, off.slice(0, 10));
+    }
+    const [none] = await smallInDatabase([null]);
+    check("no name has no key: null in the database, as lower() gave, and empty on the site", none === null && normalizeParticipantName(null) === "" && normalizeParticipantName("  ") === "");
+    check("spaces are as before: trimmed, and runs of them one", normalizeParticipantName("  Maya \t Chen ") === "maya chen");
+    check("the names are written for 0019 in plain ASCII", sqlText("Ava") === "'Ava'" && sqlText("É'\\\u{1e900}") === "E'\\u00c9\\u0027\\u005c\\U0001e900'");
   }
 
   console.log("\nWiring");
