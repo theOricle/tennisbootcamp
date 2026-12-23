@@ -105,8 +105,15 @@ function inRuns(pairs: [number, number][]): string {
     .join(" ");
 }
 
-/** A character inside a Postgres regular expression. */
-const inRegex = (c: number) => (c > 0xffff ? `\\U${hex(c).padStart(8, "0")}` : `\\u${hex(c).padStart(4, "0")}`);
+/**
+ * A character inside a Postgres regular expression: four hex digits, or
+ * eight above U+FFFF. A control character (below U+0020, or U+007F to
+ * U+009F) is written with eight too: GitHub's command line shows the
+ * four-digit spelling of some of them (a form feed, U+0085) as "^L" and "^E"
+ * when it prints a pull request, and the SQL there must read as this file.
+ */
+const isControl = (c: number) => c < 0x20 || (c >= 0x7f && c <= 0x9f);
+const inRegex = (c: number) => (c > 0xffff || isControl(c) ? `\\U${hex(c).padStart(8, "0")}` : `\\u${hex(c).padStart(4, "0")}`);
 /** A character inside a Postgres E'' string: the same two spellings. */
 const inString = inRegex;
 

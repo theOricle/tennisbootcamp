@@ -219,11 +219,13 @@ grant execute on function public.name_small_letters(text) to service_role;
 -- database what a space is: its own \s and trim() know a shorter list.
 -- Null stays null. It reads no table and has nothing in it that can fail.
 -- The line is written by src/scripts/child-name-rule.ts (NAME_SPACES);
--- never edit it by hand.
+-- never edit it by hand. A control character is spelled with eight digits
+-- (\U0000000c), here and in the verify block: some tools print the four-digit
+-- spelling of one as another character.
 create or replace function public.name_plain_spaces(p_name text)
 returns text
 language sql immutable set search_path = public as $$
-  select btrim(regexp_replace(p_name, '[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', ' ', 'g'), E'\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff');
+  select btrim(regexp_replace(p_name, '[\U00000009-\U0000000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', ' ', 'g'), E'\U00000009\U0000000a\U0000000b\U0000000c\U0000000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff');
 $$;
 
 -- Called by the server only (and by the claim function, as its owner).
@@ -551,8 +553,8 @@ select
   case when w.oid is null or k.oid is null then false else
     coalesce(public.name_small_letters(public.name_plain_spaces(E'Ava\u00a0Reyes')) = 'ava reyes', false)
     and coalesce(public.name_small_letters(public.name_plain_spaces(E'\u3000Hana\u3000\u3000TANAKA\u3000')) = 'hana tanaka', false)
-    and coalesce(public.name_small_letters(public.name_plain_spaces(E'\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffAva\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffReyes\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = 'ava reyes', false)
-    and coalesce(public.name_small_letters(public.name_plain_spaces(E'Ava\u0085Re\u180eyes\u200b Lee\u2060')) = E'ava\u0085re\u180eyes\u200b lee\u2060', false)
+    and coalesce(public.name_small_letters(public.name_plain_spaces(E'\U00000009\U0000000a\U0000000b\U0000000c\U0000000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffAva\U00000009\U0000000a\U0000000b\U0000000c\U0000000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeffReyes\U00000009\U0000000a\U0000000b\U0000000c\U0000000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = 'ava reyes', false)
+    and coalesce(public.name_small_letters(public.name_plain_spaces(E'Ava\U00000085Re\u180eyes\u200b Lee\u2060')) = E'ava\U00000085re\u180eyes\u200b lee\u2060', false)
   end                                                                            as exact_name_spaces,
   coalesce(has_function_privilege('anon', s.oid, 'execute'), false)              as anon_can_compare,
   coalesce(has_function_privilege('authenticated', s.oid, 'execute'), false)     as authenticated_can_compare,

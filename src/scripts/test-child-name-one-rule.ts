@@ -674,7 +674,14 @@ async function main() {
       spacesSql.split("\n").filter((l) => l === sqlSpacesLine()).length === 1 &&
         !/\\[sSwWdD]|\[\[:[a-z]+:\]\]|\[:[a-z]+:\]/.test(spacesSql) &&
         (spacesSql.match(/\b(l|r|b)?trim\s*\(/gi) ?? []).length === 1 &&
-        spacesSql.includes("select btrim(regexp_replace(p_name, '[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), E'")
+        spacesSql.includes("select btrim(regexp_replace(p_name, '[\\U00000009-\\U0000000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), E'")
+    );
+    // GitHub's command line prints "\u000c" and "\u0085" in a pull request's
+    // text as "^L" and "^E", and 0019 is read and compared there. The file
+    // spells every control character with eight digits, which is left alone.
+    check(
+      "0019 spells no control character with four digits, so its text reads the same wherever it is printed",
+      !/\\u00(0[0-9a-f]|1[0-9a-f]|7f|[89][0-9a-f])/.test(migration.replace(/^--.*$/gm, "")) && sqlText("\f\u0085\t") === "E'\\U0000000c\\U00000085\\U00000009'" && migration.includes("\\U0000000c") && migration.includes("\\U00000085")
     );
     check(
       "the claim reads a name's spaces by it, four times, and never by the database's own: no \\s, no regexp_replace, and trim() on emails alone",
