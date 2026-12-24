@@ -2,7 +2,7 @@
 
 Standing brief for the tennisbootcamp.ca product repo. This file is the only thing a session must read before its first edit, plus `ops/briefs/voice.md` when the task touches any user-facing string, and the active plan only when the task names it. Everything else is in the Key files table: read it when the row says to, not before. History lives in `git log`, not here.
 
-Last updated: 2026-12-13 (rules 5 and 6: commits, pushes and merges run without asking, backlog #119); 2026-11-30 (the location line, backlog #111; refresh 2026-11-25, backlog #90)
+Last updated: 2026-12-24 (the old build machinery moved to `ops/archive/`, backlog #134); 2026-12-13 (rules 5 and 6: commits, pushes and merges run without asking, backlog #119); 2026-11-30 (the location line, backlog #111; refresh 2026-11-25, backlog #90)
 
 ---
 
@@ -47,7 +47,7 @@ Settled. Do not re-open without explicit owner instruction.
 
 ## How builds run (ops pack agents)
 
-Work is dispatched from the separate `tennisbootcamp-ops` pack (business layer: ads, offers, backlog, dispatch prompts, review logs — never in this repo). Each item is built by one local agent in its own worktree and reviewed cold by a different agent before any merge. `npm run agent:run` still exists in `package.json` but is **deprecated** for plan phases and backlog items — do not use it; plan files that mention it are out of date on that point.
+Work is dispatched from the separate `tennisbootcamp-ops` pack (business layer: ads, offers, backlog, dispatch prompts, review logs — never in this repo). Each item is built by one local agent in its own worktree and reviewed cold by a different agent before any merge.
 
 | Work | Model | Agent |
 |---|---|---|
@@ -76,6 +76,7 @@ Every writing task loads `ops/briefs/voice.md`, whatever the model.
 | `src/content/locations.ts`, `src/lib/membership.ts` | Where we train, or club-membership copy |
 | `supabase/migrations/` | Writing a migration (0001–0013 exist; each is applied by hand) |
 | `.claude/memory/archive/` | Never by default — superseded history |
+| `ops/archive/` | Never by default — the old build controller, its task files and finished plans |
 
 ## Outstanding owner inputs
 
