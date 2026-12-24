@@ -121,6 +121,9 @@ export async function POST(req: NextRequest) {
   // them all, so a second try that failed cost the family the spot their
   // first one held.
   let priorHolds: PriorHold[] = [];
+  // The invitation this request's claim tied a hold to, if any: a hold it
+  // only renewed is put back while it still stands there (backlog #122).
+  let tiedInviteIds: string[] = [];
   try {
     // The size cap the other public forms have (safety review).
     const raw = await req.text();
@@ -446,6 +449,8 @@ export async function POST(req: NextRequest) {
     // rows, the Stripe session and the mock-mode tail: no money is taken and
     // nothing can settle onto a sibling's invite through the email fallback.
     let inviteId: string | undefined;
+    // The place, among the players, of the one the invitation is for.
+    let invitePlayer = 0;
     let setResumeCookie = false;
     if (inviteToken && gate.lookup) {
       const lookup = gate.lookup;
@@ -462,25 +467,45 @@ export async function POST(req: NextRequest) {
         );
       }
       ({ inviteId, setResumeCookie } = decision);
-      // The invitation is the first player's only when it names them, or
-      // names nobody (backlog #121). One that names another player is not
-      // handed to Stripe for this payment and is not tied to this player's
-      // hold: that player's own payment settles it, by their id. Before, a
-      // second child paid for first was settled onto the invited child's
-      // invitation, one seat and one payment for two.
+      // The invitation is the spot of the player it names, wherever that
+      // player is on the payment, or the first player's when it names
+      // nobody (backlog #121, #122; the e-transfer step reads it the same
+      // way). Stripe is told which player that is, by their place, and the
+      // webhook settles the invitation onto that player only. One that
+      // names nobody on this payment is not handed to Stripe and is tied to
+      // no hold. Before #121, a second child paid for first was settled
+      // onto the invited child's invitation, one seat and one payment for
+      // two. Before #122, the invitation was handed to Stripe only when it
+      // was the first player's: a family paying for a brother and then the
+      // invited child, signed out, left the child's invitation open beside
+      // their paid seat until it ran out.
       const linked = lookup.state === "valid" ? lookup.invite : rowByToken;
-      if (
-        inviteId &&
-        linked &&
-        !(await inviteIsForPlayer(
-          linked,
-          { participantId: players[0]?.participantId, name: players[0]?.name ?? enrollmentMeta?.participantName },
-          0
-        ))
-      ) {
-        inviteId = undefined;
+      if (inviteId && linked) {
+        let serves = -1;
+        for (const [k, player] of players.entries()) {
+          if (
+            await inviteIsForPlayer(
+              linked,
+              { participantId: player.participantId, name: player.name ?? enrollmentMeta?.participantName },
+              k
+            )
+          ) {
+            serves = k;
+            break;
+          }
+        }
+        if (serves < 0) inviteId = undefined;
+        else invitePlayer = serves;
       }
     }
+    // The claim ties the invitation to the hold of the first seat it is
+    // asked for, so the invited player's seat is asked for first. A hold the
+    // claim only renewed may stand at that invitation when this request is
+    // refused (backlog #122): it is then put back as it stood.
+    const claimOrder = [...players.keys()].sort(
+      (a, b) => Number(Boolean(inviteId) && b === invitePlayer) - Number(Boolean(inviteId) && a === invitePlayer)
+    );
+    if (inviteId) tiedInviteIds = [inviteId];
 
     // The seat hold (backlog #87), the last check before anything is created:
     // each player's seat is held for this payment, under one lock for the
@@ -503,14 +528,14 @@ export async function POST(req: NextRequest) {
         cohortId: cohort.id,
         email: typedEmail,
         kind: "card",
-        seatKeys: playerSeatKeys,
-        creditBookingIds: decided.map((seat) => seat?.bookingId ?? null),
+        seatKeys: claimOrder.map((i) => playerSeatKeys[i]),
+        creditBookingIds: claimOrder.map((i) => decided[i]?.bookingId ?? null),
         capacityMax: cohort.capacityMax,
         paidSeats,
         expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
         // The invitation whose link the payer holds is theirs, whatever
         // email they typed: it never counts against them, and the claim
-        // ties the first player's hold to it.
+        // ties the invited player's hold to it (the first seat asked for).
         inviteIds: inviteId ? [inviteId] : [],
       });
       if (hold.status === "failed") {
@@ -536,19 +561,23 @@ export async function POST(req: NextRequest) {
           giveBack: async () => {
             const taken = heldSeatIds;
             heldSeatIds = [];
-            await giveBackSeatHolds(taken, priorHolds);
+            await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);
           },
           releaseTicket: () => ticket.release(),
         });
         if (closed) {
           return NextResponse.json({ error: closed.error }, { status: closed.status });
         }
-        // The first player's hold stands for the invitation from this
+        // The invited player's hold stands for the invitation from this
         // moment: the claim itself ties the two (backlog #108), so the spot
         // is counted once while they pay, with no second write to wait on
         // or to fail.
+        // Each player's own seat, by its key, else by the place it was
+        // asked for in.
+        const seatOf = (i: number) =>
+          hold.seats.find((seat) => seat.key === playerSeatKeys[i]) ?? hold.seats[claimOrder.indexOf(i)];
         decided = decided.map((seat, i) =>
-          seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null
+          seat && seatOf(i)?.creditBookingId === seat.bookingId ? seat : null
         );
         // Stripe closes the checkout a minute after the stated time, before
         // the hold itself runs out.
@@ -601,7 +630,7 @@ export async function POST(req: NextRequest) {
         await counted.ticket?.release();
         const taken = heldSeatIds;
         heldSeatIds = [];
-        await giveBackSeatHolds(taken, priorHolds);
+        await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);
         // Over the agreement's day's budget this is the limits' own line (429).
         await ticket.release();
         return agreementHeldResponse(agreement.reason);
@@ -672,6 +701,9 @@ export async function POST(req: NextRequest) {
         .map((p) => p.participantId ?? "")
         .filter((id): id is string => Boolean(id)),
       inviteId,
+      invitePlayer,
+      playerParticipantIds: players.map((p) => (p.participantId ?? "").trim() || null),
+      playerCreditBookingIds: decided.map((seat) => seat?.bookingId ?? null),
       seatHoldIds: heldSeatIds,
       expiresAt: sessionExpiresAt,
     });
@@ -726,7 +758,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     // Nobody was sent to pay: the seats go back, and a hold this request
     // only renewed goes back as it stood.
-    await giveBackSeatHolds(heldSeatIds, priorHolds);
+    await giveBackSeatHolds(heldSeatIds, priorHolds, tiedInviteIds);
     console.error("Checkout API error:", err);
     return NextResponse.json({ error: "Checkout failed." }, { status: 500 });
   }

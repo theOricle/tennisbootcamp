@@ -160,7 +160,9 @@ export function decideEnrollGate(input: {
 /**
  * How a payment finds the invite it settles onto (webhook and mock checkout).
  *
- *   1. The first player's invite row id from session metadata (backlog #30).
+ *   1. The invite row id from session metadata (backlog #30), for the player
+ *      the invitation is for: the first, or the one the session names
+ *      (backlog #122).
  *   2. A named participant: that player's own invite in the cohort, never the
  *      email.
  *   3. The email fallback, only for a session that names neither an invite nor
@@ -180,7 +182,10 @@ export function inviteSettlement(params: {
   contactEmail?: string;
   /** cohort.visibility === "private" (or the cohort could not be read). */
   requiresInvite: boolean;
-  /** The invite row belongs to the first player only. */
+  /**
+   * This is the player the invite row is for: the first, unless the session
+   * names another (backlog #122). The row is that player's only.
+   */
   isFirstPlayer: boolean;
   /**
    * An earlier player in this same session settled onto an invite row in
@@ -916,6 +921,48 @@ export function pickEtransferSeat<T extends EtransferSeatRow>(input: {
 
 function seatName(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** The slice of an invite row a card payment's lookup by email reads. */
+export type CardSeatRow = EtransferSeatRow & { payment_method?: string | null };
+
+/**
+ * Which seat a card payment found by its email settles onto (backlog #122),
+ * among the rows for that email that name no account's player, newest
+ * first: the one that names this payment's own player, else one that names
+ * nobody (an invitation the coach sent to the email alone), else none.
+ *
+ * Never a row that names another player. Before, the newest row for the
+ * email was taken whoever it named: a card payment for one child settled
+ * onto the row a brother's or sister's e-transfer was waiting on, which then
+ * read "paid by card" with no transfer received. `playerName` empty (the
+ * payment's own record of the name could not be read): only a row that
+ * names nobody.
+ *
+ * A row names the player in `player_name` (migration 0014). One from before
+ * that kept an e-transfer sign-up's name in its note, so a note counts as a
+ * name only on a row waiting on an e-transfer that has no `player_name` at
+ * all: a coach's note, or a refund's, on any other row names nobody.
+ */
+export function pickCardSeat<T extends CardSeatRow>(input: {
+  rows: readonly T[];
+  playerName: string | null | undefined;
+}): T | null {
+  const wanted = seatName(input.playerName);
+  const nameOf = (r: T) =>
+    seatName(r.player_name) ||
+    (r.player_name == null && r.payment_method === "etransfer" ? seatName(r.payment_note) : "");
+  const open = [...input.rows]
+    .filter((r) => !(r.participant_id ?? "").trim())
+    .sort((a, b) => (b.invited_at ?? "").localeCompare(a.invited_at ?? ""));
+  if (wanted) {
+    // The same name, spaces and capitals aside, as the e-transfer step
+    // matches (pickEtransferSeat): a name typed another way is not taken
+    // for a brother's or sister's with the same initial.
+    const own = open.find((r) => nameOf(r) === wanted);
+    if (own) return own;
+  }
+  return open.find((r) => nameOf(r) === "") ?? null;
 }
 
 // The same child, typed another way (backlog #129): the rule lives in

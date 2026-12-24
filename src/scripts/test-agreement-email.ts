@@ -532,7 +532,7 @@ async function main() {
       inOrder(CO, "holdSeatsForPayment(", "const credits = decided.flatMap(", "await ensureEnrollmentAgreement({", held, "return agreementHeldResponse(agreement.reason);", "saveEnrollmentToSupabase(", "createCheckoutSession(", "sessionUrl:")
     );
     const coHeld = CO.slice(CO.indexOf(held), CO.indexOf("enrollReturnUrls("));
-    check("card: held gives the seats and the try back, as any failure before payment does", inOrder(coHeld, "heldSeatIds = [];", "await giveBackSeatHolds(taken, priorHolds);", "await ticket.release();", "return agreementHeldResponse(agreement.reason);"));
+    check("card: held gives the seats and the try back, as any failure before payment does", inOrder(coHeld, "heldSeatIds = [];", "await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);", "await ticket.release();", "return agreementHeldResponse(agreement.reason);"));
     check("card: the one name rule runs first, then the names the agreement states are cleaned", inOrder(CO, "const nameRefused = namesRefusal(signupTypedNames(enrollmentMeta));", "checkSubmissionLimit(", "const named = agreementNames({", "if (!named.ok) {", "await ticket.release();", "holdSeatsForPayment(", "players: names.players,", "signedName: names.signedName,"));
     check("card: the total in the agreement is the price less this checkout's own $20s", /creditCents: credits\.reduce\(\(sum, c\) => sum \+ Math\.min\(c\.cents, seatCents\), 0\)/.test(CO));
 

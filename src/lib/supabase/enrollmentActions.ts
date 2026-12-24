@@ -558,6 +558,25 @@ async function participantNameOf(enrollmentId: string | null): Promise<string | 
   return (data as { participant_name?: string | null } | null)?.participant_name ?? null;
 }
 
+/**
+ * The player's name on each of these enrollment rows, one entry for each id
+ * and in the same order (backlog #122): null where the row has no name or
+ * was not found. Throws when the rows cannot be read, so a caller never
+ * takes "could not read" for "has no name".
+ */
+export async function participantNamesByRecord(enrollmentIds: readonly string[]): Promise<(string | null)[]> {
+  if (!supabaseConfigured() || enrollmentIds.length === 0) return enrollmentIds.map(() => null);
+  const { data, error } = await createServiceClient()
+    .from("enrollments")
+    .select("id, participant_name")
+    .in("id", [...enrollmentIds]);
+  if (error) throw new Error("Enrollment names could not be read");
+  const byId = new Map(
+    ((data ?? []) as { id: string; participant_name: string | null }[]).map((r) => [r.id, r.participant_name])
+  );
+  return enrollmentIds.map((id) => (byId.get(id) ?? "").trim() || null);
+}
+
 /** The player names on these enrollment rows, in order; a row with none is skipped. */
 export async function participantNamesOf(enrollmentIds: readonly string[]): Promise<string[]> {
   if (!supabaseConfigured() || enrollmentIds.length === 0) return [];

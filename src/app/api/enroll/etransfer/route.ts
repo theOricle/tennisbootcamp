@@ -29,6 +29,7 @@ import { paidSeatRows, readEnrollmentSheet, seatsFromSnapshot } from "@/lib/seat
 import { seatHeldError, holdSeatsForPayment, seatHoldCookie, seatKeys } from "@/lib/seatHolds";
 import {
   etransferCreditReserver,
+  untieUnfinishedCardHolds,
   giveBackSeatHolds,
   linkSeatHold,
   readInviteEnds,
@@ -437,6 +438,13 @@ export async function POST(req: NextRequest) {
       }
     }
     const claimedInviteId = linkInvite && linkPlayer >= 0 ? linkInvite.id : null;
+    // The claim ties that invitation to the invited player's hold, so a
+    // hold it only renewed may stand at it when this request is refused
+    // (backlog #122). Before, only the rows of seats already prepared were
+    // counted, and a refusal before that (the cohort closed, the amount
+    // changed) left a renewed hold as the claim had made it: an e-transfer
+    // hold, for the cohort's whole hold time.
+    if (claimedInviteId) tiedInviteIds.push(claimedInviteId);
     // The claim ties the link's invitation to the first seat it is asked
     // for, so that seat is the invited player's.
     const claimOrder = [...players.keys()].sort((a, b) => Number(b === linkPlayer) - Number(a === linkPlayer));
@@ -469,7 +477,15 @@ export async function POST(req: NextRequest) {
       // sibling's (backlog #127): before, a new sibling listed first was
       // quoted the $20 a pending player's hold names, and the request was
       // refused with "amount changed" every time.
-      ownSeats: { ...ownSeats, seatKeys: [playerSeatKeys[i]] },
+      // Nor does a card checkout the family left unfinished, whichever of
+      // these seats it was for (backlog #122): the holds this request's
+      // claim renewed from one are named, since the claim wrote its own
+      // kind over the card's.
+      ownSeats: {
+        ...ownSeats,
+        seatKeys: [playerSeatKeys[i]],
+        cardHoldIds: priorHolds.filter((prior) => prior.kind === "card").map((prior) => prior.id),
+      },
       // A hold this request took new for the seat says nothing yet about
       // what the player agreed to.
       ...(newHoldIdByPlayer[i] ? { pendingHoldId: newHoldIdByPlayer[i] } : {}),
@@ -739,7 +755,7 @@ export async function POST(req: NextRequest) {
           giveBack: async () => {
             const taken = unrecordedHoldIds;
             unrecordedHoldIds = [];
-            await giveBackSeatHolds(taken, priorHolds);
+            await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);
           },
           releaseTicket: () => ticket.release(),
         });
@@ -797,7 +813,20 @@ export async function POST(req: NextRequest) {
           claimedInviteIds: preparedInviteIds,
           claimedCreditBookingIds: preparedCredits,
           quotedCreditCents: settledQuote.credits[i],
-          ...(holdIdByPlayer[i] ? { reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string) } : {}),
+          // The reservation ties the hold to the seat's row before it
+          // answers, so the row is counted as one this request tied a hold
+          // to from that moment (backlog #122). Before, it was counted only
+          // once the seat was prepared: a seat refused at this very step
+          // (its $20 went to another payment) left a renewed hold tied to
+          // the new row for the cohort's whole hold time.
+          ...(holdIdByPlayer[i]
+            ? {
+                reserveCredit: (bookingId: string, row: { id: string; expiresAt: string | null }) => {
+                  tiedInviteIds.push(row.id);
+                  return etransferCreditReserver(holdIdByPlayer[i] as string)(bookingId, row);
+                },
+              }
+            : {}),
         });
         if (!prepared.ok) {
           await undoBeforeRecording();
@@ -895,6 +924,11 @@ export async function POST(req: NextRequest) {
         // this request made for a player it never began to record is closed.
         await giveBackSeatHolds(unrecordedHoldIds, priorHolds, tiedInviteIds);
         await closeUnrecordedSeats();
+        // So is the row made for this player, whose record was refused
+        // (backlog #122): nothing marked it as an e-transfer, so it was left
+        // as an open invitation, holding a spot for the cohort's whole hold
+        // time for a sign-up the family was told had failed.
+        await discardPreparedEtransferSeat(preparedSeats[i]);
         return NextResponse.json({ error: result.error }, { status: result.status });
       }
       // This player's hold: given back when their seat is already paid, else
@@ -914,6 +948,25 @@ export async function POST(req: NextRequest) {
             expiresAt: result.inviteExpiresAt,
             creditBookingId: result.creditBookingId,
           });
+          // The row is this sign-up's now. A card checkout the family left
+          // unfinished may have tied another child's hold to it (opened
+          // from the same link, with that child first): that hold is tied
+          // to nothing from here (backlog #122), so the row has one hold,
+          // and a later refusal on this request puts that child's hold back
+          // as the card checkout's own, tied to nothing.
+          const cardHoldIds = priorHolds.filter((prior) => prior.kind === "card").map((prior) => prior.id);
+          await untieUnfinishedCardHolds({
+            cohortId,
+            email: String(enrollmentMeta.contactEmail),
+            inviteId: result.inviteId,
+            exceptHoldId: holdId,
+            cardHoldIds,
+          });
+          priorHolds = priorHolds.map((prior) =>
+            prior.kind === "card" && prior.id !== holdId && prior.invite_id === result.inviteId
+              ? { ...prior, invite_id: null }
+              : prior
+          );
         }
       }
       if (!result.alreadyPaid) {

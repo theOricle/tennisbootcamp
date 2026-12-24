@@ -557,6 +557,44 @@ export function etransferCreditReserver(
     (await linkSeatHold(holdId, { inviteId: invite.id, expiresAt: invite.expiresAt, creditBookingId })).creditReserved;
 }
 
+/**
+ * An e-transfer sign-up has just been recorded on this row: a card checkout
+ * the family left unfinished no longer has a hold tied to it (backlog #122).
+ * The card checkout's claim tied its first seat's hold to the invitation
+ * whose link it was opened from; when the sign-up that follows lands another
+ * child on that invitation, the row would have two holds, and marking it
+ * paid would mark both. The holds are the family's own for this block: ones
+ * still held as card holds, and ones this request's claim renewed from a
+ * card hold (`cardHoldIds`). The hold the sign-up itself stands on is left.
+ * Nothing else about them changes: their time and their $20 stay. Never
+ * throws.
+ */
+export async function untieUnfinishedCardHolds(input: {
+  cohortId: string;
+  email: string;
+  inviteId: string;
+  exceptHoldId: string;
+  cardHoldIds: readonly string[];
+}): Promise<void> {
+  if (!configured() || !input.inviteId) return;
+  const renewed = input.cardHoldIds.filter((id) => id && id !== input.exceptHoldId);
+  await updateHolds("Card hold untie", { invite_id: null }, { ids: renewed, from: ["held"], whileInvite: { id: input.inviteId } });
+  try {
+    const { error } = await createServiceClient()
+      .from("seat_holds")
+      .update({ invite_id: null })
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("kind", "card")
+      .eq("status", "held")
+      .eq("invite_id", input.inviteId)
+      .neq("id", input.exceptHoldId);
+    logFailure("Card hold untie", error);
+  } catch (err) {
+    console.error("Card hold untie failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
 // ─── A request that fails part-way gives back only what it took (108b) ───────
 
 /** One of the payer's holds as it stood before a request renewed it. */

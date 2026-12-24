@@ -82,6 +82,31 @@ export function seatKeys(players: readonly { participantId?: string | null; name
   });
 }
 
+/**
+ * Whether a hold is a card checkout this family opened and has not paid
+ * (backlog #122): under the sign-up's own block and email, still held, and
+ * either a card hold as it stands or one this request's claim has just
+ * renewed from one (`cardHoldIds`: the claim writes its own kind over the
+ * card's, so the request names the holds it found as card holds).
+ *
+ * Such a hold says nothing about any written agreement. The claim of a card
+ * checkout opened from an invitation's link ties the first seat's hold to
+ * that invitation, and an e-transfer sign-up made afterwards, with the
+ * children in another order or one more of them, used to read that tie as
+ * the invitation's own agreement: the child who landed on the invitation was
+ * quoted the $20 a brother's or sister's hold had reserved, the reservation
+ * was refused, and "I've sent it" answered "the amount changed" until the
+ * card's hold ran out.
+ */
+export function ownUnfinishedCardHold(
+  hold: Pick<SeatHold, "id" | "cohort_id" | "email" | "kind" | "status">,
+  own: { cohortId: string; email: string; cardHoldIds?: readonly string[] }
+): boolean {
+  if (hold.status !== "held") return false;
+  if (hold.cohort_id !== own.cohortId || hold.email !== own.email.trim().toLowerCase()) return false;
+  return hold.kind === "card" || (own.cardHoldIds ?? []).includes(hold.id);
+}
+
 /** Held, and its time has not run out. */
 export function holdIsLive(hold: Pick<SeatHold, "status" | "expires_at">, now: Date): boolean {
   return hold.status === "held" && new Date(hold.expires_at).getTime() > now.getTime();

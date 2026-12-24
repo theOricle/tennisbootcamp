@@ -65,7 +65,14 @@ import {
   releaseUntiedEtransferHolds,
   untiedPlayerHoldKeys,
 } from "@/lib/seatHoldsDb";
-import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
+import {
+  RELEASE_SPOT_REFUSAL,
+  etransferHeldUntil,
+  inviteRoomRefusal,
+  ownUnfinishedCardHold,
+  seatKey,
+  type SeatHold,
+} from "@/lib/seatHolds";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
 import {
@@ -117,6 +124,7 @@ import {
   etransferCardUrl,
   etransferRowPlan,
   inviteServesPlayer,
+  pickCardSeat,
   pickEtransferSeat,
   seatNamesStored,
 } from "@/lib/enrollGate";
@@ -907,12 +915,28 @@ export async function markInvitePaidAndMaybeConfirm(params: {
    * second payment (`duplicateInviteId`) for the caller to flag.
    */
   cardSessionId?: string;
+  /**
+   * A card payment looked up by its email settles only onto the row for its
+   * own player (backlog #122, pickCardSeat): the one that names this player,
+   * else one that names nobody, never a brother's or sister's. `playerName`
+   * is the payment's own record of the name; null when it could not be read.
+   * Left out, the lookup by email is as it was (the newest row).
+   */
+  seatFor?: { playerName: string | null };
 }): Promise<{
   ok: boolean;
   error?: string;
   matched?: boolean;
   alreadyPaid?: boolean;
   duplicateInviteId?: string;
+  /** The row the lookup landed on, if any. */
+  inviteId?: string;
+  /**
+   * The row is paid by this very payment (backlog #122): this call marked
+   * it, or an earlier delivery of the same card payment did. False for a row
+   * something else had paid for.
+   */
+  settledByPayment?: boolean;
 }> {
   const { cohortId, email, inviteId, participantId, payment } = params;
   const cardSessionId = (params.cardSessionId ?? "").trim();
@@ -924,6 +948,9 @@ export async function markInvitePaidAndMaybeConfirm(params: {
 
   // Whether this call moved the invite to paid (a seat was marked paid now).
   let seatMarkedPaid = false;
+  // Whether the row was already paid by this same card payment (a delivery
+  // sent again).
+  let paidByThisBefore = false;
   let target: InviteRef | null = null;
   if (inviteId) {
     target = await findInviteById(cohortId, inviteId);
@@ -954,6 +981,10 @@ export async function markInvitePaidAndMaybeConfirm(params: {
       // a payment that names no player is not that player's, so it used to
       // settle a second child's payment onto the first child's invitation.
       // That player's own payment finds it by their id, above.
+      // Nor one that names another typed player (backlog #122): with
+      // `seatFor`, only the row for this payment's own player, or one that
+      // names nobody. On a database that keeps no names apart (before
+      // migration 0014) the newest row is taken, as it was.
       const { data } = await supabase
         .from("cohort_invites")
         .select("*")
@@ -961,10 +992,12 @@ export async function markInvitePaidAndMaybeConfirm(params: {
         .eq("email", address)
         .in("status", PAYABLE_STATUSES)
         .is("participant_id", null)
-        .order("invited_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      target = (data as InviteRef | null) ?? null;
+        .order("invited_at", { ascending: false });
+      const rows = (data as InviteRef[] | null) ?? [];
+      target =
+        params.seatFor && seatNamesStored(rows)
+          ? pickCardSeat({ rows, playerName: params.seatFor.playerName })
+          : (rows[0] ?? null);
     }
   }
 
@@ -980,13 +1013,10 @@ export async function markInvitePaidAndMaybeConfirm(params: {
       if (strict) return { ok: false, error: plan.error };
       // A card payment on an invite something else already paid for is a
       // second payment; its own redelivery is not (safety review).
-      if (
-        cardSessionId &&
-        target.status === "paid" &&
-        paidInviteHit(target.payment_note, cardSessionId) === "duplicate"
-      ) {
-        duplicateInviteId = target.id;
-      }
+      const hit =
+        cardSessionId && target.status === "paid" ? paidInviteHit(target.payment_note, cardSessionId) : null;
+      if (hit === "duplicate") duplicateInviteId = target.id;
+      paidByThisBefore = hit === "own";
     } else {
       const { status, ...details } = plan.patch;
       const flip = (patch: Record<string, unknown>) =>
@@ -1055,8 +1085,15 @@ export async function markInvitePaidAndMaybeConfirm(params: {
     // #121), as the lookup above: a sibling's paid invitation does not make
     // this payment "already paid".
     q = participantId ? q.eq("participant_id", participantId) : q.eq("email", address).is("participant_id", null);
-    const { data } = await q.order("paid_at", { ascending: false }).limit(1).maybeSingle();
-    const paid = (data as InviteRef | null) ?? null;
+    const { data } = await q.order("paid_at", { ascending: false });
+    const paidRows = (data as InviteRef[] | null) ?? [];
+    // By the email, with `seatFor`: a paid seat that names another typed
+    // player is not this player's either (backlog #122), so it does not
+    // quiet the coach's notice for a payment that matched nothing.
+    const paid =
+      !participantId && params.seatFor && seatNamesStored(paidRows)
+        ? pickCardSeat({ rows: paidRows, playerName: params.seatFor.playerName })
+        : (paidRows[0] ?? null);
     alreadyPaid = Boolean(paid);
     // By the player's own id only: an invite found by the email could be a
     // sibling's, so it is never called a second payment.
@@ -1074,7 +1111,54 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   // A seat marked paid shows on the cohort pages at once, whether or not it
   // confirmed the block (maybeConfirmCohort refreshes them only when it does).
   if (seatMarkedPaid) revalidateCohortPages();
-  return { ok: true, matched: Boolean(target), alreadyPaid, duplicateInviteId };
+  return {
+    ok: true,
+    matched: Boolean(target),
+    alreadyPaid,
+    duplicateInviteId,
+    ...(target ? { inviteId: target.id, settledByPayment: seatMarkedPaid || paidByThisBefore } : {}),
+  };
+}
+
+/**
+ * A card payment has settled, and its price took these $20s off (backlog
+ * #122). Each seat's own row is given the name of the $20 it used
+ * (`credit_booking_id`, as an e-transfer's row is when the coach marks it
+ * paid), and the coach's count of a $20 that came off more than one paid
+ * seat is run for each of them (syncCreditTwiceLines, backlog #132: the one
+ * count, never a second). Before, that count ran only when the coach marked
+ * a seat paid or took a mark back, and a card-paid row named no $20: one
+ * first used by card was never counted, so a second seat it came off drew
+ * no line.
+ *
+ * `inviteId` is the row this payment settled for the seat, or null when it
+ * settled onto none (there is no row to name; the count still runs). A row
+ * is named only while it reads paid, only once the $20 reads used, and only
+ * when it names none already: a row that kept the $20 of an earlier payment
+ * keeps it, and is still counted here as a seat of this one. Safe on every delivery: a name written twice and a count run
+ * twice change nothing. Never throws.
+ */
+export async function countCardSeatCredits(
+  cohortId: string,
+  uses: readonly { bookingId: string; inviteId: string | null }[]
+): Promise<void> {
+  for (const use of uses) {
+    if (!use.bookingId) continue;
+    let marked: (InviteRef & { cohort_id: string }) | undefined;
+    try {
+      const invite = use.inviteId ? await findInviteById(cohortId, use.inviteId) : null;
+      if (invite?.status === "paid" && (await readCreditState(use.bookingId)) === "applied") {
+        const named = (invite.credit_booking_id ?? "").trim();
+        if (!named) await keepSeatCredit(invite.id, use.bookingId);
+        // Counted as a paid seat of this $20 either way: this payment took
+        // it off this seat.
+        marked = { ...invite, cohort_id: cohortId };
+      }
+    } catch (err) {
+      console.error("A card-paid seat's $20 was not named on its row (non-blocking):", err instanceof Error ? err.name : typeof err);
+    }
+    await syncCreditTwiceLines(use.bookingId, marked);
+  }
 }
 
 /**
@@ -1163,8 +1247,12 @@ async function inviteCredit(
     participantId?: string | null;
     /** Invite rows of earlier players on the same request. */
     claimedInviteIds?: readonly string[];
-    /** The request's own seat: an untied hold it already has for it hides no $20 from it. */
-    exceptSeats?: { cohortId: string; email: string; seatKeys: readonly string[] };
+    /**
+     * The request's own seat: an untied hold it already has for it hides no
+     * $20 from it. `cardHoldIds` are the holds its claim renewed from a card
+     * checkout the family left unfinished (backlog #122).
+     */
+    exceptSeats?: { cohortId: string; email: string; seatKeys: readonly string[]; cardHoldIds?: readonly string[] };
     /** A hold the request has just taken for this seat and not yet settled. */
     pendingHoldId?: string | null;
   } = {}
@@ -1253,6 +1341,16 @@ async function inviteCredit(
   }
   const seats = opts.exceptSeats;
   const ownEmail = seats?.email.trim().toLowerCase();
+  // A card checkout this family left unfinished is tied to no agreement
+  // (backlog #122, ownUnfinishedCardHold). Its hold is read as tied to
+  // nothing, unless the row it is tied to has an e-transfer sign-up on
+  // record: that hold was the sign-up's own before the card checkout renewed
+  // it, and still carries what the sign-up agreed to.
+  const recordedRows = new Set([...siblings.map(asRow), target].filter((row) => row.recorded).map((row) => row.id));
+  const leftUnfinished = (h: SeatHold) =>
+    Boolean(seats) &&
+    ownUnfinishedCardHold(h, seats as NonNullable<typeof seats>) &&
+    !(h.invite_id && recordedRows.has(h.invite_id));
   const bookings = await loadCreditBookingsOrThrow({
     accountId,
     participantIds: [own, ...siblings.map((row) => row.participant_id ?? null)].filter((id): id is string => Boolean(id)),
@@ -1260,13 +1358,16 @@ async function inviteCredit(
   return creditForInvite({
     target,
     others: siblings.map(asRow),
-    holds: holds.tied,
+    holds: holds.tied.filter((h) => !leftUnfinished(h)),
     // The caller's own seat, held and tied to nothing (a card checkout left
-    // unfinished), hides no $20 from it.
-    liveCreditHolds: holds.live.filter(
-      (h) =>
-        !(seats && !h.invite_id && h.cohort_id === seats.cohortId && h.email === ownEmail && seats.seatKeys.includes(h.seat_key))
-    ),
+    // unfinished), hides no $20 from it. A brother's or sister's stays
+    // theirs: it reads as an open payment elsewhere.
+    liveCreditHolds: holds.live
+      .map((h) => (leftUnfinished(h) ? { ...h, invite_id: null } : h))
+      .filter(
+        (h) =>
+          !(seats && !h.invite_id && h.cohort_id === seats.cohortId && h.email === ownEmail && seats.seatKeys.includes(h.seat_key))
+      ),
     bookings,
     accountId,
     claimed: [...(opts.claimed ?? []), ...usedBySiblings],
@@ -2628,7 +2729,7 @@ export type EtransferIntentParams = {
    * seat key): a hold the family already has for one of them, such as a
    * card checkout they did not finish, hides none of their $20s from them.
    */
-  ownSeats?: { cohortId: string; email: string; seatKeys: readonly string[] };
+  ownSeats?: { cohortId: string; email: string; seatKeys: readonly string[]; cardHoldIds?: readonly string[] };
   /**
    * Reserve the $20 this player's amount takes off, before the amount is
    * told or emailed (backlog #108): the e-transfer step ties the player's

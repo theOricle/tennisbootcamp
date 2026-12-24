@@ -140,6 +140,24 @@ export type EnrollmentCheckoutParams = {
    */
   seatHoldIds?: string[];
   /**
+   * Which player the invitation (`inviteId`) is for: their 0-based place
+   * among the players on this payment (backlog #122). The webhook settles
+   * the invitation onto that player only. A place, never a name or a token.
+   */
+  invitePlayer?: number;
+  /**
+   * Every player's own participant id, by place; null for a typed player
+   * (backlog #122). `participantIds` leaves the typed players out, so it
+   * cannot say which place an id belongs to.
+   */
+  playerParticipantIds?: readonly (string | null)[];
+  /**
+   * The assessment booking whose $20 each player's seat takes off, by
+   * place; null for a seat at the full price (backlog #122). The webhook
+   * names it on that seat's own row.
+   */
+  playerCreditBookingIds?: readonly (string | null)[];
+  /**
    * When Stripe closes the checkout, in seconds since 1970: set only when
    * seats are held, a minute past the time the sign-up page states, so
    * nobody can pay after their hold has run out. Left out, Stripe's own
@@ -271,11 +289,38 @@ export function enrollmentSessionParams(
       participantIds: (params.participantIds ?? []).join(","),
       supabaseEnrollmentIds: (params.supabaseEnrollmentIds ?? []).join(","),
       seatHoldIds: (params.seatHoldIds ?? []).join(","),
+      // By place, one entry for each player (backlog #122): which player the
+      // invitation is for, and each player's own id and $20. Ids only.
+      invitePlayer: params.inviteId ? String(Math.max(0, Math.trunc(params.invitePlayer ?? 0))) : "",
+      playerParticipantIds: playerSlots(params.playerParticipantIds),
+      playerCreditBookingIds: playerSlots(params.playerCreditBookingIds),
     },
     ...(params.expiresAt ? { expires_at: params.expiresAt } : {}),
     success_url: params.successUrl,
     cancel_url: params.cancelUrl,
   };
+}
+
+/** No id at this place. */
+const EMPTY_SLOT = "-";
+
+/** One entry for each player, in order, comma-joined; a place with no id reads "-". Empty when left out. */
+function playerSlots(ids: readonly (string | null)[] | undefined): string {
+  return (ids ?? []).map((id) => (id ?? "").trim() || EMPTY_SLOT).join(",");
+}
+
+/**
+ * The by-place list a session's metadata carries (playerSlots), read back:
+ * one entry for each player, null where the place has no id. Null when the
+ * session carries none (one made before backlog #122).
+ */
+export function playerSlotsFromMetadata(value: string | null | undefined): (string | null)[] | null {
+  const text = (value ?? "").trim();
+  if (!text) return null;
+  return text.split(",").map((part) => {
+    const id = part.trim();
+    return id && id !== EMPTY_SLOT ? id : null;
+  });
 }
 
 export async function createCheckoutSession(

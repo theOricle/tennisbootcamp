@@ -1121,7 +1121,7 @@ sections.push(async function point6() {
     // payment's details too, so the session's note is spread into it last,
     // and into the flip a database without migration 0006 falls back to.
     check("the session goes into the note in the same guarded statement as the flip", actions.includes("const session = cardSessionId ? { payment_note: cardPaidNote(cardSessionId, target.payment_note) } : {};") && actions.includes("await flip({ status, ...details, ...session })") && actions.includes("await flip({ status, ...session })") && /const flip = \(patch: Record<string, unknown>\) =>\s*supabase\s*\.from\("cohort_invites"\)\s*\.update\(patch\)\s*\.eq\("id", target\.id\)\s*\.in\("status", PAYABLE_STATUSES\)/.test(actions));
-    check("an already-paid invite is reported as a second payment only when it is not this payment's own", (actions.match(/paidInviteHit\((target|paid)\.payment_note, cardSessionId\) === "duplicate"/g) ?? []).length, 2);
+    check("an already-paid invite is reported as a second payment only when it is not this payment's own", actions.includes('cardSessionId && target.status === "paid" ? paidInviteHit(target.payment_note, cardSessionId) : null;') && actions.includes('if (hit === "duplicate") duplicateInviteId = target.id;') && actions.includes('paidInviteHit(paid.payment_note, cardSessionId) === "duplicate"'));
     check("…and never one found by the email alone", actions.includes("paid &&\n      participantId &&\n      cardSessionId &&"));
     const flag = actions.slice(actions.indexOf("export async function flagDuplicatePayment("));
     const flagBody = flag.slice(0, flag.indexOf("\n}\n"));

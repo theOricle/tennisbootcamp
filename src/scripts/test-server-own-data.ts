@@ -282,7 +282,7 @@ async function main() {
     check("checkout asks once the $20s are known", at !== -1 && checkout.indexOf("creditsForSeats(") < at);
     check("…and refuses before any hold, row or Stripe session", ["holdSeatsForPayment(", "saveEnrollmentToSupabase(", "createCheckoutSession("].every((needle) => at < checkout.indexOf(needle)));
     check("…with its own status, and the try given back", /if \(covered\) \{\s*await ticket\.release\(\);\s*return NextResponse\.json\(\{ error: covered\.error \}, \{ status: covered\.status \}\);/.test(checkout));
-    check("the $20s can only be dropped after that, never added", inOrder(checkout, "const covered = nothingToPayRefusal(", "seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null"));
+    check("the $20s can only be dropped after that, never added", inOrder(checkout, "const covered = nothingToPayRefusal(", "seat && seatOf(i)?.creditBookingId === seat.bookingId ? seat : null"));
 
     // The last line: no session is ever built for $0, in a live run or a test run.
     check("no session is built for a seat with nothing left to pay", thrown(() => enrollmentSessionParams({ ...base, priceCents: 2000, seatCreditCents: [2000] })) === "Enrollment checkout refused: a seat has nothing left to pay" && thrown(() => enrollmentSessionParams({ ...base, priceCents: 1500, quantity: 2, seatCreditCents: [2000] })) === "Enrollment checkout refused: a seat has nothing left to pay");
@@ -331,7 +331,7 @@ async function main() {
     check("the line's name says what came off, in plain words", enrollmentLineName("Adult Bootcamps", 2000) === "Adult Bootcamps, $20 off for the assessment" && enrollmentLineName("Adult Bootcamps", 0) === "Adult Bootcamps" && !/credit/i.test(enrollmentLineName("Adult Bootcamps", 2000)));
     // What the webhook settles from is unchanged: the metadata.
     check("the webhook's facts are unchanged: the $20s and their bookings in metadata", three.metadata?.assessmentCreditCents === "4000" && enrollmentSessionParams({ ...base, seatCreditCents: [2000], assessmentBookingId: "bk1", assessmentBookingIds: ["bk1"] }).metadata?.assessmentBookingIds === "bk1" && enrollmentSessionParams(base).metadata?.assessmentCreditCents === "");
-    check("checkout hands over each credited seat's $20, after the holds have had their say", inOrder(code(CHECKOUT), "seat && hold.seats[i]?.creditBookingId === seat.bookingId ? seat : null", "const credits = decided.flatMap(", "seatCreditCents: credits.map((c) => c.cents),"));
+    check("checkout hands over each credited seat's $20, after the holds have had their say", inOrder(code(CHECKOUT), "seat && seatOf(i)?.creditBookingId === seat.bookingId ? seat : null", "const credits = decided.flatMap(", "seatCreditCents: credits.map((c) => c.cents),"));
   }
 
   console.log("\n7. The e-transfer email carries a token only when it matched an invitation for that block and email");
