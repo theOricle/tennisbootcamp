@@ -795,7 +795,7 @@ async function settleLatePayment(
   if (restored) return restored as BookingRow;
   if (error?.code !== "23505") {
     // Moved underneath us (or a failed write): a redelivery decides again.
-    if (error) console.error(`[assessment] Late payment for booking ${bookingId} not recorded:`, error.message);
+    if (error) console.error(`[assessment] Late payment for booking ${bookingId} not recorded:`, error);
     return null;
   }
 

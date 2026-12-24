@@ -339,7 +339,7 @@ export async function settleGuestSubmission(input: {
   try {
     return await settleGuestPlayers(guestAccountStore(), input);
   } catch (err) {
-    console.error("Signed-out account step failed (non-blocking):", err instanceof Error ? err.message : err);
+    console.error("Signed-out account step failed (non-blocking):", err);
     return { kind: "skipped" };
   }
 }

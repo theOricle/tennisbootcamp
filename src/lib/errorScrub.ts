@@ -29,20 +29,26 @@
 //      display name in front of one in angle brackets                  → [email]
 //   7. any other double-quoted text, unless it is one plain name right
 //      after relation, table, column, constraint and the like          → [value]
-//   8. a short secret: token=…, code=…, key=… keep their name          → [value]
+//   8. a short secret: token=…, code=…, key=…, pwd=…, pin=…, invite=…
+//      keep their name, and so do secret: …, password: …, pin: … when no
+//      quote follows the colon                                         → [value]
 //   9. JWT-like, Stripe-like and UUID tokens, and any other run of 20
 //      or more letters and digits that mixes both                      → [token]
 //  10. dates: 2010-05-04 (with a time), 2010-5-4, 2010.05.04,
 //      2010/05/04, 05/04/2010, 4.5.2010, 04-May-2010, May 4, 2010,
-//      Tue May 04 2010, May 2010                                       → [date]
+//      Tue May 04 2010, May 2010, and in French 12 mars 2014,
+//      1er janvier 2015, mars 2014                                     → [date]
 //  11. phone numbers: 416-555-0100, (416) 555-0100, +1 416 555 0100,
 //      +44 20 7946 0958, 0044 20 7946 0958, 020 7946 0958, split by a
-//      space, a dot, a slash or any dash                               → [phone]
+//      space, a dot, a slash or any dash, and 555-0142 without its
+//      area code                                                       → [phone]
 //  12. Canadian postal codes: M2N 1A1, m2n1a1                    → [postal code]
 //  13. any run of 6 or more digits, and a grouped number too long to be
 //      a phone number (4242 4242 4242 4242)                            → [number]
 // A message from a visitor's browser loses every link first
-// (scrubBrowserText), so nobody can plant one in the coach's alert.
+// (scrubBrowserText), so nobody can plant one in the coach's alert: a URL,
+// a host with a path, and a bare name with an ending a mail app makes a
+// link of (evil.link).
 //
 // Every rule reads the text from left to right once, whatever is in it: no
 // pattern here starts over from each character, so none can be made slow.
@@ -396,27 +402,52 @@ function scrubDoubleQuotes(text: string): string {
 // ─── 8. Short secrets ─────────────────────────────────────────────────────────
 
 const EQUALS = /=|%3d/gi;
-const SECRET_NAME = /token|code|key|secret|signature|^sig$|session|passw|auth|otp|jwt/i;
+const COLON = /:/g;
+/** A name a secret goes by. pin and invite only as a whole name or its last part (user_pin), never inside a word (spinner). */
+const SECRET_NAME = /token|code|key|secret|signature|^sig$|session|passw|pwd|auth|otp|jwt|(?:^|[^a-z0-9])(?:pin|invite)$/i;
+/**
+ * The names a value follows after a colon (secret: hunter2). Fewer than
+ * after an equals sign: in a sentence a colon follows a word that names no
+ * value ("Invalid Refresh Token: Refresh Token Not Found", "error code: …").
+ */
+const COLON_SECRET_NAME = /secret|passw|pwd|passphrase|api[_-]?key|[_-](?:token|key)$|(?:^|[^a-z0-9])(?:pin|otp)$/i;
 const SECRET_NAME_LIMIT = 64;
 const NAME_CHAR = /[\w.$[\]%-]/;
 const PLACEHOLDER_HERE = /\[(?:url|value|email|token|date|phone|postal code|number)\]/y;
 
-/** token=ab12 → token=[value], to the next space or quote; a comparison (code === 5, key => …) is left alone. */
+/** What goes between a secret's name and its value, the names it takes, and the marks that are no such sign. */
+type SecretSign = { sign: RegExp; names: RegExp; noSign: (text: string, at: number, after: number) => boolean };
+
+const SECRET_SIGNS: readonly SecretSign[] = [
+  // A comparison (code === 5, key => …, a != b) is no secret.
+  { sign: EQUALS, names: SECRET_NAME, noSign: (text, at, after) => /[=>]/.test(text.charAt(after)) || /[=!<>]/.test(text.charAt(at - 1)) },
+  // Nor is a :: between two names.
+  { sign: COLON, names: COLON_SECRET_NAME, noSign: (text, at, after) => text.charAt(after) === ":" || text.charAt(at - 1) === ":" },
+];
+
+/**
+ * token=ab12 → token=[value] and secret: ab12 → secret: [value], to the
+ * next space or quote; first after each equals sign, then after each colon.
+ */
 function scrubShortSecrets(text: string): string {
+  return SECRET_SIGNS.reduce((done, sign) => scrubSecretsAfter(done, sign), text);
+}
+
+function scrubSecretsAfter(text: string, { sign, names, noSign }: SecretSign): string {
   const lineEnd = forward(text, (from) => text.indexOf("\n", from));
   let out = "";
   let last = 0;
   let floor = 0;
-  EQUALS.lastIndex = 0;
-  for (let found = EQUALS.exec(text); found; found = EQUALS.exec(text)) {
+  sign.lastIndex = 0;
+  for (let found = sign.exec(text); found; found = sign.exec(text)) {
     const nameFloor = Math.max(last, floor);
     let value = (floor = found.index + found[0].length);
-    if (/[=>]/.test(text.charAt(value)) || /[=!<>]/.test(text.charAt(found.index - 1))) continue;
+    if (noSign(text, found.index, value)) continue;
     let nameEnd = found.index;
     while (nameEnd > nameFloor && BLANK.test(text.charAt(nameEnd - 1))) nameEnd -= 1;
     let name = nameEnd;
     while (name > nameFloor && nameEnd - name < SECRET_NAME_LIMIT && NAME_CHAR.test(text.charAt(name - 1))) name -= 1;
-    if (!SECRET_NAME.test(text.slice(name, nameEnd))) continue;
+    if (!names.test(text.slice(name, nameEnd))) continue;
     while (BLANK.test(text.charAt(value))) value += 1;
     PLACEHOLDER_HERE.lastIndex = value;
     if (PLACEHOLDER_HERE.test(text)) continue;
@@ -434,7 +465,7 @@ function scrubShortSecrets(text: string): string {
       out += text.slice(last, value) + PLACEHOLDER.value;
     }
     last = end;
-    EQUALS.lastIndex = end;
+    sign.lastIndex = end;
   }
   return out + text.slice(last);
 }
@@ -467,6 +498,11 @@ const WEEKDAY = String.raw`(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]{0,6}\.?,?[ \t
 const DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 /** Between the parts of a written date: spaces, a dot, a comma, a slash or a dash. */
 const GAP = String.raw`[\t\p{Zs}.,/${DASH}]{1,9}`;
+/** The French months, written out or cut short, with or without their accents: janvier, févr., mars, août. */
+const MONTH_FR = String.raw`(?:janv(?:ier|\.)?|f[ée]vr(?:ier|\.)?|mars|avr(?:il|\.)?|mai|juin|juil(?:let|\.)?|ao[uû]t|sept(?:embre|\.)?|oct(?:obre|\.)?|nov(?:embre|\.)?|d[ée]c(?:embre|\.)?)`;
+const WEEKDAY_FR = String.raw`(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)[ \t]+)?`;
+/** The day in a French date: 12, or 1er for the first. */
+const DAY_FR = String.raw`(?:1er|\d{1,2})`;
 const DATE_RULES: RegExp[] = [
   /(?<!\d)\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)/g,
   // The year first, with any one separator. A version (16.5.0, 2.106.2) has no such year.
@@ -482,6 +518,9 @@ const DATE_RULES: RegExp[] = [
   new RegExp(String.raw`\b${WEEKDAY}${MONTH}${GAP}${DAY}\b`, "giu"),
   new RegExp(String.raw`\b${WEEKDAY}${DAY}[\t\p{Zs}./${DASH}]{1,9}(?:of[ \t]+)?${MONTH}\b`, "giu"),
   new RegExp(String.raw`\b${MONTH}${GAP}${YEAR}\b`, "giu"),
+  // In French: 12 mars 2014, 1er janvier 2015, lundi 12 mars 2014 and 12 mars, then mars 2014.
+  new RegExp(String.raw`\b${WEEKDAY_FR}${DAY_FR}${GAP}${MONTH_FR}(?:${GAP}${YEAR})?\b`, "giu"),
+  new RegExp(String.raw`\b${MONTH_FR}${GAP}${YEAR}\b`, "giu"),
 ];
 
 function scrubDates(text: string): string {
@@ -505,6 +544,8 @@ const PHONE_INTERNATIONAL = new RegExp(String.raw`${NOT_AFTER}(?:\+|00)\d[\d()${
 const PHONE_GROUPED = new RegExp(String.raw`(?<![\p{L}\p{N}_+./${DASH}])\(?\d{2,5}\)?(?:[${SPLIT}]{1,3}\(?\d{2,5}\)?){2,5}${NOT_BEFORE}`, "gu");
 /** The same split by slashes, only with the 0 such a number starts with, so a list of codes (401/403/404) stays. */
 const PHONE_SLASHED = new RegExp(String.raw`(?<![\p{L}\p{N}_+./${DASH}])\(?0\d{1,4}\)?(?:[${SPLIT}/]{1,3}\d{2,8}){1,5}${NOT_BEFORE}`, "gu");
+/** A local number without its area code, in two groups: 555-0142, 555 0142, 555.0142; never a part of a longer number. */
+const PHONE_LOCAL = new RegExp(String.raw`(?<![\p{L}\p{N}_+./${DASH}])\d{3}[${SPLIT}]{1,3}\d{4}(?![\p{L}\p{N}_]|[./${DASH}]\d)`, "gu");
 
 /** [phone] for a number with this many digits or more, up to 15; [number] over 15; as it is under. */
 function phoneFrom(digits: number): (match: string) => string {
@@ -520,7 +561,8 @@ function scrubPhones(text: string): string {
     .replace(PHONE_NORTH_AMERICAN, PLACEHOLDER.phone)
     .replace(PHONE_INTERNATIONAL, phoneFrom(8))
     .replace(PHONE_GROUPED, phoneFrom(9))
-    .replace(PHONE_SLASHED, phoneFrom(8));
+    .replace(PHONE_SLASHED, phoneFrom(8))
+    .replace(PHONE_LOCAL, PLACEHOLDER.phone);
 }
 
 // ─── 12. Postal codes ─────────────────────────────────────────────────────────
@@ -594,8 +636,32 @@ export function scrubText(input: unknown, limit = SCRUB_LIMIT): string {
 const LINK_SCHEME = /(?<![a-z0-9+.-])[a-z0-9+.-]+:[\\/]|\b(?:https?|ftp|file|blob|data|javascript|mailto|tel|sms):(?=[^\s])/i;
 /** A name with a dot in it: evil.example, i.default.map. The last two dots are the ones other scripts write. */
 const HOST_LIKE = /(?<![\p{L}\p{M}\p{N}_-])[\p{L}\p{M}\p{N}_-]+(?:[.\u3002\uFF0E\uFF61][\p{L}\p{M}\p{N}_-]+)+/gu;
-/** Endings a mail app turns into a link even with no path after them. Not .id, .at, .name or .top: JavaScript names end so. */
-const LINK_ENDINGS = new Set("com net org ca co io ai dev app site online shop club xyz biz uk eu ru cn".split(" "));
+/**
+ * Endings a mail app turns into a link even with no path after them
+ * (evil.link): the common ones, those most used for spam, and the country
+ * ones. None is a file's ending (page.tsx, route.ts), a name JavaScript has
+ * (Object.is, console.info, Atomics.store, el.click, location.host, a media
+ * query's .media) or a name the site's own code reads (spec.zone,
+ * point.rest), so code still reads as code: .id, .at, .is, .to, .ga, .in,
+ * .by, .lt, .bg, .name, .top, .info, .live, .zone, .rest, .today, .store,
+ * .media, .email, .host, .click, .adult, .stream, .network and .support are
+ * left out. Two stay all the same, too common in links to leave out: .net
+ * (the plates read one) and .link (so do the Good to know rows, and
+ * String.prototype.link is one). npm test reads every such name against
+ * this list (src/scripts/test-error-report.ts).
+ */
+const LINK_ENDINGS = new Set(
+  [
+    "com net org ca co io ai dev app site online shop club xyz biz uk eu ru cn",
+    "link life tech space website work world news blog cloud press digital agency services center company",
+    "guru wiki fyi lol icu vip buzz cyou sbs cfd bond monster bar fun win bid loan party review racing science",
+    "trade webcam faith men cam mobi pro asia tel travel xxx casino bet poker porn sex gov edu mil int",
+    "us de fr nl au jp br it es se ch be pl nz za mx kr tv me cc ws tk ml cf gq pw su ly gl fm gg ie dk no fi pt gr",
+    "cz hu ro il tr ar cl pe vn th my sg hk tw ph pk bd ng ke eg sa ae ir ua kz lv ee sk si hr",
+  ]
+    .join(" ")
+    .split(" ")
+);
 
 /** Where the first thing a mail app could turn into a link starts in a run, or -1. */
 function linkStart(run: string): number {

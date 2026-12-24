@@ -1,15 +1,17 @@
 // Run from project root: npx tsx src/scripts/test-error-report.ts
 //
-// Pins backlog #117, the error log, off until SENTRY_DSN is set:
+// Pins backlog #117, the error log, off until SENTRY_DSN is set, and #124:
 //  1. The scrubber (src/lib/errorScrub.ts) on sample values: emails in any
-//     script and the names in front of them, a URL's query, short secrets,
-//     quoted text, phone numbers, dates, postal codes, header values, tokens,
-//     the values Postgres, Resend, Stripe and Google Sheets echo in their
-//     messages; the 500 character cap; what it must leave alone; and each
-//     rule on 200,000 characters of its worst input.
+//     script and the names in front of them, a URL's query, short secrets
+//     (pwd=, pin= and invite= too, and secret: with no quotes), quoted text,
+//     phone numbers (555-0142 too), dates (in French too), postal codes,
+//     header values, tokens, the values Postgres, Resend, Stripe and Google
+//     Sheets echo in their messages; the 500 character cap; what it must
+//     leave alone; and each rule on 200,000 characters of its worst input.
 //  2. The event (src/lib/errorReport.ts) carries only allowlisted keys, the
 //     exact set asserted, and none of an error's other fields; a code only in
-//     the shapes a code has.
+//     the shapes a code has; Node's "fetch failed" with its cause's code,
+//     one level down, and nothing else of the cause.
 //  3. With no key, nothing is sent, whatever comes in.
 //  4. With a key: the envelope endpoint, the public key in X-Sentry-Auth, a
 //     3-second timeout; a failed send throws nothing and logs nothing.
@@ -17,12 +19,14 @@
 //     204, unknown fields and links dropped, 10 a minute from one address,
 //     the address kept only as a keyed hash.
 //  6. What console.error reports: Error objects and database errors only,
-//     the same error once in 10 minutes; the route's report wins over
+//     the same error once an hour; the route's report wins over
 //     console.error's for one error.
 //  7. Two budgets: 20 a minute and 150 a day for the server, 5 and 40 for the
-//     browser, never shared; a malformed request is one event.
+//     browser, never shared; a malformed request is one event; one fault
+//     that keeps happening sends 24 a day and leaves the rest of the 150.
 //  8. What the site's own log prints, key or no key: in production an error
-//     or any other object only as its scrubbed facts, on the Google client's
+//     or any other object only as its scrubbed facts, Next.js's digest
+//     included, on the Google client's
 //     own failed writes, in the routes' own log calls and on objects that
 //     cannot be read; text, numbers and ids as they are; in development
 //     everything as it is.
@@ -32,13 +36,14 @@
 // 10. The error screens' report: one body under 2 KB, by beacon else fetch.
 //
 // Sample values only (example.com, 416-555-0100). Nothing leaves: fetch is a
-// stand-in from the first line, and the Google client writes to a server this
-// script starts on this computer. Exits non-zero on any failure.
+// stand-in from the first line, the Google client writes to a server this
+// script starts on this computer, and Node's own fetch is called once, on a
+// port of this computer that nobody listens on. Exits non-zero on any failure.
 
 // First: errorReport.ts imports "server-only".
 import "./stub-server-only";
 import { createHash, createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -47,6 +52,7 @@ import { runInNewContext } from "node:vm";
 import { npmTestRuns } from "./run-tests.mjs";
 import { google } from "googleapis";
 import { NextRequest } from "next/server";
+import ts from "typescript";
 import {
   PLACEHOLDER,
   SCRUB_LIMIT,
@@ -105,6 +111,9 @@ const sent: Sent[] = [];
 const order: string[] = [];
 let fetchFails = false;
 const timeouts: number[] = [];
+
+/** Node's own fetch, kept for one check: what it throws for a port on this computer nobody listens on. */
+const nodeFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   sent.push({ url: String(input), init: init ?? {}, body: String(init?.body ?? "") });
@@ -335,6 +344,34 @@ function scrubberChecks() {
     ["…by a non-breaking hyphen, an en dash and an em dash", "416\u2011555\u20110100 · 416\u2013555\u20130100 · 416\u2014555\u20140100", "[phone] · [phone] · [phone]"],
     ["…by a slash", "416/555/0100 · 416/555-0100 · 020/7946/0958", "[phone] · [phone] · [phone]"],
     ["Canadian postal codes", "M2N 1A1 · m2n1a1 · M2N-1A1", "[postal code] · [postal code] · [postal code]"],
+    // Backlog #124: what got out before
+    ["a local phone number, with no area code", "call 555-0142 · 555 0142 · 555.0142 · 555‑-‑0142", "call [phone] · [phone] · [phone] · [phone]"],
+    ["…and the same inside a longer number stays for its own rules", "1-555-0142-99 · 12555-01420", "1-555-0142-99 · 12555-01420"],
+    ...["pwd", "pin", "invite", "PIN", "user_pin", "data.invite", "x-pin", "userpwd"].map((name): [string, string, string] => ["a short secret by a short name", `${name}=ab12`, `${name}=[value]`]),
+    ["…and in a URL, whose query goes whole, as before", "https://example.com/x?pwd=ab12&pin=1234 · /enroll/abc?invite=ab12cd", "https://example.com/x · /enroll/abc"],
+    ["…but not a word that only holds one", "spinner=3 · pinned=true · invites=2 · opinion=ok", "spinner=3 · pinned=true · invites=2 · opinion=ok"],
+    [
+      "a secret after a colon, with no quotes",
+      "secret: hunter2 · Password:hunter2 · client_secret: ab12 · pwd: ab12 · pin: 1234 · otp: 42 · api_key: ab12 · refresh_token: ab12",
+      "secret: [value] · Password:[value] · client_secret: [value] · pwd: [value] · pin: [value] · otp: [value] · api_key: [value] · refresh_token: [value]",
+    ],
+    ["…and one in quotes, as before", "secret: 'hunter 2', next", "secret: '[value]', next"],
+    [
+      "…but not what a colon follows in a sentence",
+      "Invalid Refresh Token: Refresh Token Not Found · error code: 23505 · Error: fetch failed · std::move",
+      "Invalid Refresh Token: Refresh Token Not Found · error code: 23505 · Error: fetch failed · std::move",
+    ],
+    [
+      "dates written in French",
+      "12 mars 2014 · 1er janvier 2015 · lundi 3 février 2014 · 15 août 2013 · 2 déc. 2014 · 3 FÉVRIER 2014 · 1er mai · mars 2014",
+      "[date] · [date] · [date] · [date] · [date] · [date] · [date] · [date]",
+    ],
+    ["…with the accents left out, or a no-break space", "3 fevrier 2014 · 15 aout 2013 · 12 mars 2014", "[date] · [date] · [date]"],
+    [
+      "type names, codes, route patterns, file names and code words still pass",
+      "PostgrestError at /enroll/[cohortId] (PGRST116, 42P01, ECONNREFUSED, UND_ERR_CONNECT_TIMEOUT) in route.ts, page.tsx and layout.tsx: Array.from, Object.keys, JSON.parse",
+      "PostgrestError at /enroll/[cohortId] (PGRST116, 42P01, ECONNREFUSED, UND_ERR_CONNECT_TIMEOUT) in route.ts, page.tsx and layout.tsx: Array.from, Object.keys, JSON.parse",
+    ],
     // Left alone
     ["version numbers", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456", "16.5.0 · 2.106.2 · v24.19.0 · 131.0.6778.264 · 1.2.3456"],
     ["line and column numbers", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000", "page.js:10:5 · chunk.js:1:23456 · (line 1 column 26) · line 100, column 2000"],
@@ -404,9 +441,9 @@ const WORST: Record<string, string[]> = {
   "quotes after a colon": [":'", ':"a'],
   emails: ["a@b", '"@bb'],
   "other double quotes": ['"', 'relation "a_'],
-  "short secrets": ["=a", "token='"],
+  "short secrets": ["=a:a", "token='secret:'"],
   tokens: ["aaaaaaaaaaaaaaaaaaa ", "eyJaaaaa."],
-  dates: ["1/1/", "mon may "],
+  dates: ["1/1/", "mon may lundi 1er mai "],
   "phone numbers": ["11 ", "+1 "],
   "postal codes": ["m2n1", "m2n "],
   "long numbers": ["1", "11111a"],
@@ -558,6 +595,88 @@ function eventChecks() {
     keys(bare),
   );
   delete process.env.VERCEL_ENV;
+}
+
+// ─── 2b. Node's "fetch failed" (#124) ─────────────────────────────────────────
+
+/** What Node's fetch throws for a request that never got an answer: the real failure is its cause. */
+const fetchFailed = (cause: unknown) => new TypeError("fetch failed", { cause });
+
+/** A network error as Node's net, DNS and undici modules write one: the code beside a message naming the host and its address. */
+const networkError = (code: string, message: string, more: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...more });
+
+async function fetchCauseChecks() {
+  console.log("Node's \"fetch failed\": its cause's code, and nothing else of the cause");
+  const causes: [string, unknown][] = [
+    ["ECONNREFUSED", networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443", { errno: -111, syscall: "connect", address: "10.1.2.3", port: 443 })],
+    ["ENOTFOUND", networkError("ENOTFOUND", "getaddrinfo ENOTFOUND jane-doe.example.com", { errno: -3008, syscall: "getaddrinfo", hostname: "jane-doe.example.com" })],
+    ["ETIMEDOUT", networkError("ETIMEDOUT", "connect ETIMEDOUT 10.1.2.3:443", { errno: -110, syscall: "connect", address: "10.1.2.3", port: 443 })],
+    ["ECONNRESET", networkError("ECONNRESET", "read ECONNRESET", { errno: -104, syscall: "read" })],
+    ["UND_ERR_CONNECT_TIMEOUT", Object.assign(networkError("UND_ERR_CONNECT_TIMEOUT", "Connect Timeout Error (attempted address: jane-doe.example.com:443, timeout: 10000ms)"), { name: "ConnectTimeoutError" })],
+    ["UND_ERR_SOCKET", Object.assign(networkError("UND_ERR_SOCKET", "other side closed", { socket: { localAddress: "10.0.0.2", remoteAddress: "10.1.2.3", remotePort: 443 } }), { name: "SocketError" })],
+    // Since Node 20, a host with two addresses (localhost: ::1, then 127.0.0.1) is tried at each, and the failures come gathered, their code on the whole.
+    [
+      "ECONNREFUSED",
+      Object.assign(new AggregateError([networkError("ECONNREFUSED", "connect ECONNREFUSED ::1:443"), networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443")], ""), { code: "ECONNREFUSED" }),
+    ],
+  ];
+  const events = causes.map(([, cause]) => buildEvent(factsFromError(fetchFailed(cause)), { source: "server", transaction: "/programs" }));
+  const wrong = causes.filter(([code], at) => events[at]?.tags.code !== code).map(([code], at) => `${code}: ${events[at]?.tags.code}`);
+  check(`the cause's code is the event's code: ${causes.map(([code]) => code).join(", ")}`, wrong.length === 0, wrong.join(", "));
+  const ofTheCause = ["10.1.2.3", "10.0.0.2", "::1", "jane-doe", "getaddrinfo", "connect ", "read ", "attempted", "other side", "Connect Timeout", "ConnectTimeoutError", "SocketError", "AggregateError", "errno", "syscall", "hostname", "address", "socket", "-111", "-3008"];
+  const leaked = events.flatMap((event, at) => ofTheCause.filter((piece) => JSON.stringify(event).includes(piece)).map((piece) => `${causes[at]?.[0]}: ${piece}`));
+  check(
+    "nothing else of the cause leaves: not its message, type, host, address, port or any other field; the event is TypeError, fetch failed, its code and its frames",
+    leaked.length === 0 && events.every((event) => event.exception.values[0].type === "TypeError" && event.exception.values[0].value === "fetch failed" && keys(event.tags) === "code,source"),
+    leaked.join(", "),
+  );
+
+  const deeper = factsFromError(fetchFailed(new Error("wrapped", { cause: networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443") })));
+  const twice = factsFromError(fetchFailed(fetchFailed(networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443"))));
+  check("the cause is read one level down only: a code two levels down stays there", deeper.code === undefined && twice.code === undefined, `${deeper.code}, ${twice.code}`);
+  const otherMessages = ["Fetch failed", "fetch failed for jane@example.com", "TypeError: fetch failed", "Saving the sign-up failed"].map((message) => factsFromError(new TypeError(message, { cause: networkError("ECONNREFUSED", "connect ECONNREFUSED") })).code);
+  const plain = factsFromError({ message: "fetch failed", code: "", cause: networkError("ECONNREFUSED", "connect ECONNREFUSED") });
+  check(
+    "any other error's cause is never read: another message, or a plain object (Supabase's) with the same words",
+    otherMessages.every((code) => code === undefined) && plain.code === undefined,
+    `${otherMessages.join(",")}, ${plain.code}`,
+  );
+  const own = factsFromError(Object.assign(fetchFailed(networkError("ECONNREFUSED", "x")), { code: "UND_ERR_ABORTED" }));
+  check("an error's own code, when it has one, comes first", own.code === "UND_ERR_ABORTED", own.code);
+  const shapes: unknown[] = [{ code: "jane@example.com" }, { code: "INVITE-ab12cd34" }, { code: -111 }, { code: { code: "ECONNREFUSED" } }, { code: "" }, "ECONNREFUSED", 111, null, undefined];
+  const shaped = shapes.map((cause) => factsFromError(fetchFailed(cause)).code).filter((code) => code !== undefined);
+  check("a cause's code leaves only in the shapes a code has, and a cause that is no object has none", shaped.length === 0, shaped.join(", "));
+  const refusing = new TypeError("fetch failed");
+  Object.defineProperty(refusing, "cause", { get: () => { throw new Error("no cause today"); } });
+  const refusingCode = fetchFailed({ get code(): string { throw new Error("no code today"); } });
+  let threw = "";
+  try {
+    if (factsFromError(refusing).code !== undefined || factsFromError(refusingCode).code !== undefined) threw = "a code";
+  } catch (error) {
+    threw = error instanceof Error ? error.message : "something";
+  }
+  check("a cause, or a cause's code, that throws when read gives no code and throws nothing", threw === "", threw);
+
+  // What Node's own fetch throws, on this computer: a port that was open a moment ago and nobody listens on now.
+  const port = await new Promise<number>((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const { port: open } = server.address() as AddressInfo;
+      server.close(() => resolve(open));
+    });
+  });
+  let thrown: unknown;
+  try {
+    await nodeFetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    thrown = error;
+  }
+  const real = factsFromError(thrown);
+  check(
+    `Node's own fetch to a port nobody listens on: TypeError, fetch failed, code ECONNREFUSED (Node ${process.versions.node})`,
+    thrown instanceof TypeError && real.type === "TypeError" && real.message === "fetch failed" && real.code === "ECONNREFUSED",
+    JSON.stringify({ type: real.type, message: real.message, code: real.code }),
+  );
 }
 
 // ─── 3. No key, nothing sent ──────────────────────────────────────────────────
@@ -791,6 +910,79 @@ async function ownPageChecks() {
   check("from anywhere else the body is not even read", statuses.every((status) => status === 204) && unread.every((request) => !request.bodyUsed) && held().addresses.size === 0, statuses.join(","));
 }
 
+/**
+ * Every file's name under src/ (src/scripts/ aside) and public/, and every
+ * name the site's own code there reads off an object: spec.zone, point.rest.
+ */
+function siteNames(): { files: string[]; reads: Set<string> } {
+  const files: string[] = [];
+  const reads = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (path !== "src/scripts") walk(path);
+        continue;
+      }
+      files.push(entry.name);
+      if (!/\.tsx?$/.test(entry.name)) continue;
+      const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true, path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      const visit = (node: ts.Node) => {
+        if (ts.isPropertyAccessExpression(node)) reads.add(node.name.text);
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+  };
+  walk("src");
+  walk("public");
+  return { files, reads };
+}
+
+/** Every name JavaScript has on the objects a browser has too (Node's own, like process, left out): Object.is, console.info, Atomics.store. */
+function namesJavaScriptHas(): Set<string> {
+  const names = new Set<string>();
+  const seen = new Set<unknown>();
+  const visit = (value: unknown, depth: number) => {
+    if ((typeof value !== "object" && typeof value !== "function") || value === null || seen.has(value) || depth > 3) return;
+    seen.add(value);
+    for (const key of Object.getOwnPropertyNames(value)) {
+      names.add(key);
+      // No getter is run: only a value already there is read.
+      const held = Object.getOwnPropertyDescriptor(value, key);
+      if (held && "value" in held) visit(held.value, depth + 1);
+    }
+    visit(Object.getPrototypeOf(value), depth + 1);
+  };
+  const roots = ["Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "JSON", "Reflect", "Promise", "Date", "RegExp", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Error", "ArrayBuffer", "DataView", "Uint8Array", "Atomics", "Intl", "console", "URL", "URLSearchParams", "Headers", "Request", "Response", "AbortController", "AbortSignal", "Event", "EventTarget", "TextEncoder", "TextDecoder", "Blob", "FormData", "crypto", "performance", "navigator"];
+  for (const root of roots) visit((globalThis as Record<string, unknown>)[root], 0);
+  return names;
+}
+
+/** Backlog #124: the endings a bare name is a link by are none of the names code reads, so code still reads as code. */
+function linkEndingChecks() {
+  const { files, reads } = siteNames();
+  const builtIn = namesJavaScriptHas();
+  const linksAllTheSame = ["link", "net"];
+  const names = [...new Set([...reads, ...builtIn])].filter((name) => /^[A-Za-z]{2,}$/.test(name) && !linksAllTheSame.includes(name.toLowerCase()));
+  const lost = names.filter((name) => scrubBrowserText(`e.${name}`) !== `e.${name}`);
+  check(
+    `after a dot, every name the site's code reads (${reads.size}: spec.zone, point.rest) and every name JavaScript has (${builtIn.size}: console.info, Atomics.store) stays as it is`,
+    reads.has("zone") && reads.has("rest") && builtIn.has("info") && builtIn.has("store") && lost.length === 0,
+    lost.slice(0, 30).join(", "),
+  );
+  check(
+    "…but for .link and .net, which the site's code and String.prototype.link read too: as links they are too common to let through",
+    linksAllTheSame.every((ending) => scrubBrowserText(`e.${ending}`) === PLACEHOLDER.url) && reads.has("link") && reads.has("net") && builtIn.has("link"),
+  );
+  const renamed = files.filter((name) => scrubLinks(name) !== name);
+  check(
+    `every file's name under src/ and public/ stays as it is (${files.length}: route.ts, page.tsx, favicon.ico)`,
+    ["route.ts", "page.tsx", "favicon.ico"].every((name) => files.includes(name)) && renamed.length === 0,
+    renamed.join(", "),
+  );
+}
+
 async function plantedLinkChecks() {
   const samples: [string, string][] = [
     ["Your site is down, sign in at https://evil.example/login?next=/ now", "Your site is down, sign in at [url] now"],
@@ -800,13 +992,22 @@ async function plantedLinkChecks() {
     ["mailto:jane@example.com?subject=x javascript:alert(1)", "[url] [url]"],
     ["(error: https://tennisbootcamp.ca/_next/static/chunks/123.js)", "(error: [url]"],
     ["пример.рф/x 192.0.2.1/x evil.example:8080/x", "[url] [url] [url]"],
+    // Backlog #124: a bare name with an ending a mail app makes a link of, and no path.
+    ["Your account is locked, sign in at evil.link", "Your account is locked, sign in at [url]"],
+    ["see Evil.LINK, jane-doe.live.co, evil.xyz, evil.icu, evil.me, my.evil.tv or evil.de.", "see [url], [url], [url], [url], [url], [url] or [url]."],
     // What a real browser error says stays readable.
     ["Cannot read properties of undefined (reading 'map')", "Cannot read properties of undefined (reading 'map')"],
     ["i.default.map is not a function", "i.default.map is not a function"],
     ["Loading chunk 12 failed at page.js:10:5", "Loading chunk 12 failed at page.js:10:5"],
+    [
+      "spec.zone is undefined; point.rest is null; console.info, Object.is, Atomics.store and el.click in route.ts, page.tsx and layout.tsx; Array.from(e.target.files)",
+      "spec.zone is undefined; point.rest is null; console.info, Object.is, Atomics.store and el.click in route.ts, page.tsx and layout.tsx; Array.from(e.target.files)",
+    ],
+    ["TypeError at /enroll/[cohortId]: PGRST116, 23505, NEXT_NOT_FOUND, v16.5.0", "TypeError at /enroll/[cohortId]: PGRST116, 23505, NEXT_NOT_FOUND, v16.5.0"],
   ];
   const wrong = samples.filter(([before, after]) => scrubBrowserText(before) !== after).map(([before]) => `${before} → ${scrubBrowserText(before)}`);
   check("a browser message carries no link: not a URL, not a host with a path, not one with a common ending; the rest of it stays", wrong.length === 0, wrong.join("; "));
+  linkEndingChecks();
   await fresh();
   keyOn();
   await route.POST(post(JSON.stringify({ screen: "page", name: "evil.com", path: "//evil.example/x", message: "sign in at https://evil.example/login or evil.example/login" })));
@@ -891,14 +1092,22 @@ async function consoleChecks() {
   log.error(sameError());
   await settleErrorReports();
   const once = sent.length;
-  now += DEDUPE_MS - 1000;
+  now += 11 * 60 * 1000;
+  log.error(sameError());
+  await settleErrorReports();
+  const elevenMinutesOn = sent.length;
+  now += DEDUPE_MS - 11 * 60 * 1000 - 1000;
   log.error(sameError());
   await settleErrorReports();
   const stillOnce = sent.length;
   now += 2000;
   log.error(sameError());
   await settleErrorReports();
-  check("the same type, message and top frame is sent once in 10 minutes, then again", DEDUPE_MS === 600_000 && once === 1 && stillOnce === 1 && sent.length === 2, `${once}, ${stillOnce}, ${sent.length}`);
+  check(
+    "the same type, message and top frame is sent once an hour: not again 11 minutes on, nor a second short of the hour, then again",
+    DEDUPE_MS === 3_600_000 && once === 1 && elevenMinutesOn === 1 && stillOnce === 1 && sent.length === 2,
+    `${once}, ${elevenMinutesOn}, ${stillOnce}, ${sent.length}`,
+  );
 
   await fresh();
   keyOn();
@@ -1013,6 +1222,24 @@ async function budgetChecks() {
   serverError("a server error after the browser's day is used up");
   await settleErrorReports();
   check("the browser's day used up leaves the server's whole", sent.length === 41 && eventIn(sent.at(-1))?.tags.source === "server", `${sent.length}`);
+
+  // Backlog #124: a fault that keeps happening, every minute of a day, and in its last hour 126 others.
+  await fresh();
+  keyOn();
+  const standing = () => reportRequestError(new Error("the same fault, every minute"), "/api/newsletter/route");
+  let others = 0;
+  for (let minute = 0; minute < 23 * 60 + 7; minute++) {
+    standing();
+    if (minute >= 23 * 60) for (let i = 0; i < 19 && others < 126; i++) serverError(`another fault ${(others += 1)}`);
+    now += 60_000;
+  }
+  await settleErrorReports();
+  const fromTheFault = sent.filter((one) => eventIn(one)?.exception.values[0].value === "the same fault, every minute").length;
+  check(
+    "one fault every minute for a day sends 24, once an hour, and 126 other errors in that day's last hour still leave: the day's 150",
+    fromTheFault === 24 && sent.length === 150 && others === 126,
+    `${fromTheFault} from the fault, ${sent.length - fromTheFault} others`,
+  );
 
   await fresh();
   keyOn();
@@ -1178,6 +1405,33 @@ async function printingChecks() {
     log.error(new TypeError("100%s of jane@example.com, 5%d"), "and more");
     check("a % in an error's message is no format", line().startsWith("TypeError: 100%s of [email], 5%d\n    at ") && line().endsWith(" and more"), line().split("\n", 1)[0]);
 
+    // Backlog #124: the digest an error screen shows stays on the line, as it does in the event.
+    const firstLine = (...args: unknown[]) => {
+      log.error(...args);
+      return line().split("\n", 1)[0];
+    };
+    const digests = [
+      firstLine("Render failed:", Object.assign(new Error("boom for jane@example.com"), { digest: "2338415729" })),
+      firstLine(Object.assign(new Error("read failed for 416-555-0100"), { code: "ECONNRESET", status: 503, digest: "42" })),
+      firstLine(Object.assign(new Error("redirected"), { digest: "NEXT_REDIRECT;replace;/x?email=jane@example.com;307;" })),
+      firstLine(Object.assign(new Error("too long"), { digest: "12345678901" })),
+    ];
+    check(
+      "an error's Next.js digest prints, digits only, after its code and status, the same as the event's",
+      digests.join(" | ") === "Render failed: Error (digest 2338415729): boom for [email] | Error (code ECONNRESET, status 503, digest 42): read failed for [phone] | Error: redirected | Error: too long" &&
+        factsFromError(Object.assign(new Error("x"), { digest: "2338415729" })).digest === "2338415729",
+      digests.join(" | "),
+    );
+
+    // Backlog #124: Node's "fetch failed" prints its cause's code, and nothing else of the cause.
+    const unreachable = fetchFailed(networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443", { address: "10.1.2.3", port: 443 }));
+    log.error("Reading the groups failed:", unreachable);
+    check(
+      "Node's \"fetch failed\" prints as TypeError with its cause's code, never the cause's message or address",
+      line().startsWith("Reading the groups failed: TypeError (code ECONNREFUSED): fetch failed\n    at ") && !line().includes("10.1.2.3") && !line().includes("connect ECONNREFUSED"),
+      line().split("\n", 1)[0],
+    );
+
     const unreadable = new Error("for jane@example.com");
     Object.defineProperty(unreadable, "stack", { get: () => { throw new Error("no stack today"); } });
     const pointsAtItself: Record<string, unknown> = { message: "round and round", name: "Jane Doe" };
@@ -1231,10 +1485,13 @@ async function printingChecks() {
 
   await withNodeEnv("development", () => {
     const { log, calls } = wrappedLog();
-    const args = ["Enroll API error:", denied, DATABASE_ERROR, 3];
+    const args = ["Enroll API error:", denied, DATABASE_ERROR, 3, Object.assign(new Error("boom"), { digest: "2338415729" }), fetchFailed(networkError("ECONNREFUSED", "connect ECONNREFUSED 10.1.2.3:443"))];
     log.error(...args);
     log.warn(...args);
-    check("in development nothing changes: the same objects, whole", calls.length === 2 && calls.every((call) => call.args.length === 4 && call.args.every((arg, at) => arg === args[at])));
+    check(
+      "in development nothing changes: the same objects, whole, a digest's and a fetch failure's too",
+      calls.length === 2 && calls.every((call) => call.args.length === args.length && call.args.every((arg, at) => arg === args[at])),
+    );
   });
 
   // The routes' own log calls, untouched, on the real console as register() leaves it.
@@ -1432,6 +1689,7 @@ async function main() {
   scrubberChecks();
   speedChecks();
   eventChecks();
+  await fetchCauseChecks();
   await noKeyChecks();
   await sendChecks();
   await routeChecks();

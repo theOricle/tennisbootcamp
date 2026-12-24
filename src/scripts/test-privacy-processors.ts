@@ -31,8 +31,10 @@
 //     not switch on. Of the header rules next.config.ts sends, only those
 //     that carry a policy are read (#128): a rule for another header passes,
 //     and a second policy fails, since this test reads only the one;
-//  4. the page stops saying a name can still reach Sentry while the scrubber
-//     (src/lib/errorScrub.ts) still says it cannot find a name in free text.
+//  4. the page stops saying a name can still be in a report to Sentry while
+//     the scrubber (src/lib/errorScrub.ts) still says it cannot find a name
+//     in free text (backlog #124: said so, it is true with the key set or
+//     not).
 // A new service is a new row here and a new line on the page, in one change.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -597,7 +599,7 @@ console.log("The Sentry line promises no more than the scrubber keeps");
   const text = page.replace(/\s+/g, " ");
   const scrubNotes = read("src/lib/errorScrub.ts").replace(/\s*\n\s*\/\/\s?/g, " ");
   check("the scrubber still cannot find a name in free text", scrubNotes.includes("A name cannot be found in free text"), "the scrubber changed: re-read the Sentry lines on the privacy page");
-  check("so the page says a name can still reach Sentry", /\bname\b[^.]*\bcan still reach Sentry\b/.test(text));
+  check("so the page says a name can still be in a report to Sentry", /\bname\b[^.]*\bcan still be in a report to Sentry\b/.test(text));
 }
 
 if (failures > 0) {
