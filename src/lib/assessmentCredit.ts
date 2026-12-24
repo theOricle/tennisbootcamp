@@ -153,6 +153,32 @@ export async function readCreditState(bookingId: string): Promise<"applied" | "s
 }
 
 /**
+ * Whether the assessment behind a $20 stands: completed and paid for,
+ * whether or not the $20 has been used since (fix round 132c). False once it
+ * is marked unpaid or refunded, and for no such booking. Throws when it
+ * cannot be read.
+ */
+export async function assessmentStands(bookingId: string): Promise<boolean> {
+  if (!configured() || !bookingId) return false;
+  let answer: { data: unknown; error: { code?: string | null } | null };
+  try {
+    answer = await createServiceClient()
+      .from("assessment_bookings")
+      .select("id, status, paid")
+      .eq("id", bookingId)
+      .maybeSingle();
+  } catch {
+    throw new CreditRecordsUnavailable("assessment booking");
+  }
+  if (answer.error) {
+    console.error("Credit read failed:", answer.error.code ?? "unknown");
+    throw new CreditRecordsUnavailable("assessment booking");
+  }
+  const row = answer.data as Pick<BookingRow, "status" | "paid"> | null;
+  return Boolean(row) && row?.status === "completed" && row?.paid === true;
+}
+
+/**
  * The $20 each seat of an enrollment takes off, in seat order (null: none):
  * decideCredits over the bookings this account and these players can reach.
  * Card checkout, the e-transfer amount, the coach's invite and the sign-up

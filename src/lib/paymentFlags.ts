@@ -307,7 +307,7 @@ export function planCreditTwiceLines(input: {
   lines: readonly CreditTwiceLine[];
 }): {
   write: string[];
-  reopen: { id: string; inviteId: string }[];
+  reopen: { id: string; inviteId: string; detail: string | null }[];
   refresh: { id: string; inviteId: string; detail: string | null }[];
   setAside: { id: string; open: boolean; detail: string | null }[];
 } {
@@ -321,7 +321,7 @@ export function planCreditTwiceLines(input: {
   for (const inviteId of extra) {
     const line = bySeat.get(inviteId);
     if (!line) plan.write.push(inviteId);
-    else if (creditLineSetAside(line.detail)) plan.reopen.push({ id: line.id, inviteId });
+    else if (creditLineSetAside(line.detail)) plan.reopen.push({ id: line.id, inviteId, detail: line.detail ?? null });
     else if (!line.resolved_at) plan.refresh.push({ id: line.id, inviteId, detail: line.detail ?? null });
   }
   for (const [inviteId, line] of bySeat) {
@@ -366,6 +366,82 @@ function creditTwiceBody(who: string, other: CreditTwiceOther): string {
 /** The once-only name of the line: the $20 and the seat, as above. */
 export function creditWithdrawnRef(bookingId: string, inviteId: string): string {
   return `${bookingId}|${inviteId}`;
+}
+
+/**
+ * Why the site itself closed a withdrawn-$20 line, kept in the line's
+ * detail (fix round 132c). A line the coach closed with "Mark checked"
+ * carries neither.
+ *
+ *   setAside  its seat's mark was taken back: the seat is no paid seat;
+ *   stands    the assessment is paid for again: the line's words are no
+ *             longer true, and the seat now counts among that $20's paid
+ *             seats.
+ */
+export type WithdrawnLineMark = "setAside" | "stands";
+
+export function creditWithdrawnDetail(mark: WithdrawnLineMark): string {
+  return JSON.stringify({ [mark]: true });
+}
+
+/** The mark a withdrawn-$20 line's detail carries, or null. */
+export function creditWithdrawnMark(detail: string | null | undefined): WithdrawnLineMark | null {
+  try {
+    const kept = JSON.parse(detail ?? "") as Record<string, unknown> | null;
+    if (kept && typeof kept === "object") {
+      if (kept.setAside === true) return "setAside";
+      if (kept.stands === true) return "stands";
+    }
+  } catch {
+    // No mark.
+  }
+  return null;
+}
+
+/**
+ * What the withdrawn-$20 lines of one $20 mean for its count of paid seats,
+ * and what they should become (fix round 132c). A seat marked paid at its
+ * agreement's amount while the $20 was withdrawn names no $20 on its row;
+ * its line is the record that its amount took that $20 off.
+ *
+ *   counted  while the assessment stands again: the paid seats with such a
+ *            line. Each did have this $20 off, so each counts among its
+ *            paid seats (honouredSeats), and the next seat is not the first;
+ *   close    their lines that are still open: the assessment is no longer
+ *            unpaid or refunded, so the line's words are not true;
+ *   reopen   once the assessment is marked unpaid or refunded again: the
+ *            lines closed that way, which are true again. Their seats are
+ *            no longer counted.
+ *
+ * A line set aside (its seat's mark was taken back) says nothing while it
+ * is: a seat marked again on a $20 that stands names it on its own row. A
+ * line the coach closed stays closed either way.
+ */
+export function planWithdrawnLines(input: {
+  bookingId: string;
+  /** The assessment is completed and paid for now. */
+  stands: boolean;
+  lines: readonly CreditTwiceLine[];
+  /** The invitation ids, among the lines' seats, that read paid. */
+  paidSeats: readonly string[];
+}): { counted: string[]; close: { id: string; detail: string | null }[]; reopen: { id: string; detail: string | null }[] } {
+  const paid = new Set(input.paidSeats);
+  const plan: ReturnType<typeof planWithdrawnLines> = { counted: [], close: [], reopen: [] };
+  const seen = new Set<string>();
+  for (const line of input.lines) {
+    const name = creditLineOf(line.ref);
+    if (!name || name.bookingId !== input.bookingId || seen.has(name.inviteId)) continue;
+    seen.add(name.inviteId);
+    const mark = creditWithdrawnMark(line.detail);
+    if (mark === "setAside" || !paid.has(name.inviteId)) continue;
+    if (input.stands) {
+      plan.counted.push(name.inviteId);
+      if (!line.resolved_at) plan.close.push({ id: line.id, detail: line.detail ?? null });
+    } else if (mark === "stands") {
+      plan.reopen.push({ id: line.id, detail: line.detail ?? null });
+    }
+  }
+  return plan;
 }
 
 /** The heading over the flags on the group's admin page. */

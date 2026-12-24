@@ -248,9 +248,16 @@ export type PaidCreditRow = {
  * It is read from each paid row's own record of its $20 and nothing else. A
  * paid hold keeps the $20 it had reserved whatever its payment came to, so a
  * hold is no proof that a payment used one. A seat receipted its agreement's
- * amount after its $20 was withdrawn names none, so it is never counted.
+ * amount after its $20 was withdrawn names none: the caller counts it only
+ * once that $20 stands again (planWithdrawnLines, src/lib/paymentFlags.ts).
  * Seats paid in the same millisecond are ordered by their ids: the same
  * answer on every read.
+ *
+ * A paid seat with no time of payment comes last (fix round 132c). A mark
+ * that is half written reads so: paid, its time not yet on the row. Before,
+ * such a seat was sorted first, so a count made in that moment took the seat
+ * in the middle of its mark for the one paid first, and gave the line to the
+ * seat that really was.
  */
 export function honouredSeats(input: {
   bookingId: string;
@@ -260,11 +267,12 @@ export function honouredSeats(input: {
   if (!booking) return null;
   const when = (row: PaidCreditRow) => {
     const time = row.paidAt ? Date.parse(row.paidAt) : NaN;
-    return Number.isNaN(time) ? 0 : time;
+    return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
   };
+  const byTime = (a: PaidCreditRow, b: PaidCreditRow) => (when(a) === when(b) ? 0 : when(a) < when(b) ? -1 : 1);
   const seats = input.paid
     .filter((row) => (row.creditBookingId ?? "").trim() === booking)
-    .sort((a, b) => when(a) - when(b) || a.id.localeCompare(b.id))
+    .sort((a, b) => byTime(a, b) || a.id.localeCompare(b.id))
     .map((row) => row.id);
   const [first, ...extra] = [...new Set(seats)];
   return first ? { firstInviteId: first, extraInviteIds: extra } : null;

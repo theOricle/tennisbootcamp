@@ -182,10 +182,17 @@ export async function listPaymentFlagsByRef(kinds: readonly PaymentFlagKind[], p
  * Open or close one flag by its id, or change the fact kept with it. A line
  * is never deleted: one that no longer holds is closed, and opened again if
  * it holds again. Never throws.
+ *
+ * `expect` is what the caller read before it decided (fix round 132c): the
+ * write lands only while the line is still so. Two presses at the same
+ * moment each read a line and then write it. Before, the later write went in
+ * whatever the line had become: a line just set aside had its mark written
+ * over, and then read as one the coach had checked, closed for good.
  */
 export async function patchPaymentFlag(
   flagId: string,
-  patch: { open?: boolean; detail?: string | null }
+  patch: { open?: boolean; detail?: string | null },
+  expect?: { open?: boolean; detail?: string | null }
 ): Promise<void> {
   if (!configured() || !flagId) return;
   const write: { resolved_at?: string | null; detail?: string | null } = {};
@@ -193,7 +200,11 @@ export async function patchPaymentFlag(
   if (patch.detail !== undefined) write.detail = patch.detail;
   if (Object.keys(write).length === 0) return;
   try {
-    const { error } = await createServiceClient().from("payment_flags").update(write).eq("id", flagId);
+    let q = createServiceClient().from("payment_flags").update(write).eq("id", flagId);
+    if (expect?.open === true) q = q.is("resolved_at", null);
+    if (expect?.open === false) q = q.not("resolved_at", "is", null);
+    if (expect && "detail" in expect) q = expect.detail == null ? q.is("detail", null) : q.eq("detail", expect.detail);
+    const { error } = await q;
     if (error && !tableMissing(error)) console.error("Payment flag not changed (non-blocking):", error.code ?? "unknown");
   } catch (err) {
     console.error("Payment flag not changed (non-blocking):", err instanceof Error ? err.name : typeof err);
