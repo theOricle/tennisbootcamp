@@ -661,7 +661,7 @@ async function paidSeatRecords(cohortIds: readonly string[]): Promise<{
       .in("cohort_id", ids)
       .eq("status", "paid"),
   ]);
-  if (error) console.error("Paid enrollments read failed (non-blocking):", error.message);
+  if (error) console.error("Paid enrollments read failed (non-blocking):", error);
 
   const rows = (invites as InviteRow[] | null) ?? [];
   const participants = rows.some((r) => r.participant_id)
@@ -733,7 +733,7 @@ export async function cohortPayments(cohortId: string): Promise<CohortPayment[]>
     .in("status", PAYMENT_ROW_STATUSES)
     .order("created_at", { ascending: false });
   if (error) {
-    console.error("Cohort payments read failed (non-blocking):", error.message);
+    console.error("Cohort payments read failed (non-blocking):", error);
     return [];
   }
   return ((data ?? []) as {
@@ -1934,7 +1934,7 @@ export async function adminRecordInviteCredit(
     await markCreditApplied(credit.bookingId);
     await keepSeatCredit(invite.id, credit.bookingId);
   } catch (err) {
-    console.error(`Assessment booking ${credit.bookingId} still not marked used:`, err instanceof Error ? err.message : "unknown");
+    console.error(`Assessment booking ${credit.bookingId} still not marked used:`, err);
     return { ok: true, recorded: false };
   }
   await resolvePaymentFlags({ kind: "credit_not_recorded", ref: credit.bookingId });
@@ -2168,7 +2168,7 @@ async function setEnrollmentRowsStatus(
     .eq("status", from)
     .ilike("contact_email", ilikePattern(target));
   if (error) {
-    console.error("Enrollment status read failed (non-blocking):", error.message);
+    console.error("Enrollment status read failed (non-blocking):", error);
     return nothing;
   }
   const rows = rowsWithEmail(
@@ -2216,7 +2216,7 @@ async function setEnrollmentRowsStatus(
     .in("id", ids)
     .eq("status", from);
   if (updateError) {
-    console.error("Enrollment status update failed (non-blocking):", updateError.message);
+    console.error("Enrollment status update failed (non-blocking):", updateError);
   }
   return plan;
 }
@@ -2440,9 +2440,8 @@ async function settleEtransferEnrollment(
     } catch (err) {
       creditNotRecorded = true;
       console.error(
-        `E-transfer marked paid, but assessment booking ${credit.bookingId} was not marked used (${
-          err instanceof Error ? err.message : "unknown"
-        }): its $20 still reads unused.`
+        `E-transfer marked paid, but assessment booking ${credit.bookingId} was not marked used: its $20 still reads unused.`,
+        err
       );
       await recordPaymentFlag({
         kind: "credit_not_recorded",
@@ -3232,7 +3231,7 @@ async function commitEtransferSeat(
     .update({ payment_method: "etransfer", ...(namesSeat ? { player_name: playerName } : {}) })
     .eq("id", invite.id);
   if (error) {
-    console.error("recordEtransferIntent update failed (run migration 0006?):", error.message);
+    console.error("recordEtransferIntent update failed (run migration 0006?):", error);
     return {
       ok: false,
       error: "Couldn't record your e-transfer — please email info@tennisbootcamp.ca.",
@@ -3619,7 +3618,7 @@ async function cohortSeatRecords(cohort: Cohort): Promise<SeatRecords | null> {
     supabase.from("enrollments").select("status").eq("cohort_id", cohort.id),
   ]);
   if (invites.error || enrollments.error) {
-    console.error("Seat records read failed:", invites.error?.message ?? enrollments.error?.message);
+    console.error("Seat records read failed:", invites.error ?? enrollments.error);
     return null;
   }
   const sheet = await readEnrollmentSheet();

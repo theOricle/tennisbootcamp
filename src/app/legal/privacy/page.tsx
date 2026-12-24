@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { errorLogOn } from "@/lib/errorReport";
 import { PrivacyBackButton } from "./PrivacyBackButton";
 
 export const metadata: Metadata = {
@@ -8,7 +9,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/legal/privacy" },
 };
 
-const EFFECTIVE_DATE = "December 22, 2026";
+const EFFECTIVE_DATE = "December 24, 2026";
 
 function Email() {
   return (
@@ -18,7 +19,13 @@ function Email() {
   );
 }
 
-const PROCESSORS: { name: string; use: string }[] = [
+/**
+ * Who processes it, and what for. `whenOn` is what the line says once its
+ * service is switched on: Sentry's says "once we turn it on" only while the
+ * error log has no valid key (errorLogOn, the check every send makes). The
+ * page reads whether a valid key is set, never the key.
+ */
+const PROCESSORS: { name: string; use: string; whenOn?: string }[] = [
   { name: "Supabase", use: "Accounts and our database." },
   { name: "Vercel", use: "Hosts this website." },
   {
@@ -32,10 +39,15 @@ const PROCESSORS: { name: string; use: string }[] = [
   },
   { name: "Google Analytics", use: "Measures how the site is used." },
   { name: "Stripe", use: "Processes card payments." },
-  { name: "Sentry", use: "Tells us when something on the site breaks, once we turn it on." },
+  {
+    name: "Sentry",
+    use: "Tells us when something on the site breaks, once we turn it on.",
+    whenOn: "Tells us when something on the site breaks.",
+  },
 ];
 
 export default function PrivacyPolicyPage() {
+  const sentryOn = errorLogOn();
   return (
     <main className="min-h-screen bg-[#061427] text-white">
       <div className="mx-auto max-w-2xl px-6 py-14">
@@ -136,7 +148,7 @@ export default function PrivacyPolicyPage() {
             <ul className="space-y-2">
               {PROCESSORS.map((p) => (
                 <li key={p.name}>
-                  <span className="font-semibold text-white">{p.name}</span> — {p.use}
+                  <span className="font-semibold text-white">{p.name}</span> — {sentryOn && p.whenOn ? p.whenOn : p.use}
                 </li>
               ))}
             </ul>
@@ -145,7 +157,7 @@ export default function PrivacyPolicyPage() {
               page it was on and the time. It never holds your IP address or your cookies.
               Before a report goes, we take out any email address, phone number, date or postal
               code we find in the message. We can&apos;t always spot a name, so a name in the
-              message can still reach Sentry.
+              message can still be in a report to Sentry.
             </p>
             <p className="mt-3">
               Some of these services store data outside Canada.

@@ -68,7 +68,7 @@ export async function enrollmentRowsOwner(ids: readonly string[]): Promise<strin
   const supabase = createServiceClient();
   const { data, error } = await supabase.from("enrollments").select("user_id").in("id", list);
   if (error) {
-    console.error("Enrollment owner read failed (non-blocking):", error.message);
+    console.error("Enrollment owner read failed (non-blocking):", error);
     return null;
   }
   const owned = ((data ?? []) as { user_id: string | null }[]).find((r) => r.user_id);
@@ -157,7 +157,7 @@ export async function saveEnrollmentToSupabase(
     .single();
 
   if (error) {
-    console.error("Supabase enrollment insert error:", error.message);
+    console.error("Supabase enrollment insert error:", error);
     return null;
   }
 
@@ -260,7 +260,7 @@ export async function linkEnrollmentsToAccount(userId: string, email: string): P
   if (ownerError || !owner?.user) {
     console.error(
       "Enrollment link skipped: account lookup failed (non-blocking):",
-      ownerError?.message ?? "no user"
+      ownerError ?? "no user"
     );
     return 0;
   }
@@ -277,7 +277,7 @@ export async function linkEnrollmentsToAccount(userId: string, email: string): P
     .is("user_id", null)
     .ilike("contact_email", ilikePattern(target));
   if (error) {
-    console.error("Enrollment link lookup failed (non-blocking):", error.message);
+    console.error("Enrollment link lookup failed (non-blocking):", error);
     return 0;
   }
   const ids = enrollmentRowsToLink(
@@ -291,7 +291,7 @@ export async function linkEnrollmentsToAccount(userId: string, email: string): P
     .in("id", ids)
     .is("user_id", null);
   if (updateError) {
-    console.error("Enrollment link update failed (non-blocking):", updateError.message);
+    console.error("Enrollment link update failed (non-blocking):", updateError);
     return 0;
   }
   return ids.length;
@@ -528,7 +528,7 @@ export async function resendAccountEmail(params: {
     return { status: "sent" };
   } catch (err) {
     const detail = err instanceof Error ? err.message : "unknown error";
-    console.error("Account email resend failed:", detail);
+    console.error("Account email resend failed:", err);
     return { status: "failed", detail };
   }
 }
