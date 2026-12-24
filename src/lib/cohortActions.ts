@@ -125,6 +125,7 @@ import {
   etransferRowPlan,
   inviteServesPlayer,
   pickCardSeat,
+  rowWaitsOnAnotherPlayer,
   pickEtransferSeat,
   seatNamesStored,
 } from "@/lib/enrollGate";
@@ -921,8 +922,14 @@ export async function markInvitePaidAndMaybeConfirm(params: {
    * else one that names nobody, never a brother's or sister's. `playerName`
    * is the payment's own record of the name; null when it could not be read.
    * Left out, the lookup by email is as it was (the newest row).
+   *
+   * With `inviteId` (fix round 122a): the row is not settled when it has
+   * since come to wait on another player's e-transfer
+   * (rowWaitsOnAnotherPlayer). The payment then settles onto its own
+   * player's row, found as a lookup by `participantId` or `email` finds it,
+   * or onto none. Left out, the row found by id is settled as it was.
    */
-  seatFor?: { playerName: string | null };
+  seatFor?: { playerName: string | null; participantId?: string | null; email?: string };
 }): Promise<{
   ok: boolean;
   error?: string;
@@ -938,11 +945,12 @@ export async function markInvitePaidAndMaybeConfirm(params: {
    */
   settledByPayment?: boolean;
 }> {
-  const { cohortId, email, inviteId, participantId, payment } = params;
+  const { cohortId, email, inviteId, payment } = params;
+  let participantId = params.participantId;
   const cardSessionId = (params.cardSessionId ?? "").trim();
   let duplicateInviteId: string | undefined;
   // Invites store the address lowercased (createInvites, recordEtransferIntent).
-  const address = normalizeEmail(email ?? "");
+  let address = normalizeEmail(email ?? "");
   const strict = params.strict ?? false;
   const supabase = createServiceClient();
 
@@ -952,10 +960,32 @@ export async function markInvitePaidAndMaybeConfirm(params: {
   // sent again).
   let paidByThisBefore = false;
   let target: InviteRef | null = null;
+  // The row found by id was left alone: the payment's own player is looked up.
+  let rerouted = false;
   if (inviteId) {
     target = await findInviteById(cohortId, inviteId);
     if (!target && strict) return { ok: false, error: "Invite not found." };
-  } else if (participantId || email) {
+    // The row now waits on another player's e-transfer (fix round 122a):
+    // this payment is looked up as its own player's, below.
+    if (target && params.seatFor) {
+      const named = (target.participant_id ?? "").trim();
+      const own = (params.seatFor.participantId ?? "").trim();
+      const onFile = named && !own ? await getParticipant(named).catch(() => null) : null;
+      if (
+        rowWaitsOnAnotherPlayer({
+          row: target,
+          nameOnFile: onFile?.full_name ?? null,
+          player: { participantId: own, playerName: params.seatFor.playerName },
+        })
+      ) {
+        target = null;
+        rerouted = true;
+        participantId = own || undefined;
+        address = normalizeEmail(params.seatFor.email ?? "");
+      }
+    }
+  }
+  if ((!inviteId || rerouted) && (participantId || address)) {
     // With several players on one account the email alone is ambiguous, so
     // the participant narrows it. The newest-live-invite-for-the-email
     // fallback only serves a caller that names no participant (backlog #38);

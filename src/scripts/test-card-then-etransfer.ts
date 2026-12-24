@@ -32,7 +32,15 @@
 //                   settles onto no row, and the coach is told;
 //   (c) the $20     a card-paid seat's row names the $20 its price took
 //                   off, and the coach's count of a $20 that came off more
-//                   than one paid seat runs after a card payment settles.
+//                   than one paid seat runs after a card payment settles;
+//   its own time    a card checkout never shortens an e-transfer's hold: a
+//                   checkout the family leaves keeps the seats their
+//                   transfers wait on, so no other family is let in and the
+//                   group never has more paid seats than places;
+//   an old tab      a card payment never settles onto a row that has since
+//                   come to wait on another player's e-transfer: it settles
+//                   onto its own player's row, or onto none and the coach is
+//                   told.
 //
 // Sample people only (example.com).
 
@@ -51,7 +59,7 @@ import { completedEvent, stripe, withLiveCard } from "./stub-stripe";
 import { npmTestRuns } from "./run-tests.mjs";
 import { FILL_TIME_FIELD } from "../lib/botCheck";
 import { issueRowToken } from "../lib/enrollRowToken";
-import { pickCardSeat } from "../lib/enrollGate";
+import { pickCardSeat, rowWaitsOnAnotherPlayer } from "../lib/enrollGate";
 import { ownUnfinishedCardHold } from "../lib/seatHolds";
 import { forgetSeatClaimRule } from "../lib/seatHoldsDb";
 import { enrollmentSessionParams, playerSlotsFromMetadata } from "../lib/payments";
@@ -214,6 +222,26 @@ const rowOf = (name: string) => invites().find((i) => i.player_name === name);
 const holdOf = (email: string, key: string) => liveFamilyHolds(email).find((h) => h.seat_key === key);
 const subjects = () => mail.sent.map((m) => String(m.subject));
 
+/** Run with the clock this many minutes on: every `new Date()` and `Date.now()` reads later. */
+async function minutesOn<T>(minutes: number, run: () => Promise<T>): Promise<T> {
+  const Real = Date;
+  const ms = minutes * 60 * 1000;
+  class Later extends Real {
+    constructor(...args: unknown[]) {
+      super(...((args.length === 0 ? [Real.now() + ms] : args) as [number]));
+    }
+    static now() {
+      return Real.now() + ms;
+    }
+  }
+  globalThis.Date = Later as unknown as DateConstructor;
+  try {
+    return await run();
+  } finally {
+    globalThis.Date = Real;
+  }
+}
+
 async function main() {
   check("npm test runs this file", npmTestRuns("src/scripts/test-card-then-etransfer.ts"));
 
@@ -243,6 +271,24 @@ async function main() {
     check("a row from before names were kept apart names its e-transfer's player in its note", pickCardSeat({ rows: [old], playerName: "Ava Reyes" }) === null && pickCardSeat({ rows: [old], playerName: "Ben Reyes" })?.id === "old");
     const refunded = { ...old, id: "refunded", payment_method: null, payment_note: "Refunded on Dec 2 (was: Paid by card)" };
     check("a note on a row that waits on no e-transfer is no name", pickCardSeat({ rows: [refunded], playerName: "Ava Reyes" })?.id === "refunded");
+
+    // A row found by its id that has since come to wait on another player's e-transfer.
+    const bens = { id: "r", status: "invited", participant_id: null, player_name: "Ben Reyes", payment_method: "etransfer", payment_note: "Ben Reyes" };
+    const avas = { ...bens, participant_id: "p-ava", player_name: null, payment_note: null };
+    check("a row that waits on a brother's e-transfer is not this player's", rowWaitsOnAnotherPlayer({ row: bens, player: { playerName: "Cal Reyes" } }));
+    check("nor is it once its hold time has run out", rowWaitsOnAnotherPlayer({ row: { ...bens, status: "expired" }, player: { playerName: "Cal Reyes" } }));
+    check("a row that names this player settles as it did", !rowWaitsOnAnotherPlayer({ row: bens, player: { playerName: " ben  REYES " } }));
+    check("so does a row that names nobody", !rowWaitsOnAnotherPlayer({ row: { ...bens, player_name: null, payment_note: null }, player: { playerName: "Cal Reyes" } }));
+    check("and a payment that carries no player name", !rowWaitsOnAnotherPlayer({ row: bens, player: { playerName: null } }) && !rowWaitsOnAnotherPlayer({ row: bens, player: { playerName: "" } }));
+    check("a row that names another player and waits on no e-transfer settles as it did", !rowWaitsOnAnotherPlayer({ row: { ...bens, payment_method: null }, player: { playerName: "Cal Reyes" } }) && !rowWaitsOnAnotherPlayer({ row: { ...bens, status: "paid" }, player: { playerName: "Cal Reyes" } }));
+    check("an account's player is told by id", rowWaitsOnAnotherPlayer({ row: avas, player: { participantId: "p-cal", playerName: "Ava Reyes" } }) && !rowWaitsOnAnotherPlayer({ row: avas, player: { participantId: "p-ava", playerName: null } }));
+    check(
+      "or, for a typed player, by the name on file; one that could not be read settles as it did",
+      rowWaitsOnAnotherPlayer({ row: avas, nameOnFile: "Ava Reyes", player: { playerName: "Cal Reyes" } }) &&
+        !rowWaitsOnAnotherPlayer({ row: avas, nameOnFile: "Ava Reyes", player: { playerName: "ava reyes" } }) &&
+        !rowWaitsOnAnotherPlayer({ row: avas, nameOnFile: null, player: { playerName: "Cal Reyes" } })
+    );
+    check("a row from before names were kept apart names its e-transfer's player in its note", rowWaitsOnAnotherPlayer({ row: { ...bens, player_name: null }, player: { playerName: "Cal Reyes" } }));
 
     const meta = enrollmentSessionParams({
       cohortId: "et",
@@ -342,7 +388,7 @@ async function main() {
   const etransfer = (await import("../app/api/enroll/etransfer/route")).POST;
   const checkout = (await import("../app/api/checkout/route")).POST;
   const webhook = (await import("../app/api/webhooks/stripe/route")).POST;
-  const { adminMarkInvitePaid } = await import("../lib/cohortActions");
+  const { adminMarkInvitePaid, paidSeatsIn } = await import("../lib/cohortActions");
   let caller = 0;
   /** One request, on the live card path, from an address of its own. */
   const post = async (handler: typeof etransfer, path: string, body: Row) => {
@@ -684,6 +730,161 @@ async function main() {
       check("and the coach is told, once, that her payment settled onto no invitation", told.length === 1, subjects());
       await deliver();
       check("a second delivery tells nobody again", mail.sent.filter((m) => /matched no invite|no invite/i.test(String(m.subject))).length === 1, subjects());
+    }
+
+    // ── A card checkout never shortens an e-transfer's hold ─────────────────
+    console.log(`\nA card checkout never shortens an e-transfer's hold ${on}`);
+    {
+      // A group of two places. Signed out, a family records an e-transfer
+      // for two typed children, then opens a card checkout for both and
+      // leaves it.
+      const PAT = "pat@example.com";
+      const start = async (players: Player[] = [BEN, CAL]) => {
+        setSignedIn(null);
+        tables({ cohorts: [cohortRow("et", { capacity_min: 2, capacity_max: 2 })] });
+        return byEtransfer(signup(PAT, players));
+      };
+      const first = await start();
+      const before = familyHolds(PAT);
+      check(
+        "the e-transfer holds both children's seats, each on its own row, for the block's hold time",
+        first.sent.status === 200 && before.length === 2 && before.every((h) => h.includes("|etransfer|held|row=") && !h.includes("row=-") && h.endsWith("|2880m")),
+        { first, before }
+      );
+      const card = await byCard(signup(PAT, [BEN, CAL]));
+      check("the family opens a card checkout for both", card.status === 200 && metadata().seatHoldIds.split(",").length === 2, { card, meta: metadata() });
+      check("their holds are the e-transfer's still: its kind, its rows, its own time, not the card's 35 minutes", JSON.stringify(familyHolds(PAT)) === JSON.stringify(before), { before, after: familyHolds(PAT) });
+      await minutesOn(36, async () => {
+        check("past the card's 35 minutes both seats are still held", liveFamilyHolds(PAT).length === 2, familyHolds(PAT));
+        const other = await byCard(signup("other@example.com", [DEE], "Lee Okafor"));
+        check("another family is refused: the group is full", other.status === 409, other);
+        // As the case went before: the other family pays, then the coach
+        // marks the first family's transfers paid.
+        if (other.status === 200) await deliver();
+        const marks = [];
+        for (const name of ["Ben Reyes", "Cal Reyes"]) marks.push(await quiet(() => adminMarkInvitePaid("et", String(rowOf(name)?.id))));
+        const paid = await paidSeatsIn("et");
+        check("the coach marks both transfers paid: the group never reads more paid than its two places", marks.every((m) => m.ok) && paid === 2, { marks, paid });
+      });
+
+      // A card payment that completes still settles its seats.
+      await start([BEN]);
+      await byCard(signup(PAT, [BEN, CAL]));
+      check("a card checkout for him and a brother: his hold is the e-transfer's, the brother's the card's for 35 minutes", familyHolds(PAT).some((h) => h.startsWith("n:ben reyes|etransfer|held|") && h.endsWith("|2880m")) && familyHolds(PAT).includes("n:cal reyes|card|held|row=-|$20=-|35m"), familyHolds(PAT));
+      check(
+        "paid, both holds are paid seats",
+        (await deliver()) === 200 && rowsOf("seat_holds").filter((h) => h.email === PAT).length === 2 && rowsOf("seat_holds").every((h) => h.status === "paid"),
+        familyHolds(PAT)
+      );
+
+      // A test payment releases nothing that belongs to the e-transfer.
+      await start([BEN]);
+      const benHold = familyHolds(PAT);
+      await byCard(signup(PAT, [BEN, CAL]));
+      const event = completedEvent(stripe.created[0], { livemode: false });
+      const res = await quiet(() => withLiveCard(() => webhook(new NextRequest("http://localhost/api/webhooks/stripe", { method: "POST", headers: event.headers, body: event.body }))));
+      check(
+        "a test payment gives back the card's seat and leaves the e-transfer's hold as it stood",
+        res.status === 200 && JSON.stringify(familyHolds(PAT)) === JSON.stringify(benHold) && rowOf("Ben Reyes")?.status === "invited" && rowOf("Ben Reyes")?.payment_method === "etransfer",
+        { benHold, after: familyHolds(PAT), row: rowOf("Ben Reyes") }
+      );
+
+      // With no card key at all (a local test run) the checkout is a test
+      // payment too. The block is set to card since: a block set to
+      // e-transfer offers no card without a live key.
+      await start([BEN]);
+      rowsOf("cohorts")[0].payment_mode = "card";
+      const standing = familyHolds(PAT);
+      const mock = await quiet(() =>
+        checkout(
+          new NextRequest("http://localhost/api/checkout", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-forwarded-for": `203.0.250.${(caller++ % 200) + 1}` },
+            body: JSON.stringify({
+              cohortId: "et",
+              enrollmentRowNumber: 2,
+              enrollmentMeta: signup(PAT, [BEN, CAL]),
+              rowToken: issueRowToken({ secret: process.env.SUPABASE_SERVICE_ROLE_KEY, cohortId: "et", email: PAT, rowNumbers: [2], now: Date.now() }),
+              [FILL_TIME_FIELD]: 60000,
+            }),
+          })
+        )
+      );
+      await quiet(() => runAfter());
+      check("a checkout with no card key gives back its own seat and leaves the e-transfer's hold as it stood", mock.status === 200 && standing.length === 1 && JSON.stringify(familyHolds(PAT)) === JSON.stringify(standing), { status: mock.status, standing, after: familyHolds(PAT) });
+    }
+
+    // ── A card payment from an old tab ──────────────────────────────────────
+    console.log(`\nA card payment from an old tab never settles onto a row that waits on another player's e-transfer ${on}`);
+    {
+      // A private block, signed out. The coach sent an invitation to the
+      // family's email alone. A card checkout for Cal is opened from its
+      // link and left open; then Ben's "I've sent it" lands on that row.
+      const told = () => mail.sent.filter((m) => /matched no invite|no invite/i.test(String(m.subject)));
+      const start = async (cardFor: Player[], transferFor: Player[]) => {
+        setSignedIn(null);
+        tables({ cohorts: [cohortRow("et", { visibility: "private" })], cohort_invites: [invitation("i-open", { user_id: null })] });
+        const card = await byCard(signup(HOLDER.email, cardFor), link);
+        const sent = (await byEtransfer(signup(HOLDER.email, transferFor), link)).sent;
+        mail.sent = [];
+        return { card, sent };
+      };
+      const state = () => JSON.stringify({ rows: invites(), holds: rowsOf("seat_holds"), records: rowsOf("enrollments"), flags: rowsOf("payment_flags") });
+
+      const opened = await start([CAL], [BEN]);
+      check("the checkout for Cal names the invitation's row", opened.card.status === 200 && metadata(0).inviteId === "i-open" && metadata(0).invitePlayer === "0", { opened, meta: metadata(0) });
+      check(
+        "Ben's \"I've sent it\" lands on that row: it names him and waits on his e-transfer",
+        opened.sent.status === 200 && invites().length === 1 && invite("i-open").player_name === "Ben Reyes" && invite("i-open").payment_method === "etransfer" && holdOf(HOLDER.email, "n:ben reyes")?.invite_id === "i-open",
+        { opened, rows: invites(), holds: familyHolds(HOLDER.email) }
+      );
+      const benBefore = JSON.stringify(invite("i-open"));
+      const benHold = JSON.stringify(holdOf(HOLDER.email, "n:ben reyes"));
+      // Cal is paid for in the old tab.
+      const status = await deliver(0);
+      check("Cal's payment leaves Ben's row as it was: waiting on his e-transfer, unpaid, not paid by card", status === 200 && JSON.stringify(invite("i-open")) === benBefore && invite("i-open").status === "invited", invite("i-open"));
+      check("and Ben's hold still waits on his transfer", JSON.stringify(holdOf(HOLDER.email, "n:ben reyes")) === benHold && holdOf(HOLDER.email, "n:ben reyes")?.kind === "etransfer", familyHolds(HOLDER.email));
+      check(
+        "Cal's payment lands on no row: his seat is paid on his own hold and sign-up record",
+        invites().length === 1 && rowsOf("seat_holds").some((h) => h.seat_key === "n:cal reyes" && h.status === "paid") && rowsOf("enrollments").some((e) => e.participant_name === "Cal Reyes" && e.status === "paid"),
+        { rows: invites(), holds: familyHolds(HOLDER.email) }
+      );
+      check("the coach is told, once, that his payment settled onto no invitation", told().length === 1, subjects());
+      const after = state();
+      const again = await deliver(0);
+      check("delivered again, nothing changes and nobody is told again", again === 200 && state() === after && told().length === 1, subjects());
+      const marked = await quiet(() => adminMarkInvitePaid("et", "i-open"));
+      check("Ben's transfer arrives and the coach marks it: his row reads paid by e-transfer", marked.ok && invite("i-open").status === "paid" && invite("i-open").payment_method === "etransfer", { marked, row: invite("i-open") });
+
+      // The children in another order: the checkout is for both, and the
+      // e-transfer sign-up then gives Ben the invitation and Cal a row of
+      // his own. Each card-paid seat lands on its own child's row.
+      const both = await start([CAL, BEN], [BEN, CAL]);
+      const calRow = () => rowOf("Cal Reyes") as Row;
+      check(
+        "both children sign up by e-transfer after a card checkout for both: Ben has the invitation's row, Cal one of his own",
+        both.card.status === 200 && both.sent.status === 200 && invite("i-open").player_name === "Ben Reyes" && Boolean(calRow()) && calRow().id !== "i-open" && calRow().payment_method === "etransfer",
+        { both, rows: invites() }
+      );
+      const paidBoth = await deliver(0);
+      const session = stripe.created[0].id;
+      check(
+        "paid from the old tab, Cal's seat settles onto Cal's own row and Ben's onto Ben's",
+        paidBoth === 200 && [calRow(), invite("i-open")].every((r) => r.status === "paid" && r.payment_method === "card" && String(r.payment_note).includes(session)) && invites().length === 2,
+        invites()
+      );
+      check("every seat is counted once, and the coach is told of no unmatched payment", (await paidSeatsIn("et")) === 2 && told().length === 0, subjects());
+      const settled = state();
+      check("delivered again, nothing changes", (await deliver(0)) === 200 && state() === settled && told().length === 0, subjects());
+
+      // A session made before this change names no player by place: it
+      // settles onto the row its id names, as it did.
+      await start([CAL], [BEN]);
+      const old = stripe.created[0].params.metadata as Record<string, string>;
+      delete old.playerParticipantIds;
+      delete old.playerCreditBookingIds;
+      delete old.invitePlayer;
+      check("a session made before this change settles onto the row it names, as it did", (await deliver(0)) === 200 && invite("i-open").status === "paid" && invite("i-open").payment_method === "card", invite("i-open"));
     }
 
     // ── (c) A $20 used by card is counted ───────────────────────────────────

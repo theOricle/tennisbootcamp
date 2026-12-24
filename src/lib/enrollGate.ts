@@ -965,6 +965,47 @@ export function pickCardSeat<T extends CardSeatRow>(input: {
   return open.find((r) => nameOf(r) === "") ?? null;
 }
 
+/**
+ * Whether the row a card payment names by its id has since come to wait on
+ * another player's e-transfer (fix round 122a). The checkout hands Stripe
+ * the invitation's id for the player it serves at that moment. While the
+ * checkout sits open, a brother's or sister's "I've sent it" can land on
+ * that row (one sent to the email alone names nobody until then). Paid
+ * from the old tab, the card payment used to settle onto it: the other
+ * child's row read "paid by card" with no transfer received, and their hold
+ * read paid.
+ *
+ * True only when all of this is known: the row waits on an e-transfer
+ * (marked as one, and invited or expired), it names a player, and that
+ * player is not this payment's. An account's player is told by id, or for
+ * a typed player by the name on file (`nameOnFile`); a typed name by the
+ * name itself, spaces and capitals aside, as inviteServesPlayer reads it.
+ * A payment whose player's name is unknown (a session from before players
+ * were told apart, or a record that could not be read), or a name on file
+ * that could not be read, is false: the row settles as it did.
+ */
+export function rowWaitsOnAnotherPlayer(input: {
+  row: CardSeatRow;
+  /** The name on file of the account's player the row names, when read. */
+  nameOnFile?: string | null;
+  player: { participantId?: string | null; playerName?: string | null };
+}): boolean {
+  const { row } = input;
+  if (row.payment_method !== "etransfer" || (row.status !== "invited" && row.status !== "expired")) return false;
+  const named = (row.participant_id ?? "").trim();
+  const seat = seatName(row.player_name) || (row.player_name == null ? seatName(row.payment_note) : "");
+  if (!named && !seat) return false;
+  const own = (input.player.participantId ?? "").trim();
+  if (named && own) return own !== named;
+  const typed = seatName(input.player.playerName);
+  if (!typed) return false;
+  if (named) {
+    const onFile = seatName(input.nameOnFile);
+    return onFile !== "" && onFile !== typed && !sameChildName(input.nameOnFile, input.player.playerName);
+  }
+  return seat !== typed;
+}
+
 // The same child, typed another way (backlog #129): the rule lives in
 // src/lib/childName.ts, where the seat rules read it too.
 export { sameChildName };

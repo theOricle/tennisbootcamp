@@ -33,9 +33,10 @@ import {
 } from "@/lib/seatHolds";
 import {
   giveBackSeatHolds,
+  keepEtransferHolds,
   readOwnLiveHolds,
   readReservedCredits,
-  releaseSeatHolds,
+  releaseCardSeatHolds,
   seatHoldStore,
   type PriorHold,
 } from "@/lib/seatHoldsDb";
@@ -524,6 +525,7 @@ export async function POST(req: NextRequest) {
         email: typedEmail,
         seatKeys: playerSeatKeys,
       });
+      const cardUntil = new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000);
       const hold = await holdSeatsForPayment(seatHoldStore, {
         cohortId: cohort.id,
         email: typedEmail,
@@ -532,7 +534,7 @@ export async function POST(req: NextRequest) {
         creditBookingIds: claimOrder.map((i) => decided[i]?.bookingId ?? null),
         capacityMax: cohort.capacityMax,
         paidSeats,
-        expiresAt: new Date(Date.now() + CARD_HOLD_ROW_MINUTES * 60 * 1000),
+        expiresAt: cardUntil,
         // The invitation whose link the payer holds is theirs, whatever
         // email they typed: it never counts against them, and the claim
         // ties the invited player's hold to it (the first seat asked for).
@@ -568,6 +570,12 @@ export async function POST(req: NextRequest) {
         if (closed) {
           return NextResponse.json({ error: closed.error }, { status: closed.status });
         }
+        // A hold the claim renewed from the family's e-transfer is the
+        // e-transfer's still (fix round 122a): it goes back to its own kind
+        // and its own, later time, so a checkout the family leaves never
+        // lets the seat their transfer waits on run out after 35 minutes.
+        // A refusal below still puts every renewed hold back as it stood.
+        await keepEtransferHolds(heldSeatIds, priorHolds, cardUntil);
         // The invited player's hold stands for the invitation from this
         // moment: the claim itself ties the two (backlog #108), so the spot
         // is counted once while they pay, with no second write to wait on
@@ -725,7 +733,9 @@ export async function POST(req: NextRequest) {
         to: "test_paid",
       });
       // A test payment holds no seat (backlog #87): the hold is given back.
-      await releaseSeatHolds(heldSeatIds);
+      // One renewed from the family's e-transfer is the e-transfer's, and
+      // stays (fix round 122a).
+      await releaseCardSeatHolds(heldSeatIds);
       heldSeatIds = [];
     }
 
