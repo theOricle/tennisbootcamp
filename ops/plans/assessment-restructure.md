@@ -3,7 +3,7 @@
 **Status:** Draft for execution by Claude Code
 **Author:** Cowork planning session, 2026-07-18
 **Owner:** Sina
-**Supersedes:** `ops/plans/enrollment-and-accounts.md` as the active build plan (all of its phases shipped and merged by 2026-06-07). That document remains the reference for the enrollment/auth architecture it built.
+**Supersedes:** `ops/archive/plans/enrollment-and-accounts.md` as the active build plan (all of its phases shipped and merged by 2026-06-07). That document remains the reference for the enrollment/auth architecture it built.
 
 This is the master spec for pivoting tennisbootcamp.ca from an open-enrollment funnel to an **assessment-first funnel**:
 
@@ -11,7 +11,7 @@ This is the master spec for pivoting tennisbootcamp.ca from an open-enrollment f
 
 Why this shape: self-reported levels are unreliable and one mis-rated player degrades a whole group, so the coach-assigned level becomes the placement source of truth; the assessment is also the low-friction entry product being marketed; and structured availability data turns schedule coordination (the owner's biggest operational pain) from phone tag into a query.
 
-It is **phased**. Build one phase per PR, in order. Each phase must pass CI (lint + typecheck) and must not break the intake pipeline. Do not start a later phase before the earlier one is merged and verified. Run each phase via `npm run agent:run -- "Execute Phase N of ops/plans/assessment-restructure.md"` or an interactive Claude Code session.
+It is **phased**. Build one phase per PR, in order. Each phase must pass CI (lint + typecheck) and must not break the intake pipeline. Do not start a later phase before the earlier one is merged and verified. Run each phase via an interactive Claude Code session.
 
 ---
 

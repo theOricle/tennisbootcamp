@@ -8,8 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node src/scripts/run-tests.mjs",
-    "check:overflow": "npx tsx src/scripts/check-overflow.ts",
-    "agent:run": "node ops/controller/run-task.mjs"
+    "check:overflow": "npx tsx src/scripts/check-overflow.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.10.3",
