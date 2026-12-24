@@ -1,32 +1,83 @@
 // Whether two names are the same child, typed two ways (backlog #129).
 //
-// Pure: no imports, so the seat rules (src/lib/seatHolds.ts), the paid-seat
-// rules (src/lib/paidSeats.ts) and the sign-up gate (src/lib/enrollGate.ts)
-// all read the one rule. Migration 0019's public.same_child_name() is the
-// same rule in SQL, and src/scripts/test-seat-claim-by-child-sql.ts holds
-// the two to the same answers on the same names.
+// The seat rules (src/lib/seatHolds.ts), the paid-seat rules
+// (src/lib/paidSeats.ts) and the sign-up gate (src/lib/enrollGate.ts) all
+// read the one rule. Migration 0019's public.same_child_name() is the same
+// rule in SQL.
+//
+// One definition for both (backlog #133). What is part of a name, and which
+// small letter a capital is, come from src/lib/childNameTable.ts, which 0019
+// carries too: neither side asks its own engine what a letter is or which
+// small letter a capital has. Each side does still ask its engine to take a
+// name apart and put Hangul back together (normalize(): NFKD, NFC), so a
+// character newer than an engine's Unicode is left whole there. A letter
+// is one character (a code point), on both sides. Hangul is put back
+// together, so a Korean name is compared syllable by syllable: two names one
+// jamo apart ("지민", "지빈") are two children.
+// src/scripts/test-child-name-one-rule.ts runs the two on the same names.
 
-/** A name as its words: accents, case and punctuation aside. */
-function nameWords(name: string | null | undefined): string[] {
-  return (name ?? "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    // Marks stay: in many scripts a vowel is a combining mark, and two names
-    // that differ by one are two children. (Latin accents went above.)
-    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
-    .trim()
-    .split(" ")
-    .filter(Boolean);
+import { nameCharRanges, nameSmallLetters } from "./childNameTable";
+
+// A name's exact key is written in small letters by its own module,
+// src/lib/nameSmallLetters.ts: the sign-up page's forms read that one in
+// the browser, and none of this file comes with it.
+const SMALL = nameSmallLetters();
+
+const NOT_NAME = new RegExp(
+  `[^${nameCharRanges()
+    .map(([first, last]) => `\\u{${first.toString(16)}}-\\u{${last.toString(16)}}`)
+    .join("")}]+`,
+  "gu"
+);
+/**
+ * A Hangul syllable or a Han character: a whole part of a name, and never an
+ * initial. Han is the ideograph blocks, U+3400-4DBF, U+4E00-9FFF,
+ * U+F900-FAFF and U+20000-3FFFF. 0019 has the same ranges.
+ */
+function neverAnInitial(letter: string): boolean {
+  const c = letter.codePointAt(0) ?? 0;
+  return (
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0x3400 && c <= 0x4dbf) ||
+    (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0x20000 && c <= 0x3ffff)
+  );
 }
 
+/** A name as its words, each word as its letters: accents, case and punctuation aside. */
+function nameWords(name: string | null | undefined): string[][] {
+  const plain = Array.from(
+    (name ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""),
+    (letter) => SMALL.get(letter) ?? letter
+  ).join("");
+  return (
+    plain
+      // Marks stay: in many scripts a vowel is a combining mark, and two names
+      // that differ by one are two children. (Latin accents went above.)
+      .replace(NOT_NAME, " ")
+      // Hangul back into syllables: taken apart, a syllable is two or three
+      // jamo, and a name one jamo apart would pass for a letter put right.
+      .replace(/[\u1100-\u11ff]+/g, (jamo) => jamo.normalize("NFC"))
+      .trim()
+      .split(" ")
+      .filter(Boolean)
+      .map((word) => Array.from(word))
+  );
+}
+
+const sameWord = (a: string[], b: string[]) => a.length === b.length && a.every((letter, i) => letter === b[i]);
+
+/** Whether a word is the other's initial: one letter, the other's first. */
+const initialOf = (a: string[], b: string[]) => a.length === 1 && b[0] === a[0] && !neverAnInitial(a[0]);
+
 /** Two words one letter apart: one changed, added or dropped. */
-function oneLetterApart(a: string, b: string): boolean {
+function oneLetterApart(a: string[], b: string[]): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;
-  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
-  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+  if (a.length === b.length) return sameWord(a.slice(i + 1), b.slice(i + 1));
+  return a.length > b.length ? sameWord(a.slice(i + 1), b.slice(i)) : sameWord(a.slice(i), b.slice(i + 1));
 }
 
 /**
@@ -41,21 +92,24 @@ function oneLetterApart(a: string, b: string): boolean {
  * letters and up) one letter apart. A different first name is another
  * child, however alike the rest: a sibling is never taken for the invited
  * child. A first name alone is never enough when the name on file has more.
+ * A Hangul syllable is a whole letter and never an initial: "준" is not
+ * "준서" cut short. Nor is a Han character: "王 明" and "王 明华" are two
+ * children.
  */
 export function sameChildName(onFile: string | null | undefined, typed: string | null | undefined): boolean {
   const a = nameWords(onFile);
   const b = nameWords(typed);
   if (a.length === 0 || b.length === 0) return false;
-  if (a[0] !== b[0]) return false;
+  if (!sameWord(a[0], b[0])) return false;
   const [short, long] = a.length <= b.length ? [a.slice(1), b.slice(1)] : [b.slice(1), a.slice(1)];
   if (short.length === 0) return long.length === 0;
   const left = [...long];
   return short.every((word) => {
     const at = left.findIndex(
       (other) =>
-        other === word ||
-        (word.length === 1 && other.startsWith(word)) ||
-        (other.length === 1 && word.startsWith(other)) ||
+        sameWord(other, word) ||
+        initialOf(word, other) ||
+        initialOf(other, word) ||
         (word.length >= 4 && other.length >= 4 && oneLetterApart(word, other))
     );
     if (at < 0) return false;

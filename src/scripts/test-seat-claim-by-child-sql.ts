@@ -17,12 +17,21 @@
 // answer on every one; and a family with no link who edited the invited
 // child's name still gets her last seat, as 0016 gave it.
 //
+// A name's exact key (fix round 133a): 0019 writes it in the small letters
+// the site writes it in, not in the database's own lower(). A seat held
+// for a typed name goes to that name in capitals too, and a paid player is
+// one seat, with a dotted capital I, a sharp s or a Greek final sigma in it.
+//
+// A name's spaces (fix round 133b): 0019 reads them by the site's list, not
+// by the database's own. The same holds with a no-break space, a figure
+// space, a narrow no-break space, an ideographic space or U+FEFF in a name.
+//
 //   npx tsx src/scripts/test-seat-claim-by-child-sql.ts
 
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { planSeatClaim, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
+import { planSeatClaim, seatKey, type OpenInvitation, type SeatClaim, type SeatHold } from "../lib/seatHolds";
 import { sameChildName } from "../lib/childName";
 import { npmTestRuns } from "./run-tests.mjs";
 
@@ -334,31 +343,47 @@ async function main() {
         v.keeps_a_childs_spot === true &&
         v.takes_an_edited_name === true &&
         v.counts_each_paid_row === true &&
+        v.keys_in_table_letters === true &&
+        v.keys_in_listed_spaces === true &&
         v.claim_security_definer === true &&
         v.anon_can_claim === false &&
         v.authenticated_can_claim === false &&
         v.service_role_can_claim === true &&
         v.same_child_function === true &&
         v.same_child_rule === true &&
+        v.exact_name_function === true &&
+        v.exact_name_key === true &&
+        v.plain_spaces_function === true &&
+        v.exact_name_spaces === true &&
         v.anon_can_compare === false &&
         v.authenticated_can_compare === false &&
         v.service_role_can_compare === true &&
-        Object.keys(v).length === 13,
+        v.anon_can_key === false &&
+        v.authenticated_can_key === false &&
+        v.service_role_can_key === true &&
+        v.anon_can_space === false &&
+        v.authenticated_can_space === false &&
+        v.service_role_can_space === true &&
+        Object.keys(v).length === 25,
       v
     );
     const body = file.split("-- verify:")[0].replace(/^\s*--.*$/gm, "");
     check(
-      "it replaces the claim function and adds the name rule, and nothing else: no table, column, index or policy",
+      "it replaces the claim function and adds the name rule, a name's small letters and a name's spaces, and nothing else: no table, column, index or policy",
       !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate|insert\s+into|update\s+public|delete\s+from)/i.test(
         body.split("create or replace function public.claim_seat_holds")[0]
       ) &&
         !/\b(create\s+table|alter\s+table|create\s+(unique\s+)?index|drop\s|create\s+policy|truncate)/i.test(body) &&
-        (body.match(/create or replace function/gi) ?? []).length === 2 &&
-        (body.match(/create or replace function public\.(claim_seat_holds|same_child_name)\(/gi) ?? []).length === 2,
+        (body.match(/create or replace function/gi) ?? []).length === 4 &&
+        (body.match(/create or replace function public\.(claim_seat_holds|same_child_name|name_small_letters|name_plain_spaces)\(/gi) ?? []).length === 4,
       null
     );
     const [{ n: helpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'same_child_name'");
     check("…one name rule, not a second beside it", Number(helpers) === 1, helpers);
+    const [{ n: keyHelpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'name_small_letters'");
+    check("…and one function for a name's small letters", Number(keyHelpers) === 1, keyHelpers);
+    const [{ n: spaceHelpers }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'name_plain_spaces'");
+    check("…and one for a name's spaces", Number(spaceHelpers) === 1, spaceHelpers);
     const [{ n }] = await rows<{ n: number }>("select count(*)::int as n from pg_proc where proname = 'claim_seat_holds'");
     check("…and leaves one claim function, not a second beside it", Number(n) === 1, n);
   }
@@ -418,6 +443,102 @@ async function main() {
       `select has_function_privilege('anon', 'public.same_child_name(text, text)', 'execute') as anon,
               has_function_privilege('authenticated', 'public.same_child_name(text, text)', 'execute') as authed,
               has_function_privilege('service_role', 'public.same_child_name(text, text)', 'execute') as server`
+    );
+    check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
+  }
+
+  console.log("\nA name's exact key: the database writes it as the site does (0019)");
+  {
+    // The site's key for the typed name, put to a seat held for the same
+    // name in capitals. The database's own lower() wrote another key for
+    // each of these, and the family was told the seat was held.
+    const typedTwoWays: [string, string, string][] = [
+      ["a dotted capital I", "İPEK IŞIK", "İpek Işik"],
+      ["a capital sharp s", "ANNA STRAẞE", "Anna Straße"],
+      ["a Greek final sigma", "ΝΙΚΟΣ ΠΑΠΠΑΣ", "Νικος Παππας"],
+      ["an accent on a capital", "ÉMILE ROUX", "Émile Roux"],
+    ];
+    for (const [why, onSeat, typed] of typedTwoWays) {
+      await reset([{ id: I_TYPED, email: MUM, player_name: onSeat }]);
+      const own = await claim({ email: MUM, seatKeys: [seatKey({ name: typed })], capacity: 1 }, "0019");
+      check(`a seat held for a typed name with ${why} goes to that name, typed in small letters`, own.held === true && own.agrees, { onSeat, typed, key: seatKey({ name: typed }), own });
+      await reset([{ id: I_TYPED, email: MUM, player_name: typed }]);
+      const back = await claim({ email: MUM, seatKeys: [seatKey({ name: onSeat })], capacity: 1 }, "0019");
+      check("…and the other way round", back.held === true && back.agrees, { key: seatKey({ name: onSeat }), back });
+    }
+    await reset([{ id: I_TYPED, email: MUM, player_name: "İpek Işık" }]);
+    const other = await claim({ email: MUM, seatKeys: [seatKey({ name: "Ipek Isik" })], capacity: 1 }, "0019");
+    check("…a typed name's seat is still that exact name's: without the dots it is another name", other.held === false && other.by === "invite" && other.agrees, other);
+    // A paid player is one seat: the paid invitation and the paid sign-up
+    // row carry the one name, in capitals and in small letters.
+    for (const [why, onSeat, typed] of typedTwoWays) {
+      await reset();
+      await db.exec(
+        `insert into public.cohort_invites (id, cohort_id, email, status, expires_at, player_name, payment_method)
+           values (${lit(uuid(120))}, ${lit(C)}, ${lit(OTHER)}, 'paid', '2099-01-01T00:00:00Z', ${lit(onSeat)}, 'etransfer');
+         insert into public.enrollments (cohort_id, contact_email, participant_name, status) values (${lit(C)}, ${lit(OTHER)}, ${lit(typed)}, 'paid');`
+      );
+      const next = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 2 }, "0019");
+      check(`a paid player with ${why} in the name is one seat, not two: the next family gets the other`, next.held === true, next);
+      const full = await claim({ email: GRAN, seatKeys: ["n:zed"], capacity: 2 }, "0019");
+      check("…and the group is then full", full.held === false && full.by === "payment", full);
+    }
+    const [may] = await rows<{ anon: boolean; authed: boolean; server: boolean }>(
+      `select has_function_privilege('anon', 'public.name_small_letters(text)', 'execute') as anon,
+              has_function_privilege('authenticated', 'public.name_small_letters(text)', 'execute') as authed,
+              has_function_privilege('service_role', 'public.name_small_letters(text)', 'execute') as server`
+    );
+    check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
+  }
+
+  console.log("\nA name's spaces: the database reads them as the site does (0019)");
+  {
+    // The site's key for the name typed with a plain space, put to a seat
+    // held for the same name with another space in it. The database's own
+    // \\s and trim() did not know these, wrote another key, and the family
+    // was told the seat was held.
+    const spacedTwoWays: [string, string, string][] = [
+      ["a no-break space (U+00A0)", "Ava\u00a0Marie", "Ava Marie"],
+      ["a figure space (U+2007)", "Ava\u2007Marie", "Ava Marie"],
+      ["a narrow no-break space (U+202F)", "Ava\u202fMarie", "Ava Marie"],
+      ["an ideographic space (U+3000)", "\u7530\u4e2d\u3000\u82b1\u5b50", "\u7530\u4e2d \u82b1\u5b50"],
+      ["U+FEFF", "Ava\ufeffMarie", "ava marie"],
+      ["a no-break space at its end and two inside", "Ava\u00a0\u00a0Marie\u00a0", "Ava Marie"],
+    ];
+    for (const [why, onSeat, typed] of spacedTwoWays) {
+      await reset([{ id: I_TYPED, email: MUM, player_name: onSeat }]);
+      const own = await claim({ email: MUM, seatKeys: [seatKey({ name: typed })], capacity: 1 }, "0019");
+      check(`a seat held for a typed name with ${why} goes to that name, typed with a plain space`, own.held === true && own.agrees, { onSeat, typed, key: seatKey({ name: typed }), own });
+      await reset([{ id: I_TYPED, email: MUM, player_name: typed }]);
+      const back = await claim({ email: MUM, seatKeys: [seatKey({ name: onSeat })], capacity: 1 }, "0019");
+      check("…and the other way round", back.held === true && back.agrees, { key: seatKey({ name: onSeat }), back });
+    }
+    await reset([{ id: I_TYPED, email: MUM, player_name: "Ava\u00a0Marie" }]);
+    const other = await claim({ email: MUM, seatKeys: [seatKey({ name: "AvaMarie" })], capacity: 1 }, "0019");
+    check("…a typed name's seat is still that exact name's: with no space at all it is another name", other.held === false && other.by === "invite" && other.agrees, other);
+    // An invitation sent to the email alone names nobody, whatever spaces
+    // stand in its name: any player of the family may take it.
+    await reset([{ id: I_OPEN, email: MUM, player_name: "\u00a0\u3000\ufeff" }]);
+    const anyone = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 1 }, "0019");
+    check("an invitation whose name is spaces alone names nobody, as an empty one does", anyone.held === true && anyone.agrees, anyone);
+    // A paid player is one seat: the paid invitation and the paid sign-up
+    // row carry the one name, one with the other space in it.
+    for (const [why, onSeat, typed] of spacedTwoWays) {
+      await reset();
+      await db.exec(
+        `insert into public.cohort_invites (id, cohort_id, email, status, expires_at, player_name, payment_method)
+           values (${lit(uuid(120))}, ${lit(C)}, ${lit(OTHER)}, 'paid', '2099-01-01T00:00:00Z', ${lit(onSeat)}, 'etransfer');
+         insert into public.enrollments (cohort_id, contact_email, participant_name, status) values (${lit(C)}, ${lit(OTHER)}, ${lit(typed)}, 'paid');`
+      );
+      const next = await claim({ email: MUM, seatKeys: ["n:ben reyes"], capacity: 2 }, "0019");
+      check(`a paid player with ${why} in the name is one seat, not two: the next family gets the other`, next.held === true, next);
+      const full = await claim({ email: GRAN, seatKeys: ["n:zed"], capacity: 2 }, "0019");
+      check("…and the group is then full", full.held === false && full.by === "payment", full);
+    }
+    const [may] = await rows<{ anon: boolean; authed: boolean; server: boolean }>(
+      `select has_function_privilege('anon', 'public.name_plain_spaces(text)', 'execute') as anon,
+              has_function_privilege('authenticated', 'public.name_plain_spaces(text)', 'execute') as authed,
+              has_function_privilege('service_role', 'public.name_plain_spaces(text)', 'execute') as server`
     );
     check("only the server may call it", may.anon === false && may.authed === false && may.server === true, may);
   }
