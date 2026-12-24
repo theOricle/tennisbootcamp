@@ -1519,18 +1519,19 @@ export async function adminMarkInvitePaid(
  * words are no longer true, is closed. If the assessment is marked unpaid or
  * refunded again, the next count puts both back (planWithdrawnLines).
  *
- * The lines are worked out again until a pass changes nothing, three passes
- * at most (fix round 132c). Two presses at the same moment each read the
- * records and then write, so the one that read first can write last, from
- * what is no longer so. Reading again after its own writes, it sees what the
- * other press did and puts it right.
+ * The lines are worked out again until a pass changes nothing, eight passes
+ * at most (fix round 132c; it was three until 132d, and three were not
+ * always enough). Two presses at the same moment each read the records and
+ * then write, so the one that read first can write last, from what is no
+ * longer so. Reading again after its own writes, it sees what the other
+ * press did and puts it right.
  *
  * Each line names the seat paid first, with its cohort and its player when
  * they are not the line's own. Nothing is charged, refunded or reserved: the
  * coach decides. Until migration 0018 runs no row names its $20, so there is
  * nothing to count and no line. Never throws.
  */
-const CREDIT_LINE_PASSES = 3;
+const CREDIT_LINE_PASSES = 8;
 
 async function syncCreditTwiceLines(bookingId: string, marked?: InviteRef & { cohort_id: string }): Promise<void> {
   try {
@@ -1595,12 +1596,15 @@ async function syncCreditTwiceLinesOnce(bookingId: string, marked?: InviteRef & 
   });
   const plan = planCreditTwiceLines({ bookingId, extraSeats: seats?.extraInviteIds ?? [], lines });
 
-  // Each write lands only while the line is as it was read (patchPaymentFlag).
+  // Each write lands only while the line is as it was read (patchPaymentFlag),
+  // open or closed included (fix round 132d): a set-aside worked out from a
+  // closed line, written after another press opened that line again, left
+  // it open with the mark on it, on a seat that was not paid.
   for (const line of plan.setAside) {
     await patchPaymentFlag(
       line.id,
       { detail: creditLineDetailSetAside(line.detail), ...(line.open ? { open: false } : {}) },
-      { detail: line.detail }
+      { open: line.open, detail: line.detail }
     );
   }
   for (const line of gone.close) {
@@ -1680,6 +1684,14 @@ async function syncCreditTwiceLinesOnce(bookingId: string, marked?: InviteRef & 
  * again, whatever its state before. It is closed too once the assessment is
  * paid for again (syncCreditTwiceLines): its words are then no longer true. Nothing is charged, refunded or marked
  * used: the coach decides. Never throws.
+ *
+ * The line is written, or opened again, only while the seat's row still
+ * reads paid, read again just before (fix round 132d). A mark taken back in
+ * the same moment, from another tab, had already closed the seat's lines:
+ * the line written after it stayed open on a seat that was not paid. A line
+ * opened again is written only while it is as it was read. The row is read
+ * once more after the write: a mark taken back between the read and the
+ * write found no line to close, so the line is closed and set aside here.
  */
 async function flagCreditWithdrawn(cohortId: string, invite: InviteRef, bookingId: string): Promise<void> {
   try {
@@ -1688,6 +1700,7 @@ async function flagCreditWithdrawn(cohortId: string, invite: InviteRef, bookingI
       ((invite.participant_id ? (await getParticipant(invite.participant_id).catch(() => null))?.full_name : null) ??
         seatNameOf(invite) ??
         "").trim();
+    if (!(await seatReadsPaid(invite.id))) return;
     const written = await recordPaymentFlag({
       kind: CREDIT_WITHDRAWN_KIND,
       ref,
@@ -1695,13 +1708,31 @@ async function flagCreditWithdrawn(cohortId: string, invite: InviteRef, bookingI
       email: invite.email,
       playerName: player || null,
     });
-    if (written !== false) return;
+    if (written === null) return;
+    if (written === false) {
+      for (const line of await listPaymentFlagsByRef([CREDIT_WITHDRAWN_KIND], ref)) {
+        if (!line.resolved_at && !line.detail) continue;
+        if (!(await seatReadsPaid(invite.id))) return;
+        await patchPaymentFlag(line.id, { open: true, detail: null }, { open: !line.resolved_at, detail: line.detail ?? null });
+      }
+    }
+    if ((await seatReadsPaid(invite.id)) !== false) return;
     for (const line of await listPaymentFlagsByRef([CREDIT_WITHDRAWN_KIND], ref)) {
-      if (line.resolved_at || line.detail) await patchPaymentFlag(line.id, { open: true, detail: null });
+      await patchPaymentFlag(line.id, { open: false, detail: creditWithdrawnDetail("setAside") });
     }
   } catch (err) {
     console.error("A withdrawn $20 on a paid agreement was not noted (non-blocking):", err instanceof Error ? err.name : typeof err);
   }
+}
+
+/**
+ * Whether a seat's row reads paid at this moment. Null when the row cannot
+ * be read: no line is then written on a guess, and none is closed on one.
+ */
+async function seatReadsPaid(inviteId: string): Promise<boolean | null> {
+  const { data, error } = await createServiceClient().from("cohort_invites").select("*").eq("id", inviteId).maybeSingle();
+  if (error) return null;
+  return (data as InviteRow | null)?.status === "paid";
 }
 
 /**
@@ -1723,8 +1754,10 @@ async function closeLinesOfUnpaidSeat(invite: InviteRef): Promise<void> {
       const name = creditLineOf(line.ref);
       if (line.kind === CREDIT_WITHDRAWN_KIND) {
         // Closed and set aside: the seat is no paid seat of that $20 now,
-        // and the others of it are counted again without it.
-        await patchPaymentFlag(line.id, { detail: creditWithdrawnDetail("setAside"), ...(line.resolved_at ? {} : { open: false }) });
+        // and the others of it are counted again without it. Closed in the
+        // same write whatever was read (fix round 132d): a line read closed
+        // and opened since would keep the mark and stay open.
+        await patchPaymentFlag(line.id, { open: false, detail: creditWithdrawnDetail("setAside") });
         if (name) bookings.add(name.bookingId);
         continue;
       }

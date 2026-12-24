@@ -299,6 +299,11 @@ export type CreditTwiceLine = Pick<PaymentFlag, "id" | "ref" | "detail" | "resol
  *
  * A line the coach closed while its seat stayed a paid seat after the first
  * is left closed. Nothing is deleted.
+ *
+ * A line already set aside is left alone only while it is closed (fix round
+ * 132d). One that carries the mark and reads open is closed again: before,
+ * it was passed over on every count, and stayed open on a seat that was not
+ * paid.
  */
 export function planCreditTwiceLines(input: {
   bookingId: string;
@@ -325,7 +330,7 @@ export function planCreditTwiceLines(input: {
     else if (!line.resolved_at) plan.refresh.push({ id: line.id, inviteId, detail: line.detail ?? null });
   }
   for (const [inviteId, line] of bySeat) {
-    if (extra.has(inviteId) || creditLineSetAside(line.detail)) continue;
+    if (extra.has(inviteId) || (creditLineSetAside(line.detail) && line.resolved_at)) continue;
     plan.setAside.push({ id: line.id, open: !line.resolved_at, detail: line.detail ?? null });
   }
   return plan;
