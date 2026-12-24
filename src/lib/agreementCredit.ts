@@ -28,6 +28,18 @@
 //   - An invitation with no sign-up yet has no agreement: it is weighed from
 //     what the others leave, earliest first, as before.
 //
+// That is the rule for a new quote, and for which payment uses the $20. The
+// amount a recorded sign-up is shown and receipted is simpler (backlog #132):
+// it is always what its own written agreement states (agreementBooking). When
+// the rule above finds no $20 for it today, because a brother's or sister's
+// pending sign-up has it or another payment has used it, the agreement's $20
+// still comes off. The $20 is then honoured a second time, and the coach is
+// told once for each paid seat after the first (honouredSeats), and decides.
+// Before, such a receipt read the full price against an agreement that said
+// $20 off. The same holds when that $20 was withdrawn since (its assessment
+// marked unpaid or refunded): the family was told the amount in writing, so
+// it stands, nothing is marked used, and the coach gets a line of its own.
+//
 // Every child is weighed in one order, so no two are ever shown the same
 // $20. Pure: the reads are in src/lib/cohortActions.ts (inviteCredit), and
 // they fail closed: a read that fails is an error there, never a guess.
@@ -193,4 +205,75 @@ export function creditForInvite(input: {
     else taken.add(credit.bookingId);
   }
   return null;
+}
+
+
+/**
+ * The $20 a recorded sign-up's own written agreement took off, or null: the
+ * one the hold that carries its agreement names (backlog #132). Null for an
+ * invitation with no sign-up recorded, which has no agreement, and for an
+ * agreement at the full price. Whether the sign-up is pending, lapsed or
+ * released makes no difference: the agreement said what it said.
+ */
+export function agreementBooking(
+  row: Pick<CreditRow, "id" | "recorded">,
+  /** The holds tied to the row, oldest first. */
+  holds: readonly CreditHold[],
+  now: Date
+): string | null {
+  if (!row.recorded) return null;
+  return (agreementHoldOf(row.id, holds, now)?.hold.credit_booking_id ?? "").trim() || null;
+}
+
+/** A paid invitation, as honouredSeats reads it. */
+export type PaidCreditRow = {
+  id: string;
+  paidAt: string | null;
+  /** The $20 the row itself says its amount took off (migration 0018), or none. */
+  creditBookingId: string | null;
+};
+
+/**
+ * The paid seats whose amount took one $20 off (backlog #132): the one paid
+ * first, then each one after it in the order they were paid. Null when no
+ * paid seat names it. Each seat after the first is one more time the $20 was
+ * honoured, and has its own line for the coach.
+ *
+ * It is worked out from the whole paid set every time, never from a count
+ * taken at one mark. Before, a line was named by that count: two marks made
+ * in the same moment after a first one read the same count and left one line
+ * for two seats, and a seat marked after another's mark was taken back read
+ * the count the earlier line already had, and got none.
+ *
+ * It is read from each paid row's own record of its $20 and nothing else. A
+ * paid hold keeps the $20 it had reserved whatever its payment came to, so a
+ * hold is no proof that a payment used one. A seat receipted its agreement's
+ * amount after its $20 was withdrawn names none: the caller counts it only
+ * once that $20 stands again (planWithdrawnLines, src/lib/paymentFlags.ts).
+ * Seats paid in the same millisecond are ordered by their ids: the same
+ * answer on every read.
+ *
+ * A paid seat with no time of payment comes last (fix round 132c). A mark
+ * that is half written reads so: paid, its time not yet on the row. Before,
+ * such a seat was sorted first, so a count made in that moment took the seat
+ * in the middle of its mark for the one paid first, and gave the line to the
+ * seat that really was.
+ */
+export function honouredSeats(input: {
+  bookingId: string;
+  paid: readonly PaidCreditRow[];
+}): { firstInviteId: string; extraInviteIds: string[] } | null {
+  const booking = input.bookingId.trim();
+  if (!booking) return null;
+  const when = (row: PaidCreditRow) => {
+    const time = row.paidAt ? Date.parse(row.paidAt) : NaN;
+    return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+  };
+  const byTime = (a: PaidCreditRow, b: PaidCreditRow) => (when(a) === when(b) ? 0 : when(a) < when(b) ? -1 : 1);
+  const seats = input.paid
+    .filter((row) => (row.creditBookingId ?? "").trim() === booking)
+    .sort((a, b) => byTime(a, b) || a.id.localeCompare(b.id))
+    .map((row) => row.id);
+  const [first, ...extra] = [...new Set(seats)];
+  return first ? { firstInviteId: first, extraInviteIds: extra } : null;
 }

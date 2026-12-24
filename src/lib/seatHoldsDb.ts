@@ -447,6 +447,22 @@ export function markInviteHoldPaid(inviteId: string): Promise<void> {
 }
 
 /**
+ * An invitation with no sign-up recorded was marked paid at the full price
+ * (backlog #132): a hold a request left tied to it keeps no $20. Such a
+ * request was never finished, so no agreement stated that $20, and the
+ * payment did not use it. Before, the hold went on naming it, and once the
+ * mark had made the row read as an e-transfer sign-up, the hold read as an
+ * agreement that took $20 off.
+ */
+export function clearInviteHoldCredit(inviteId: string): Promise<void> {
+  return updateHolds(
+    "Invite hold credit clear",
+    { credit_booking_id: null },
+    { inviteId, from: ["paid", "held", "released"] }
+  );
+}
+
+/**
  * The coach released an e-transfer spot early: its hold counts for nobody
  * from now, and its time ends now too, so a transfer marked paid later is
  * read as paid after the hold's time (agreementHoldOf).

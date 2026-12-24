@@ -572,7 +572,7 @@ sections.push(function point2() {
     // reach), then for this one.
     check("the invite email, the amount due, the amount told and mark-paid all ask the rule", (actions.match(/await inviteCredit\(/g) ?? []).length === 4 && (actions.match(/await etransferSeatCredit\(/g) ?? []).length === 3 && actions.includes("return inviteCredit(invite, {") && (actions.match(/return creditForInvite\(\{/g) ?? []).length === 1 && (actions.match(/creditForInvite\(/g) ?? []).length === 1 && !/creditsForSeats\(|decideCredits\(/.test(actions));
     check("…by the invite row's own account and player", actions.includes("const accountId = invite.user_id ?? null;\n  const own = opts.participantId ?? invite.participant_id ?? null;") && actions.includes("participantId: params.participantId ?? null,"));
-    check("…and mark-paid by the same invite", actions.includes("seatCredit = await inviteCredit(invite);") && actions.includes("settleEtransferEnrollment(cohortId, invite, seatCredit)"));
+    check("…and mark-paid by the same invite", actions.includes("seatCredit = await inviteCredit(invite);") && actions.includes("settleEtransferEnrollment(cohortId, invite, seatCredit"));
     const page = read("src/app/enroll/[cohortId]/page.tsx");
     check("the sign-up page reads the same rule", page.includes("accountCreditView({") && page.includes("await creditsForSeats({") && !/findUnusedCredit|listUnusedCreditsForAccount/.test(page));
     const dash = read("src/app/dashboard/page.tsx");
@@ -1117,7 +1117,10 @@ sections.push(async function point6() {
   console.log("6. Source — the note is written with the flip, and the reversal asks before it releases");
   {
     const actions = read("src/lib/cohortActions.ts");
-    check("the session goes into the note in the same guarded statement as the flip", actions.includes("? { status, payment_note: cardPaidNote(cardSessionId, target.payment_note) }") && /const flip = \(patch: Record<string, unknown>\) =>\s*supabase\s*\.from\("cohort_invites"\)\s*\.update\(patch\)\s*\.eq\("id", target\.id\)\s*\.in\("status", PAYABLE_STATUSES\)/.test(actions));
+    // Changed on purpose (#132, fix round 132c): the flip now carries the
+    // payment's details too, so the session's note is spread into it last,
+    // and into the flip a database without migration 0006 falls back to.
+    check("the session goes into the note in the same guarded statement as the flip", actions.includes("const session = cardSessionId ? { payment_note: cardPaidNote(cardSessionId, target.payment_note) } : {};") && actions.includes("await flip({ status, ...details, ...session })") && actions.includes("await flip({ status, ...session })") && /const flip = \(patch: Record<string, unknown>\) =>\s*supabase\s*\.from\("cohort_invites"\)\s*\.update\(patch\)\s*\.eq\("id", target\.id\)\s*\.in\("status", PAYABLE_STATUSES\)/.test(actions));
     check("an already-paid invite is reported as a second payment only when it is not this payment's own", (actions.match(/paidInviteHit\((target|paid)\.payment_note, cardSessionId\) === "duplicate"/g) ?? []).length, 2);
     check("…and never one found by the email alone", actions.includes("paid &&\n      participantId &&\n      cardSessionId &&"));
     const flag = actions.slice(actions.indexOf("export async function flagDuplicatePayment("));

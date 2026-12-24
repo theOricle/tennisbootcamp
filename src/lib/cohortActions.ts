@@ -30,9 +30,17 @@ import {
   loadCreditBookingsOrThrow,
   markCreditApplied,
   readCreditState,
+  assessmentStands,
   type SeatCredit,
 } from "@/lib/assessmentCredit";
-import { CreditRecordsUnavailable, creditForInvite, type CreditRow } from "@/lib/agreementCredit";
+import {
+  CreditRecordsUnavailable,
+  agreementBooking,
+  creditForInvite,
+  honouredSeats,
+  type CreditRow,
+  type PaidCreditRow,
+} from "@/lib/agreementCredit";
 import { ETRANSFER_AMOUNT_CHANGED_ERROR } from "@/lib/agreementLines";
 import {
   inviteRowPlan,
@@ -46,6 +54,7 @@ import {
 } from "@/lib/paidSeats";
 import {
   countLiveSeatHolds,
+  clearInviteHoldCredit,
   markInviteHoldPaid,
   readHeldDetail,
   readAgreementHolds,
@@ -59,8 +68,26 @@ import {
 import { RELEASE_SPOT_REFUSAL, etransferHeldUntil, inviteRoomRefusal, seatKey } from "@/lib/seatHolds";
 import { fmtHoldDeadline } from "@/lib/dashboardState";
 import { normalizeParticipantName } from "@/lib/participantInput";
-import { openCreditFlagBooking, recordPaymentFlag, resolvePaymentFlags } from "@/lib/paymentFlagsDb";
-import type { CreditOtherUse } from "@/lib/paymentFlags";
+import {
+  listPaymentFlagsByRef,
+  openCreditFlagBooking,
+  patchPaymentFlag,
+  recordPaymentFlag,
+  resolvePaymentFlags,
+} from "@/lib/paymentFlagsDb";
+import {
+  CREDIT_QUOTED_TWICE_KIND,
+  CREDIT_WITHDRAWN_KIND,
+  creditLineDetailSetAside,
+  creditLineOf,
+  creditQuotedTwiceDetail,
+  creditQuotedTwiceRef,
+  creditWithdrawnDetail,
+  creditWithdrawnRef,
+  planWithdrawnLines,
+  planCreditTwiceLines,
+  type CreditOtherUse,
+} from "@/lib/paymentFlags";
 import { tierRangeForLevels } from "@/lib/tiers";
 import {
   emailFailureForLog,
@@ -533,7 +560,7 @@ export async function listInvitesForAccount(input: {
   }
   const cohortById = new Map(input.cohorts.map((c) => [c.id, c]));
   const rows = [...byId.values()].sort((a, b) => a.invited_at.localeCompare(b.invited_at));
-  return Promise.all(
+  const invites = await Promise.all(
     rows.map(async (row) => {
       const cohort = cohortById.get(row.cohort_id);
       const due =
@@ -547,6 +574,20 @@ export async function listInvitesForAccount(input: {
       };
     })
   );
+  // Each amount is its own agreement's (backlog #132). Two sign-ups that
+  // have both lapsed can each have the same $20 off by their agreements
+  // (backlog #129). The page counts a booking once when it adds a
+  // household's transfer up, and would add the second child's back at the
+  // full price, so the booking is named on the first of them only. The
+  // amounts stay as they are.
+  const named = new Set<string>();
+  return invites.map((invite) => {
+    const booking = invite.creditBookingId;
+    if (!booking) return invite;
+    if (named.has(booking)) return { ...invite, creditBookingId: null };
+    named.add(booking);
+    return invite;
+  });
 }
 
 export type InviteLookup =
@@ -834,8 +875,9 @@ export async function inviteIsForPlayer(
  * transition table lives in src/lib/paymentTransitions.ts.
  *
  * Payment details (payment_method / payment_note / paid_at, migration 0006)
- * are written in a second, best-effort update so the card path keeps working
- * on a database that hasn't run 0006 yet.
+ * are written in the same update as the flip (fix round 132c). Only on a
+ * database that hasn't run 0006 yet are they a second, best-effort update,
+ * so the card path keeps working there.
  */
 export async function markInvitePaidAndMaybeConfirm(params: {
   cohortId: string;
@@ -957,14 +999,21 @@ export async function markInvitePaidAndMaybeConfirm(params: {
           .maybeSingle();
       // A card payment's session goes into the note in the same statement as
       // the flip, so no delivery ever sees the invite paid without it.
-      let { data: flipped, error: flipError } = await flip(
-        cardSessionId
-          ? { status, payment_note: cardPaidNote(cardSessionId, target.payment_note) }
-          : { status }
-      );
-      if (flipError && cardSessionId && /payment_note/i.test(flipError.message)) {
-        // Migration 0006 hasn't been pasted yet — flip on the status alone.
-        ({ data: flipped, error: flipError } = await flip({ status }));
+      const session = cardSessionId ? { payment_note: cardPaidNote(cardSessionId, target.payment_note) } : {};
+      // The payment's details go in that statement too (fix round 132c), so
+      // no read ever finds the seat paid with no time of payment. Before,
+      // they were a second update, and a count of a $20's paid seats made
+      // between the two took this seat for the one paid first.
+      let detailsWritten = true;
+      let { data: flipped, error: flipError } = await flip({ status, ...details, ...session });
+      if (flipError && /payment_method|payment_note|paid_at/i.test(flipError.message ?? "")) {
+        // Migration 0006 hasn't been pasted yet: the flip on its own, as
+        // before, and the details after it, best-effort.
+        detailsWritten = false;
+        ({ data: flipped, error: flipError } = await flip({ status, ...session }));
+        if (flipError && cardSessionId && /payment_note/i.test(flipError.message)) {
+          ({ data: flipped, error: flipError } = await flip({ status }));
+        }
       }
       if (!flipped) {
         if (strict) {
@@ -974,15 +1023,17 @@ export async function markInvitePaidAndMaybeConfirm(params: {
         seatMarkedPaid = true;
         // The hold this seat waited on is a paid seat now (backlog #87).
         await markInviteHoldPaid(target.id);
-        const { error } = await supabase
-          .from("cohort_invites")
-          .update(details)
-          .eq("id", target.id);
-        if (error) {
-          console.warn(
-            "Invite payment details not recorded (run migration 0006?):",
-            error.message
-          );
+        if (!detailsWritten) {
+          const { error } = await supabase
+            .from("cohort_invites")
+            .update(details)
+            .eq("id", target.id);
+          if (error) {
+            console.warn(
+              "Invite payment details not recorded (run migration 0006?):",
+              error.message
+            );
+          }
         }
       }
     }
@@ -1071,7 +1122,12 @@ export async function flagDuplicatePayment(
 // minimum-to-run confirmation and its email behave exactly as after a card
 // payment. Card checkout stays available on every cohort.
 
-/** The invite's price after the assessment credit (for admin display). */
+/**
+ * The invite's price after the assessment credit, as the coach's screens
+ * show it. It is the amount "Mark paid" will state on the receipt and the
+ * amount the family's own pages show (backlog #132): one rule,
+ * inviteAmountDue.
+ */
 export async function inviteAmountDueCents(invite: CreditInvite, cohort: Cohort): Promise<number> {
   return (await inviteAmountDue(invite, cohort)).amountDueCents;
 }
@@ -1220,21 +1276,82 @@ async function inviteCredit(
 }
 
 /**
- * inviteAmountDueCents, plus the booking whose $20 it takes off (if any).
+ * What a recorded sign-up's own written agreement took off: the $20 it
+ * names, and whether that $20 has been withdrawn since.
+ */
+type AgreedCredit = SeatCredit & {
+  /**
+   * The assessment the $20 came from is now marked unpaid or refunded. The
+   * amount still stands; the $20 is not there to be marked used.
+   */
+  withdrawn: boolean;
+};
+
+/**
+ * The $20 a recorded sign-up's own written agreement took off, or null
+ * (backlog #132; agreementBooking, src/lib/agreementCredit.ts). It is asked
+ * only after inviteCredit answered none, by the amount a sign-up is shown
+ * (inviteAmountDue) and by the coach's "Mark paid". So a receipt, the
+ * coach's screen and the family's pages always read what that sign-up's
+ * agreement states, whoever has the $20 today.
+ *
+ * That holds for a $20 that was withdrawn since, too (fix round 132b): its
+ * assessment was marked unpaid or refunded after the family was told the
+ * amount in writing. The amount stands and `withdrawn` says so, so that the
+ * mark uses no $20 and the coach is told. Before, such a sign-up read the
+ * full price against its agreement, and which of two children that happened
+ * to could turn on the order their transfers were marked in.
+ *
+ * Never by a sign-up in progress: a new quote is inviteCredit's alone, so a
+ * $20 that is used, reserved or withdrawn is never quoted anew from here.
+ * Nothing is reserved or marked used here.
+ *
+ * It reads the holds tied to this invitation and the state of the $20 the
+ * agreement names. It fails closed, as inviteCredit does: a read that fails
+ * throws CreditRecordsUnavailable.
+ */
+async function ownAgreementCredit(invite: CreditInvite): Promise<AgreedCredit | null> {
+  // Only a sign-up that was recorded has an agreement: anything else is
+  // answered without a read.
+  if (!invite.id || invite.id === PROSPECTIVE_INVITE_ID || invite.payment_method !== "etransfer") return null;
+  const holds = await readAgreementHolds([invite.id]);
+  const booking = agreementBooking({ id: invite.id, recorded: true }, holds.tied, new Date());
+  if (!booking) return null;
+  return {
+    bookingId: booking,
+    creditCents: ASSESSMENT_CREDIT_CENTS,
+    withdrawn: (await readCreditState(booking)) === "gone",
+  };
+}
+
+/**
+ * The amount an invitation is shown, plus the booking whose $20 it takes
+ * off (if any). One rule for the coach's screens (inviteAmountDueCents), the
+ * family's own pages (listInvitesForAccount) and, by the same two steps,
+ * the receipt (adminMarkInvitePaid).
+ *
  * The credit is the one the invite row itself reaches: its player's own, else
- * one linked to its account but to no player (creditsForSeats) — the
+ * one linked to its account but to no player (creditsForSeats): the
  * participant and the account the coach's invite (or a signed-in session)
  * named, never one found by the invite's email (backlog #84).
- * recordEtransferIntent tells the player the same amount, and
- * settleEtransferEnrollment spends the same booking.
+ *
+ * When that rule finds none for a recorded sign-up whose own agreement took
+ * a $20 off, the agreement's amount stands (backlog #132, ownAgreementCredit),
+ * whether that $20 stands, is used or was withdrawn. No booking is named for
+ * it then: that $20 is somebody else's on today's records, or nobody's, and
+ * the family's page counts a booking once.
+ *
+ * A new quote never comes through here: the sign-up route reads inviteCredit
+ * (etransferSeatCredit), so this changes no amount a new agreement states.
  */
 export async function inviteAmountDue(
   invite: CreditInvite,
   cohort: Cohort
 ): Promise<{ amountDueCents: number; creditBookingId: string | null }> {
   const credit = await inviteCredit(invite);
+  const agreed = credit ? null : await ownAgreementCredit(invite);
   return {
-    amountDueCents: amountDueCents(cohort.priceCents, credit?.creditCents ?? 0),
+    amountDueCents: amountDueCents(cohort.priceCents, (credit ?? agreed)?.creditCents ?? 0),
     creditBookingId: credit?.bookingId ?? null,
   };
 }
@@ -1286,9 +1403,22 @@ export async function adminMarkInvitePaid(
   // written (backlog #127): the receipt states it and the settlement spends
   // it, so the two cannot differ. If the records cannot be read, nothing is
   // marked: an amount is never worked out on a guess.
+  // A recorded sign-up is marked at the amount its own agreement states
+  // (backlog #132): when today's rule finds it no $20, the agreement's still
+  // comes off, and the coach is told below if that $20 has now come off
+  // more than one paid seat.
+  // An agreement's $20 that was withdrawn since comes off the amount too,
+  // and is no seat credit: nothing is marked used, the row names no $20, and
+  // the coach is told below.
   let seatCredit: SeatCredit | null;
+  let withdrawnBooking: string | null = null;
   try {
     seatCredit = await inviteCredit(invite);
+    if (!seatCredit) {
+      const agreed = await ownAgreementCredit(invite);
+      if (agreed?.withdrawn) withdrawnBooking = agreed.bookingId;
+      else if (agreed) seatCredit = { bookingId: agreed.bookingId, creditCents: agreed.creditCents };
+    }
   } catch (err) {
     console.error("Mark paid refused, the credit records could not be read:", err instanceof Error ? err.name : typeof err);
     return { ok: false, error: MARK_PAID_RECORDS_ERROR };
@@ -1314,9 +1444,18 @@ export async function adminMarkInvitePaid(
     return result;
   }
 
-  const amountCents = cohortBefore ? amountDueCents(cohortBefore.priceCents, seatCredit?.creditCents ?? 0) : null;
+  // An invitation nobody recorded a sign-up on had no agreement. Paid at the
+  // full price, a hold that an unfinished request left on it keeps no $20:
+  // the mark makes the row read as an e-transfer sign-up from here on, and
+  // that hold would then read as an agreement that took $20 off.
+  if (!seatCredit && invite.payment_method !== "etransfer") await clearInviteHoldCredit(invite.id);
 
-  const settled = await settleEtransferEnrollment(cohortId, invite, seatCredit).catch((err) => {
+  // What came off the amount: the seat's $20, or the $20 its agreement took
+  // off and that was withdrawn since.
+  const offCents = seatCredit?.creditCents ?? (withdrawnBooking ? ASSESSMENT_CREDIT_CENTS : 0);
+  const amountCents = cohortBefore ? amountDueCents(cohortBefore.priceCents, offCents) : null;
+
+  const settled = await settleEtransferEnrollment(cohortId, invite, seatCredit, offCents).catch((err) => {
     console.error("E-transfer settlement bookkeeping failed (non-blocking):", err);
     return { creditNotRecorded: false };
   });
@@ -1330,6 +1469,8 @@ export async function adminMarkInvitePaid(
   // said on the coach's receipt line, with the step that records it (backlog
   // #108): logged only, it stayed spendable and nobody saw it.
   const credit = settled.creditNotRecorded ? { creditNotRecorded: true as const } : {};
+  if (seatCredit) await syncCreditTwiceLines(seatCredit.bookingId, { ...invite, cohort_id: cohortId });
+  if (withdrawnBooking) await flagCreditWithdrawn(cohortId, invite, withdrawnBooking);
 
   const cohortAfter = await getCohortById(cohortId);
   const decision = planPaymentReceipt({
@@ -1346,6 +1487,286 @@ export async function adminMarkInvitePaid(
 
   const receipt = await sendMarkPaidReceipt(invite, cohortAfter ?? cohortBefore ?? null, amountCents);
   return { ok: true, receipt, ...credit };
+}
+
+/**
+ * The coach's "Needs a look" lines for one $20 that has come off more than
+ * one paid seat (backlog #132): one line for each paid seat after the first,
+ * on that seat's cohort page. Asked after every mark that took a $20 off,
+ * however that $20 was found, and after every mark taken back. The paid
+ * seats are their own check, across the rows that name the booking
+ * (honouredSeats), so the lines do not depend on which rule set an amount,
+ * on who paid in time, or on which mark came first.
+ *
+ * The lines are worked out whole each time, from every paid seat and every
+ * line on record (planCreditTwiceLines): a seat with no line gets one, named
+ * by the $20 and the seat; a seat that is no longer a paid seat after the
+ * first has its line closed; one that becomes one again has it opened
+ * again. So two seats marked in the same moment have a line each (the
+ * database keeps one row for each name), and a seat marked after another's
+ * mark was taken back has its own. A line the coach closed stays closed
+ * while its seat stays where it is. Nothing is deleted.
+ *
+ * `marked` is the seat a mark has just paid. It counts as a paid seat of
+ * this $20 even when its row does not name it yet (the $20's "used" write
+ * failed, and "Record the $20" will name it), for as long as its row still
+ * reads paid.
+ *
+ * A seat paid at its agreement's amount on a $20 that was withdrawn names no
+ * $20 and has a line of its own (flagCreditWithdrawn). Once the assessment
+ * is paid for again, that seat did have this $20 off: it counts among the
+ * paid seats here, so the next seat gets its line, and its own line, whose
+ * words are no longer true, is closed. If the assessment is marked unpaid or
+ * refunded again, the next count puts both back (planWithdrawnLines).
+ *
+ * The lines are worked out again until a pass changes nothing, eight passes
+ * at most (fix round 132c; it was three until 132d, and three were not
+ * always enough). Two presses at the same moment each read the records and
+ * then write, so the one that read first can write last, from what is no
+ * longer so. Reading again after its own writes, it sees what the other
+ * press did and puts it right.
+ *
+ * Each line names the seat paid first, with its cohort and its player when
+ * they are not the line's own. Nothing is charged, refunded or reserved: the
+ * coach decides. Until migration 0018 runs no row names its $20, so there is
+ * nothing to count and no line. Never throws.
+ */
+const CREDIT_LINE_PASSES = 8;
+
+async function syncCreditTwiceLines(bookingId: string, marked?: InviteRef & { cohort_id: string }): Promise<void> {
+  try {
+    for (let pass = 0; pass < CREDIT_LINE_PASSES; pass++) {
+      if (!(await syncCreditTwiceLinesOnce(bookingId, marked))) return;
+    }
+  } catch (err) {
+    console.error("A $20 that came off two agreements was not noted (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/** One pass of syncCreditTwiceLines. True when it wrote something: the records are then read again. */
+async function syncCreditTwiceLinesOnce(bookingId: string, marked?: InviteRef & { cohort_id: string }): Promise<boolean> {
+  const supabase = createServiceClient();
+  // The lines are read first and the seats last, so that as little as can
+  // be happens between reading who is paid and writing what follows from it.
+  const goneLines = await listPaymentFlagsByRef([CREDIT_WITHDRAWN_KIND], `${bookingId}|%`);
+  const lines = await listPaymentFlagsByRef([CREDIT_QUOTED_TWICE_KIND], `${bookingId}|%`);
+  const stands = goneLines.length > 0 ? await assessmentStands(bookingId) : false;
+  const { data, error } = await supabase
+    .from("cohort_invites")
+    .select("*")
+    .eq("credit_booking_id", bookingId)
+    .eq("status", "paid");
+  if (error) {
+    if (!/credit_booking_id/i.test(error.message ?? "")) {
+      console.error("The paid seats of a $20 could not be read (non-blocking):", error.code ?? "unknown");
+    }
+    return false;
+  }
+  type Seat = Pick<InviteRow, "id" | "cohort_id" | "email" | "participant_id"> & {
+    player_name?: string | null;
+    paid_at?: string | null;
+  };
+  const paid: Seat[] = [...((data as InviteRow[] | null) ?? [])];
+  if (marked && !paid.some((row) => row.id === marked.id)) {
+    // Only while its row still reads paid: a mark taken back in the same
+    // moment is no paid seat, whatever this mark saw.
+    const { data: now } = await supabase.from("cohort_invites").select("*").eq("id", marked.id).maybeSingle();
+    const row = now as InviteRow | null;
+    if (row?.status === "paid") paid.push({ ...marked, paid_at: row.paid_at ?? new Date().toISOString() });
+  }
+  // The seats paid on this $20 while it was withdrawn, by their own lines.
+  let gone: ReturnType<typeof planWithdrawnLines> = { counted: [], close: [], reopen: [] };
+  if (goneLines.length > 0) {
+    const ids = [...new Set(goneLines.map((line) => creditLineOf(line.ref)?.inviteId ?? "").filter(Boolean))];
+    const { data: found, error: readError } = await supabase.from("cohort_invites").select("*").in("id", ids).eq("status", "paid");
+    if (readError) {
+      console.error("The paid seats of a withdrawn $20 could not be read (non-blocking):", readError.code ?? "unknown");
+      return false;
+    }
+    const rows = (found as InviteRow[] | null) ?? [];
+    gone = planWithdrawnLines({ bookingId, stands, lines: goneLines, paidSeats: rows.map((row) => row.id) });
+    for (const inviteId of gone.counted) {
+      const row = rows.find((r) => r.id === inviteId);
+      if (row && !paid.some((seat) => seat.id === row.id)) paid.push(row);
+    }
+  }
+  const seats = honouredSeats({
+    bookingId,
+    paid: paid.map((row): PaidCreditRow => ({ id: row.id, paidAt: row.paid_at ?? null, creditBookingId: bookingId })),
+  });
+  const plan = planCreditTwiceLines({ bookingId, extraSeats: seats?.extraInviteIds ?? [], lines });
+
+  // Each write lands only while the line is as it was read (patchPaymentFlag),
+  // open or closed included (fix round 132d): a set-aside worked out from a
+  // closed line, written after another press opened that line again, left
+  // it open with the mark on it, on a seat that was not paid.
+  for (const line of plan.setAside) {
+    await patchPaymentFlag(
+      line.id,
+      { detail: creditLineDetailSetAside(line.detail), ...(line.open ? { open: false } : {}) },
+      { open: line.open, detail: line.detail }
+    );
+  }
+  for (const line of gone.close) {
+    await patchPaymentFlag(line.id, { open: false, detail: creditWithdrawnDetail("stands") }, { open: true, detail: line.detail });
+  }
+  for (const line of gone.reopen) await patchPaymentFlag(line.id, { open: true, detail: null }, { detail: line.detail });
+  let wrote = plan.setAside.length + gone.close.length + gone.reopen.length > 0;
+  if (!seats || plan.write.length + plan.reopen.length + plan.refresh.length === 0) return wrote;
+
+  const byId = new Map(paid.map((row) => [row.id, row]));
+  const first = byId.get(seats.firstInviteId) as Seat;
+  const names = new Map<string, string>();
+  const nameOf = async (row: Seat) => {
+    if (!names.has(row.id)) {
+      names.set(
+        row.id,
+        ((row.participant_id ? (await getParticipant(row.participant_id).catch(() => null))?.full_name : null) ??
+          seatNameOf(row) ??
+          "").trim()
+      );
+    }
+    return names.get(row.id) as string;
+  };
+  const labels = new Map<string, string>();
+  /** What one seat's line says of the seat paid first. */
+  const about = async (seat: Seat) => {
+    const player = await nameOf(seat);
+    const otherPlayer = await nameOf(first);
+    const sameChild =
+      seat.participant_id && first.participant_id
+        ? seat.participant_id === first.participant_id
+        : normalizeParticipantName(player) === normalizeParticipantName(otherPlayer);
+    const elsewhere = first.cohort_id !== seat.cohort_id;
+    if (elsewhere && !labels.has(first.cohort_id)) {
+      labels.set(first.cohort_id, ((await getCohortById(first.cohort_id).catch(() => null))?.label ?? "").trim());
+    }
+    return {
+      player,
+      detail: creditQuotedTwiceDetail({
+        cohort: elsewhere ? labels.get(first.cohort_id) || null : null,
+        sameCohort: !elsewhere,
+        player: sameChild ? null : otherPlayer || null,
+      }),
+    };
+  };
+  for (const inviteId of plan.write) {
+    const seat = byId.get(inviteId) as Seat;
+    const { player, detail } = await about(seat);
+    await recordPaymentFlag({
+      kind: CREDIT_QUOTED_TWICE_KIND,
+      ref: creditQuotedTwiceRef(bookingId, seat.id),
+      cohortId: seat.cohort_id,
+      email: seat.email,
+      playerName: player || null,
+      detail,
+    });
+  }
+  for (const line of plan.reopen) {
+    const { detail } = await about(byId.get(line.inviteId) as Seat);
+    await patchPaymentFlag(line.id, { open: true, detail }, { detail: line.detail });
+  }
+  wrote ||= plan.write.length + plan.reopen.length > 0;
+  for (const line of plan.refresh) {
+    const { detail } = await about(byId.get(line.inviteId) as Seat);
+    if (detail === line.detail) continue;
+    await patchPaymentFlag(line.id, { detail }, { open: true, detail: line.detail });
+    wrote = true;
+  }
+  return wrote;
+}
+
+/**
+ * The coach's "Needs a look" line for a seat marked paid at its agreement's
+ * amount after the $20 that agreement took off was withdrawn (fix round
+ * 132b). One line for the seat, named by the $20 and the seat. A mark taken
+ * back closes it (closeLinesOfUnpaidSeat), and the mark made again opens it
+ * again, whatever its state before. It is closed too once the assessment is
+ * paid for again (syncCreditTwiceLines): its words are then no longer true. Nothing is charged, refunded or marked
+ * used: the coach decides. Never throws.
+ *
+ * The line is written, or opened again, only while the seat's row still
+ * reads paid, read again just before (fix round 132d). A mark taken back in
+ * the same moment, from another tab, had already closed the seat's lines:
+ * the line written after it stayed open on a seat that was not paid. A line
+ * opened again is written only while it is as it was read. The row is read
+ * once more after the write: a mark taken back between the read and the
+ * write found no line to close, so the line is closed and set aside here.
+ */
+async function flagCreditWithdrawn(cohortId: string, invite: InviteRef, bookingId: string): Promise<void> {
+  try {
+    const ref = creditWithdrawnRef(bookingId, invite.id);
+    const player =
+      ((invite.participant_id ? (await getParticipant(invite.participant_id).catch(() => null))?.full_name : null) ??
+        seatNameOf(invite) ??
+        "").trim();
+    if (!(await seatReadsPaid(invite.id))) return;
+    const written = await recordPaymentFlag({
+      kind: CREDIT_WITHDRAWN_KIND,
+      ref,
+      cohortId,
+      email: invite.email,
+      playerName: player || null,
+    });
+    if (written === null) return;
+    if (written === false) {
+      for (const line of await listPaymentFlagsByRef([CREDIT_WITHDRAWN_KIND], ref)) {
+        if (!line.resolved_at && !line.detail) continue;
+        if (!(await seatReadsPaid(invite.id))) return;
+        await patchPaymentFlag(line.id, { open: true, detail: null }, { open: !line.resolved_at, detail: line.detail ?? null });
+      }
+    }
+    if ((await seatReadsPaid(invite.id)) !== false) return;
+    for (const line of await listPaymentFlagsByRef([CREDIT_WITHDRAWN_KIND], ref)) {
+      await patchPaymentFlag(line.id, { open: false, detail: creditWithdrawnDetail("setAside") });
+    }
+  } catch (err) {
+    console.error("A withdrawn $20 on a paid agreement was not noted (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
+}
+
+/**
+ * Whether a seat's row reads paid at this moment. Null when the row cannot
+ * be read: no line is then written on a guess, and none is closed on one.
+ */
+async function seatReadsPaid(inviteId: string): Promise<boolean | null> {
+  const { data, error } = await createServiceClient().from("cohort_invites").select("*").eq("id", inviteId).maybeSingle();
+  if (error) return null;
+  return (data as InviteRow | null)?.status === "paid";
+}
+
+/**
+ * A paid mark was taken back: the seat's own lines about its $20 no longer
+ * hold (fix round 132b). Its line for a $20 that came off two agreements is
+ * closed, and the lines of that $20's other seats are worked out again: a
+ * seat that was paid after this one may now be the first. Its line for a
+ * withdrawn $20 is closed and set aside, so the seat is not counted as one
+ * that had that $20 off while it is unpaid. Before, such a line stayed on
+ * the page naming a seat that was not paid. Never throws.
+ */
+async function closeLinesOfUnpaidSeat(invite: InviteRef): Promise<void> {
+  try {
+    const mine = await listPaymentFlagsByRef([CREDIT_QUOTED_TWICE_KIND, CREDIT_WITHDRAWN_KIND], `%|${invite.id}`);
+    const bookings = new Set<string>();
+    const named = (invite.credit_booking_id ?? "").trim();
+    if (named) bookings.add(named);
+    for (const line of mine) {
+      const name = creditLineOf(line.ref);
+      if (line.kind === CREDIT_WITHDRAWN_KIND) {
+        // Closed and set aside: the seat is no paid seat of that $20 now,
+        // and the others of it are counted again without it. Closed in the
+        // same write whatever was read (fix round 132d): a line read closed
+        // and opened since would keep the mark and stay open.
+        await patchPaymentFlag(line.id, { open: false, detail: creditWithdrawnDetail("setAside") });
+        if (name) bookings.add(name.bookingId);
+        continue;
+      }
+      if (name) bookings.add(name.bookingId);
+    }
+    for (const bookingId of bookings) await syncCreditTwiceLines(bookingId);
+  } catch (err) {
+    console.error("The lines of a seat marked unpaid were not closed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
 }
 
 /**
@@ -1896,7 +2317,13 @@ async function settleEtransferEnrollment(
   cohortId: string,
   invite: InviteRef,
   /** The $20 the amount on the receipt took off (adminMarkInvitePaid read it before the mark). */
-  credit: SeatCredit | null
+  credit: SeatCredit | null,
+  /**
+   * What came off the amount, for the Sheet's row: the seat's $20, or one
+   * its agreement took off and that was withdrawn since (no `credit` then,
+   * and nothing is marked used).
+   */
+  offCents: number = credit?.creditCents ?? 0
 ): Promise<{ creditNotRecorded: boolean }> {
   const { email, participant_id: participantId } = invite;
   // A failed credit write throws (fix round 2). Nothing delivers the coach's
@@ -1981,9 +2408,9 @@ async function settleEtransferEnrollment(
             ? {}
             : { playerName: plan.sheet.name, limit: plan.sheet.limit, sameChild: plan.sheet.sameChild }),
         });
-  if (credit) {
+  if (offCents > 0) {
     for (const rowNumber of rows) {
-      await setEnrollmentCredit(rowNumber, (credit.creditCents / 100).toFixed(2));
+      await setEnrollmentCredit(rowNumber, (offCents / 100).toFixed(2));
     }
   }
   return { creditNotRecorded };
@@ -2058,6 +2485,9 @@ export async function adminMarkInviteUnpaid(
   // The seat is no longer paid: its hold stands again until its own time
   // runs out, and the cohort pages show the count as it is now (backlog #87).
   await reholdInvite(inviteId);
+  // Nor is it a paid seat that had a $20 off: its lines are closed, and the
+  // other seats of that $20 are counted again without it.
+  await closeLinesOfUnpaidSeat(invite);
   revalidateCohortPages();
   return { ok: true };
 }
