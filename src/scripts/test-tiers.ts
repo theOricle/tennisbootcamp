@@ -455,6 +455,13 @@ check("the next step is stated without a promised window (D21 open)", intake.inc
 check("no result control is under 44px", !/py-2\b/.test(intake.split("// ─── Main wizard")[0]));
 const who = read("src/components/participants/WhoIsThisFor.tsx");
 check("the quiz's self-estimate shows a provisional rail and the likely tier", who.includes("function LikelyTierHint") && who.includes("Likely tier:") && who.includes("provisional labels=\"none\"") && who.includes("tierHint={requireLevel}") && /\n\s*tierHint\s*\r?\n\s*\/>/.test(who));
+// Backlog #62: at sm the likely tier's outline was hard to see on a phone
+// (Beginner's pips 4px tall, Novice's 6px); the step-1 hint draws its one
+// rail at md.
+const hintStart = who.indexOf("function LikelyTierHint");
+const hintEnd = who.indexOf("function SelfLevelField");
+const hintRails = hintStart >= 0 && hintEnd > hintStart ? who.slice(hintStart, hintEnd).match(/<TierLine\b[^>]*\/>/g) ?? [] : [];
+check("the quiz's step-1 hint draws its rail at md, never sm (backlog #62)", hintRails.length === 1 && /\svariant="rail"/.test(hintRails[0]) && /\ssize="md"/.test(hintRails[0]), hintRails.join(" ") || "no rail found in LikelyTierHint");
 check("the self-estimate note no longer says the level comes from the court", !who.includes("comes from the court"));
 const route = read("src/app/api/intake/route.ts");
 check("/api/intake passes the provisional tier to the email and nothing else changes", route.includes("provisionalTierFor(body.level)?.name ?? null") && !route.includes("tentativeLevelLabel") && route.includes("buildIntakeRow(") && route.includes("INTAKE_APPEND_RANGE_ALL"));

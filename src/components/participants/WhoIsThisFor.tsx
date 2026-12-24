@@ -522,7 +522,9 @@ function AgeBandField({
  * same moment the quiz result names). "Not sure" and "Prefer not to say" show
  * nothing. Polite live region, so a screen-reader user hears the tier change
  * without leaving the select; it stays in the page while it is empty, out of
- * the flow, so it adds no gap under the select until it has words.
+ * the flow, so it adds no gap under the select until it has words. The rail
+ * is md (backlog #62): at sm the likely tier's outline was hard to see on a
+ * phone.
  */
 function LikelyTierHint({ value }: { value: string }) {
   const tier = provisionalTierFor(value);
@@ -530,7 +532,7 @@ function LikelyTierHint({ value }: { value: string }) {
     <div aria-live="polite" className="min-w-0 empty:absolute">
       {tier && (
         <div className="mt-1">
-          <TierLine variant="rail" size="sm" level={tier.id} provisional labels="none" />
+          <TierLine variant="rail" size="md" level={tier.id} provisional labels="none" />
           <p className={`${HINT_CLASS} mt-2`}>
             Likely tier: <span className="font-semibold text-white">{tier.name}</span>. Our
             coaches confirm it on court in week one.
