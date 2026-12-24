@@ -272,7 +272,7 @@ export async function POST(req: NextRequest) {
             await listParticipantsForAccount(signedIn.id).catch((err) => {
               console.error(
                 "Participant ownership lookup failed; participant ids dropped (non-blocking):",
-                err instanceof Error ? err.message : err
+                err
               );
               return [];
             })

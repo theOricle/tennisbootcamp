@@ -809,7 +809,7 @@ export async function removeParticipant(
     .eq("account_id", accountId)
     .neq("relationship", "self");
   if (error) {
-    console.error("Player removal failed:", error.message);
+    console.error("Player removal failed:", error);
     return { ok: false, error: PLAYER_SAVE_ERROR, status: 500 };
   }
   return { ok: true };

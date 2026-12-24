@@ -10,16 +10,19 @@ import "server-only";
 //
 // Printing does not wait. From every production start, console.error and
 // console.warn print an error, or any other object, as text made from the
-// same facts (its type, code and status, its scrubbed message, its frames),
-// never the object itself: a failed Google Sheets write carries its request,
-// with the player's whole row in it. Text and numbers print as the code
-// wrote them, ids included, and in development nothing changes.
+// same facts (its type, code, status and Next.js digest, its scrubbed
+// message, its frames), never the object itself: a failed Google Sheets
+// write carries its request, with the player's whole row in it. Text and
+// numbers print as the code wrote them, ids included, and in development
+// nothing changes.
 //
 // The event is built here, field by field, from an allowlist, and every
 // string in it has passed src/lib/errorScrub.ts first. Only these leave:
 //   - the error's type name ("TypeError")
 //   - its code and its status, only in the shapes a code has (403, 23505,
-//     PGRST116, ECONNRESET, resource_missing)
+//     PGRST116, ECONNRESET, resource_missing); for Node's "fetch failed",
+//     which has none, its cause's code, one level down (ECONNREFUSED,
+//     ENOTFOUND), and nothing else of the cause
 //   - its message, scrubbed; from the browser, with no link in it at all
 //   - its stack frames (file, line, column, function), scrubbed
 //   - on the server, the route pattern ("/enroll/[cohortId]"), never the path
@@ -43,8 +46,9 @@ import "server-only";
 //     from our own pages only, at most 10 a minute from one address
 // The first two share one budget and the browser has its own (EVENT_LIMITS),
 // so no number of browser reports takes a server error's place. Within each,
-// the same type, message and top frame is sent once in 10 minutes. A send
-// that fails is dropped: it never throws and never logs the event.
+// the same type, message and top frame is sent once an hour, so one fault
+// that keeps happening sends 24 a day and never spends the day's budget. A
+// send that fails is dropped: it never throws and never logs the event.
 
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { scrubBrowserText, scrubFrameFile, scrubPath, scrubRoutePattern, scrubText, scrubTypeName } from "@/lib/errorScrub";
@@ -85,7 +89,7 @@ export const EVENT_LIMITS = {
   server: { minute: 20, day: 150 },
   browser: { minute: 5, day: 40 },
 } as const;
-export const DEDUPE_MS = 10 * 60 * 1000;
+export const DEDUPE_MS = 60 * 60 * 1000;
 export const REPORTS_PER_ADDRESS = 10;
 export const BROWSER_BODY_LIMIT = 2048;
 const MINUTE_MS = 60 * 1000;
@@ -120,11 +124,21 @@ export function sentryTarget(dsn: string | undefined = process.env.SENTRY_DSN): 
   return { endpoint: `https://${url.host}${prefix}/api/${projectId}/envelope/`, publicKey };
 }
 
+/**
+ * Whether the error log can send: SENTRY_DSN holds a valid key, by the check
+ * every send makes (sentryTarget). The privacy page reads this, and nothing
+ * else of the key, so its Sentry line says "once we turn it on" exactly while
+ * nothing can be sent.
+ */
+export function errorLogOn(): boolean {
+  return sentryTarget() !== null;
+}
+
 // ─── One instance's state ─────────────────────────────────────────────────────
 
 type Budget = keyof typeof EVENT_LIMITS;
 
-/** What one budget has sent: each event's key for 10 minutes, and when each event left, for a day. */
+/** What one budget has sent: each event's key for an hour, and when each event left, for a day. */
 type Ledger = { sent: Map<string, number>; times: number[] };
 
 type ReportState = {
@@ -183,6 +197,24 @@ function shortValue(value: unknown): string | undefined {
 /** Next.js's digest is a number it computes from the error; anything else is dropped. */
 function digestOf(value: unknown): string | undefined {
   return typeof value === "string" && /^\d{1,10}$/.test(value) ? value : undefined;
+}
+
+/** What Node's fetch says of every failed request; what failed is in its cause. */
+const FETCH_FAILED = "fetch failed";
+
+/**
+ * The code of an error's cause, one level down, in a code's shape: Node's
+ * "fetch failed" carries the real one there (ECONNREFUSED, ENOTFOUND,
+ * UND_ERR_CONNECT_TIMEOUT). Nothing else of the cause is read: its message
+ * names the host and the address.
+ */
+function causeCode(error: object): string | undefined {
+  try {
+    const cause: unknown = (error as { cause?: unknown }).cause;
+    return typeof cause === "object" && cause !== null ? shortValue((cause as { code?: unknown }).code) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** What V8 writes for a frame with no file: Array.map (<anonymous>), Promise.all (index 0). */
@@ -250,7 +282,7 @@ export function factsFromError(error: unknown): ErrorFacts {
         frames: framesFrom(fields.stack, message),
       }
     : { type: isDatabaseError(error) ? "DatabaseError" : "Object", message: scrubText(message), frames: [] };
-  const code = shortValue(fields.code);
+  const code = shortValue(fields.code) ?? (isErrorObject(error) && message === FETCH_FAILED ? causeCode(error) : undefined);
   const status = shortValue(fields.status ?? fields.statusCode);
   const digest = digestOf(fields.digest);
   if (code) facts.code = code;
@@ -314,7 +346,7 @@ function gateFull(budget: Budget, now: number): boolean {
   return ledger.times.length >= day || ledger.times.filter((at) => now - at < MINUTE_MS).length >= minute;
 }
 
-/** True when this event may leave now: not sent in the last 10 minutes, and its budget has room. */
+/** True when this event may leave now: not sent in the last hour, and its budget has room. */
 function passesGate(budget: Budget, key: string, now: number): boolean {
   const { sent, times } = state().ledgers[budget];
   const last = sent.get(key);
@@ -418,15 +450,17 @@ function frameLine({ filename, lineno, colno, function: fn }: SentryFrame): stri
 }
 
 /**
- * What is printed in an object's place: its type, its code and status, its
- * scrubbed message, then its frames. No other field is printed, and an
- * object that cannot be read (a getter that throws) is [object].
+ * What is printed in an object's place: its type, its code, status and
+ * Next.js digest (the number an error page shows, so a visitor's report finds
+ * its line), its scrubbed message, then its frames. No other field is
+ * printed, and an object that cannot be read (a getter that throws) is
+ * [object].
  */
 function printed(value: unknown): string {
   try {
     if (typeof value === "function") return NOTHING_USABLE;
-    const { type, code, status, message, frames } = factsFromError(value);
-    const numbers = [code && `code ${code}`, status && `status ${status}`].filter(Boolean).join(", ");
+    const { type, code, status, digest, message, frames } = factsFromError(value);
+    const numbers = [code && `code ${code}`, status && `status ${status}`, digest && `digest ${digest}`].filter(Boolean).join(", ");
     if (type === "Object" && !numbers && !message) return NOTHING_USABLE;
     const first = `${type}${numbers && ` (${numbers})`}${message && `: ${message}`}`;
     return [first, ...frames.map(frameLine)].join("\n");
