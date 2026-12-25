@@ -5,6 +5,7 @@ import {
   notifyEnrollmentAccount,
   enrollmentRowsOwner,
   enrollmentStatuses,
+  participantNamesByRecord,
   participantNamesOf,
   setEnrollmentStatusByIds,
 } from "@/lib/supabase/enrollmentActions";
@@ -13,8 +14,9 @@ import { getCohortById } from "@/lib/cohortsDb";
 import { emailGroup } from "@/lib/groupForEmail";
 import { flipPaymentRows, setEnrollmentCredit } from "@/lib/enrollmentSheet";
 import { settleEnrollmentPayment } from "@/lib/paymentSettlement";
+import { playerSlotsFromMetadata } from "@/lib/payments";
 import { reverseCheckoutSession } from "@/lib/paymentReversal";
-import { markSeatHoldsPaid, releaseSeatHolds } from "@/lib/seatHoldsDb";
+import { markSeatHoldsPaid, releaseCardSeatHolds } from "@/lib/seatHoldsDb";
 import { claimCancelledCohortNotice, noteDoublePayments } from "@/lib/paymentFlagsDb";
 import { revalidateCohortPages } from "@/lib/cohortRevalidate";
 import {
@@ -119,6 +121,12 @@ export async function POST(req: NextRequest) {
     // Every player's Supabase row (audit M25); a session created before this
     // deploy carries only the first one, in the singular field.
     const supabaseEnrollmentIds = csv(session.metadata?.supabaseEnrollmentIds);
+    // By place, one entry for each player (backlog #122): which player the
+    // invitation is for, and each player's own id and $20. A session made
+    // before that carries none of the three.
+    const playerParticipantIds = playerSlotsFromMetadata(session.metadata?.playerParticipantIds);
+    const playerCreditBookingIds = playerSlotsFromMetadata(session.metadata?.playerCreditBookingIds);
+    const invitePlayer = Number.parseInt(session.metadata?.invitePlayer ?? "", 10);
     const paidEnrollmentIds =
       supabaseEnrollmentIds.length > 0
         ? supabaseEnrollmentIds
@@ -135,8 +143,13 @@ export async function POST(req: NextRequest) {
           : [];
 
     const { ASSESSMENT_CREDIT_CENTS, markCreditApplied } = await import("@/lib/assessmentCredit");
-    const { flagDuplicatePayment, markInvitePaidAndMaybeConfirm, maybeConfirmCohort, reopenDraftForPayment } =
-      await import("@/lib/cohortActions");
+    const {
+      countCardSeatCredits,
+      flagDuplicatePayment,
+      markInvitePaidAndMaybeConfirm,
+      maybeConfirmCohort,
+      reopenDraftForPayment,
+    } = await import("@/lib/cohortActions");
     const { cohortRequiresInvite } = await import("@/lib/enrollGate");
     const { sendDoublePaymentAdminEmail, sendPaidOntoClosedCohortAdminEmail, sendPaymentUnmatchedAdminEmail } =
       await import("@/lib/email");
@@ -149,6 +162,17 @@ export async function POST(req: NextRequest) {
         ? getCohortById(cohortId).catch(() => undefined)
         : Promise.resolve(undefined));
 
+    // One player's name, from the sign-up record checkout saved for them
+    // (backlog #122). The records are one for each player, in order; when
+    // the session carries fewer than it has players, no place can be
+    // trusted, and the name reads as unknown.
+    let namesRead: Promise<(string | null)[]> | null = null;
+    const playerNameAt = async (player: { playerIndex: number; playerCount: number }): Promise<string | null> => {
+      if (paidEnrollmentIds.length !== player.playerCount) return null;
+      namesRead ??= participantNamesByRecord(paidEnrollmentIds).catch(() => []);
+      return (await namesRead)[player.playerIndex] ?? null;
+    };
+
     // The steps, their order and what a retry may repeat live in
     // settleEnrollmentPayment (src/lib/paymentSettlement.ts): every delivery
     // walks the guarded steps, so one that stopped half-way is finished by
@@ -158,25 +182,51 @@ export async function POST(req: NextRequest) {
         readEnrollmentStatuses: enrollmentStatuses,
         flipSheetRows: flipPaymentRows,
         // A live payment's holds become paid seats; a test payment's are
-        // released, since it holds no seat.
-        settleHolds: (ids, paid) => (paid ? markSeatHoldsPaid(ids) : releaseSeatHolds(ids)),
+        // released, since it holds no seat. Its card holds only: one its
+        // checkout renewed from the family's e-transfer stays the
+        // e-transfer's (fix round 122a).
+        settleHolds: (ids, paid) => (paid ? markSeatHoldsPaid(ids) : releaseCardSeatHolds(ids)),
         applyCredit: markCreditApplied,
         recordSheetCredit: setEnrollmentCredit,
         requiresInvite: async () => cohortRequiresInvite(await readCohort()),
         // The invite only: the cohort's confirmation is the last step, once
         // the enrollment rows read paid.
-        settleInvite: (by) =>
-          markInvitePaidAndMaybeConfirm({
-            cohortId,
-            ...by,
-            confirm: false,
-            // The flip records which payment settled the invite, so a refund
-            // gives back only its own, and a second payment is told apart.
-            cardSessionId: session.id,
-          }).catch((err) => {
+        settleInvite: async (by, player) => {
+          try {
+            return await markInvitePaidAndMaybeConfirm({
+              cohortId,
+              ...by,
+              confirm: false,
+              // The flip records which payment settled the invite, so a refund
+              // gives back only its own, and a second payment is told apart.
+              cardSessionId: session.id,
+              // By the email, only the row for this player (backlog #122):
+              // the name is the one on the player's own sign-up record,
+              // read here and never sent to Stripe.
+              ...(by.email ? { seatFor: { playerName: await playerNameAt(player) } } : {}),
+              // By the invitation's id, the player it was opened for (fix
+              // round 122a): a row that has since come to wait on another
+              // player's e-transfer is not settled by this payment. A
+              // session made before players were told apart by place names
+              // nobody here, and settles as it did.
+              ...(by.inviteId
+                ? {
+                    seatFor: {
+                      playerName: playerParticipantIds ? await playerNameAt(player) : null,
+                      participantId: playerParticipantIds?.[player.playerIndex] ?? null,
+                      email: contactEmail,
+                    },
+                  }
+                : {}),
+            });
+          } catch (err) {
             console.error("Invite confirmation failed (non-blocking):", err);
             return null;
-          }),
+          }
+        },
+        // Each $20 the price took off is named on its seat's row and
+        // counted for the coach (backlog #122).
+        countSeatCredits: (uses) => countCardSeatCredits(cohortId, uses),
         // A second card payment through an already-paid invite: one line for
         // the coach in the invite's note on the cohort page.
         flagDuplicate: async (duplicateInviteId) => {
@@ -325,6 +375,9 @@ export async function POST(req: NextRequest) {
         inviteId,
         participantIds,
         holdIds: seatHoldIds,
+        ...(Number.isInteger(invitePlayer) && invitePlayer >= 0 ? { invitePlayerIndex: invitePlayer } : {}),
+        ...(playerParticipantIds ? { playerParticipantIds } : {}),
+        ...(playerCreditBookingIds ? { playerCreditBookingIds } : {}),
       }
     );
   }

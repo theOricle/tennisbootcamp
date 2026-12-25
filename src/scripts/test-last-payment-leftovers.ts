@@ -770,12 +770,12 @@ async function main() {
     const readAt = card.indexOf("priorHolds = await readOwnLiveHolds({");
     check("the card route reads the family's own live holds before its claim, for the claim's own email and seats", readAt > 0 && readAt < claimAt && card.slice(readAt, claimAt).includes("cohortId: cohort.id,") && card.slice(readAt, claimAt).includes("email: typedEmail,") && card.slice(readAt, claimAt).includes("seatKeys: playerSeatKeys,"));
     const lookAt = card.indexOf("await closedSinceHold({");
-    check("the second look's refusal gives back through the rule", card.slice(lookAt, lookAt + 600).includes("await giveBackSeatHolds(taken, priorHolds);"));
+    check("the second look's refusal gives back through the rule", card.slice(lookAt, lookAt + 600).includes("await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);"));
     const catchAt = card.lastIndexOf("} catch (err) {");
-    check("…and so does the failure at the end, after a coupon or Stripe session could not be made", catchAt > claimAt && card.slice(catchAt, catchAt + 400).includes("await giveBackSeatHolds(heldSeatIds, priorHolds);") && /let priorHolds: PriorHold\[\] = \[\];\s*try \{/.test(card));
+    check("…and so does the failure at the end, after a coupon or Stripe session could not be made", catchAt > claimAt && card.slice(catchAt, catchAt + 400).includes("await giveBackSeatHolds(heldSeatIds, priorHolds, tiedInviteIds);") && /let priorHolds: PriorHold\[\] = \[\];\s*(\/\/[^\n]*\n\s*)*let tiedInviteIds: string\[\] = \[\];\s*try \{/.test(card));
     const afterClaim = card.slice(claimAt);
-    const releases = afterClaim.match(/await releaseSeatHolds\(/g) ?? [];
-    check("no failure path after the claim still releases a hold outright: the one release left is the test payment's, which holds no seat", releases.length === 1 && /to: "test_paid",\s*\}\);\s*\/\/ A test payment holds no seat[^\n]*\n\s*await releaseSeatHolds\(heldSeatIds\);/.test(afterClaim), releases.length);
+    const releases = afterClaim.match(/await release\w*SeatHolds\(/g) ?? [];
+    check("no failure path after the claim still releases a hold outright: the one release left is the test payment's, which holds no seat", releases.length === 1 && /to: "test_paid",\s*\}\);\s*\/\/ A test payment holds no seat[^\n]*\n(\s*\/\/[^\n]*\n)*\s*await releaseCardSeatHolds\(heldSeatIds\);/.test(afterClaim), releases.length);
     check("the e-transfer route still does the same", read("src/app/api/enroll/etransfer/route.ts").split("giveBackSeatHolds(unrecordedHoldIds, priorHolds, tiedInviteIds)").length === 3);
   }
 

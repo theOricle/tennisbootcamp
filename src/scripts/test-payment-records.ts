@@ -995,7 +995,7 @@ async function main() {
     setMigrated(true);
 
     const route = read("src/app/api/enroll/etransfer/route.ts");
-    check("the route hands each player's hold to the step that quotes", route.includes("reserveCredit: etransferCreditReserver(holdIdByPlayer[i] as string)"));
+    check("the route hands each player's hold to the step that quotes", route.includes("return etransferCreditReserver(holdIdByPlayer[i] as string)(bookingId, row);"));
     const sql = statements(read("supabase/migrations/0014_seat_holds.sql"));
     check("the database function keeps a renewed hold's $20 when the renewal names none", sql.includes("credit_booking_id = coalesce(excluded.credit_booking_id, h.credit_booking_id)") && !/credit_booking_id = null\s+returning/.test(sql));
   }

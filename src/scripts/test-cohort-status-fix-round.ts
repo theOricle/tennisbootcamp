@@ -382,7 +382,7 @@ async function main() {
     check(
       "the card route: the second look follows the claim, before any enrollment row, coupon or Stripe session",
       heldAt > 0 && lookAt > heldAt && lookAt < checkout.indexOf("await saveEnrollmentToSupabase({") && lookAt < checkout.indexOf("await createCheckoutSession({") &&
-        checkout.slice(lookAt, lookAt + 500).includes("readCohort: readCohortOrThrow,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        checkout.slice(lookAt, lookAt + 500).includes("readCohort: readCohortOrThrow,") && checkout.slice(lookAt, lookAt + 500).includes("const taken = heldSeatIds;\n            heldSeatIds = [];\n            await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);") && checkout.slice(lookAt, lookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
         checkout.slice(lookAt, lookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
     );
     const etransfer = read("src/app/api/enroll/etransfer/route.ts");
@@ -391,7 +391,7 @@ async function main() {
     check(
       "the e-transfer route: the second look follows the claim, before any invite row, email or Sheet write",
       eHeldAt > 0 && eLookAt > eHeldAt && eLookAt < etransfer.indexOf("await recordEtransferIntent({") && eLookAt < etransfer.indexOf("await saveEnrollmentToSupabase({") && eLookAt < etransfer.indexOf("await setEnrollmentStatusByEmail({") &&
-        etransfer.slice(eLookAt, eLookAt + 500).includes("readCohort: readCohortOrThrow,") && etransfer.slice(eLookAt, eLookAt + 500).includes("const taken = unrecordedHoldIds;\n            unrecordedHoldIds = [];\n            await giveBackSeatHolds(taken, priorHolds);") && etransfer.slice(eLookAt, eLookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
+        etransfer.slice(eLookAt, eLookAt + 500).includes("readCohort: readCohortOrThrow,") && etransfer.slice(eLookAt, eLookAt + 500).includes("const taken = unrecordedHoldIds;\n            unrecordedHoldIds = [];\n            await giveBackSeatHolds(taken, priorHolds, tiedInviteIds);") && etransfer.slice(eLookAt, eLookAt + 500).includes("releaseTicket: () => ticket.release(),") &&
         etransfer.slice(eLookAt, eLookAt + 700).includes("return NextResponse.json({ error: closed.error }, { status: closed.status });")
     );
     const actions = read("src/lib/cohortActions.ts");

@@ -394,6 +394,8 @@ async function updateHolds(
     from: readonly string[];
     /** With `ids`: only a hold whose invitation is still this one (null: none). */
     whileInvite?: { id: string | null };
+    /** With `ids`: only a hold of this kind. */
+    kind?: string;
   }
 ): Promise<void> {
   if (!configured()) return;
@@ -405,6 +407,7 @@ async function updateHolds(
     if (!match.inviteId && match.whileInvite) {
       q = match.whileInvite.id === null ? q.is("invite_id", null) : q.eq("invite_id", match.whileInvite.id);
     }
+    if (!match.inviteId && match.kind) q = q.eq("kind", match.kind);
     const { error } = await q;
     logFailure(what, error);
   } catch (err) {
@@ -426,6 +429,50 @@ export function releaseSeatHolds(ids: readonly string[]): Promise<void> {
     { status: "released", expires_at: new Date().toISOString() },
     { ids, from: ["held"] }
   );
+}
+
+/**
+ * A test payment holds no seat: the holds its checkout took go back. Only
+ * the card holds (fix round 122a): a hold the checkout renewed from the
+ * family's e-transfer is the e-transfer's (keepEtransferHolds), and stays
+ * held for the transfer on its way.
+ */
+export function releaseCardSeatHolds(ids: readonly string[]): Promise<void> {
+  return updateHolds(
+    "Seat hold release",
+    { status: "released", expires_at: new Date().toISOString() },
+    { ids, from: ["held"], kind: "card" }
+  );
+}
+
+/**
+ * A card checkout never shortens an e-transfer's hold (fix round 122a). The
+ * checkout's claim renews the family's own live holds as card holds, for
+ * the card's 35 minutes. One that was an e-transfer hold (`prior`, read
+ * before the claim) is written back as an e-transfer hold, with the later
+ * of its own time and the card's, so it holds the seat for the transfer on
+ * its way whatever becomes of the checkout.
+ *
+ * Before, a checkout the family simply left let their e-transfer holds run
+ * out with it. The rows of typed brothers and sisters then counted as one
+ * spot, another family took a seat, and once the coach marked the
+ * transfers paid the group had more paid seats than places.
+ *
+ * Its invitation and its $20 are left as the claim wrote them. Never
+ * throws.
+ */
+export async function keepEtransferHolds(
+  ids: readonly string[],
+  prior: readonly PriorHold[],
+  cardUntil: Date
+): Promise<void> {
+  for (const was of prior) {
+    if (was.kind !== "etransfer" || !ids.includes(was.id)) continue;
+    const own = new Date(was.expires_at).getTime();
+    const patch: Record<string, unknown> = { kind: was.kind };
+    if (own > cardUntil.getTime()) patch.expires_at = was.expires_at;
+    await updateHolds("E-transfer hold keep", patch, { ids: [was.id], from: ["held"] });
+  }
 }
 
 /** A card payment landed: its holds are paid seats now (the paid rows carry the count). */
@@ -555,6 +602,44 @@ export function etransferCreditReserver(
 ): (creditBookingId: string, invite: { id: string; expiresAt: string | null }) => Promise<boolean> {
   return async (creditBookingId, invite) =>
     (await linkSeatHold(holdId, { inviteId: invite.id, expiresAt: invite.expiresAt, creditBookingId })).creditReserved;
+}
+
+/**
+ * An e-transfer sign-up has just been recorded on this row: a card checkout
+ * the family left unfinished no longer has a hold tied to it (backlog #122).
+ * The card checkout's claim tied its first seat's hold to the invitation
+ * whose link it was opened from; when the sign-up that follows lands another
+ * child on that invitation, the row would have two holds, and marking it
+ * paid would mark both. The holds are the family's own for this block: ones
+ * still held as card holds, and ones this request's claim renewed from a
+ * card hold (`cardHoldIds`). The hold the sign-up itself stands on is left.
+ * Nothing else about them changes: their time and their $20 stay. Never
+ * throws.
+ */
+export async function untieUnfinishedCardHolds(input: {
+  cohortId: string;
+  email: string;
+  inviteId: string;
+  exceptHoldId: string;
+  cardHoldIds: readonly string[];
+}): Promise<void> {
+  if (!configured() || !input.inviteId) return;
+  const renewed = input.cardHoldIds.filter((id) => id && id !== input.exceptHoldId);
+  await updateHolds("Card hold untie", { invite_id: null }, { ids: renewed, from: ["held"], whileInvite: { id: input.inviteId } });
+  try {
+    const { error } = await createServiceClient()
+      .from("seat_holds")
+      .update({ invite_id: null })
+      .eq("cohort_id", input.cohortId)
+      .eq("email", input.email.trim().toLowerCase())
+      .eq("kind", "card")
+      .eq("status", "held")
+      .eq("invite_id", input.inviteId)
+      .neq("id", input.exceptHoldId);
+    logFailure("Card hold untie", error);
+  } catch (err) {
+    console.error("Card hold untie failed (non-blocking):", err instanceof Error ? err.name : typeof err);
+  }
 }
 
 // ─── A request that fails part-way gives back only what it took (108b) ───────

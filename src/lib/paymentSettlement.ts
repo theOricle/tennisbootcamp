@@ -15,6 +15,7 @@
 //                                    (a test's also when it stops early)
 //   2. The $20 credits               guarded on unused
 //   3. The invites                   guarded on invited or expired
+//      then each $20's seat          named on its row, and counted (#122)
 //      then a seat paid twice        recorded once, the coach told once (#108)
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
@@ -66,6 +67,24 @@ export type SettlementInput = {
   participantIds: readonly string[];
   /** The seat holds the checkout took for this payment (backlog #87), if any. */
   holdIds?: readonly string[];
+  /**
+   * Which player the invitation (`inviteId`) is for: their 0-based place
+   * among the payment's players (backlog #122). Left out by a session made
+   * before that: the first player.
+   */
+  invitePlayerIndex?: number;
+  /**
+   * Every player's own participant id, by place; null for a typed player
+   * (backlog #122). Left out by a session made before that: `participantIds`
+   * is read by place, as it was.
+   */
+  playerParticipantIds?: readonly (string | null)[];
+  /**
+   * The assessment booking whose $20 each player's seat took off, by place
+   * (backlog #122). Left out by a session made before that: no row is named,
+   * and each $20 is still counted.
+   */
+  playerCreditBookingIds?: readonly (string | null)[];
 };
 
 /** How one player's invite is looked up (inviteSettlement's answer). */
@@ -107,8 +126,26 @@ export type SettlementDeps = {
    * this payment is a second one through it.
    */
   settleInvite(
-    by: InviteLookupBy
-  ): Promise<{ matched?: boolean; alreadyPaid?: boolean; duplicateInviteId?: string } | null>;
+    by: InviteLookupBy,
+    /** Which of the payment's players this is, so a lookup by email can keep to that player's own row (backlog #122). */
+    player: { playerIndex: number; playerCount: number }
+  ): Promise<{
+    matched?: boolean;
+    alreadyPaid?: boolean;
+    duplicateInviteId?: string;
+    /** The row the lookup landed on. */
+    inviteId?: string;
+    /** That row is paid by this very payment: marked now, or by an earlier delivery of it. */
+    settledByPayment?: boolean;
+  } | null>;
+  /**
+   * The $20s this payment's price took off, each with the row the payment
+   * settled for its seat, or null (backlog #122): the row is given the
+   * $20's name, and the coach's count of a $20 that came off more than one
+   * paid seat is run. Called on every delivery of a live payment, after the
+   * invites; writes nothing twice. Never throws. Left out, nothing is done.
+   */
+  countSeatCredits?(uses: readonly { bookingId: string; inviteId: string | null }[]): Promise<void>;
   /** Note a second payment on an invite for the coach; guarded. Never throws. */
   flagDuplicate(inviteId: string): Promise<void>;
   /**
@@ -300,22 +337,37 @@ export async function settleEnrollmentPayment(
   // Invites this payment found already paid by something else: a second
   // payment, which the coach is told about once, in the invite's note.
   const duplicates: string[] = [];
+  // The row this payment settled for each player, by place (backlog #122).
+  const settledRows = new Map<number, string>();
   if (plan.settleInvites && cohortId) await step(async () => {
     const requiresInvite = await deps.requiresInvite();
-    const playerCount = Math.max(1, input.participantIds.length, input.sheetRows.length);
+    const byPlace = input.playerParticipantIds;
+    const playerCount = Math.max(1, input.participantIds.length, input.sheetRows.length, byPlace?.length ?? 0);
+    // The invitation is one player's only (backlog #122): the one the
+    // session names by place, or the first for a session that names none.
+    // Before, it was always the first player's, so the checkout handed it
+    // over only when the invited child was listed first, and a signed-out
+    // family paying for a brother and then the invited child left the
+    // child's invitation open beside their paid seat.
+    const named = Math.trunc(input.invitePlayerIndex ?? 0);
+    const invitePlayer = named >= 0 && named < playerCount ? named : 0;
+    // That player first: once the invitation has settled by its id, the
+    // payer has shown they hold one here (priorInviteProof).
+    const order = [invitePlayer, ...Array.from({ length: playerCount }, (_, i) => i).filter((i) => i !== invitePlayer)];
     let priorInviteProof = false;
-    for (let i = 0; i < playerCount; i++) {
+    for (const i of order) {
       const by = inviteSettlement({
         inviteId: input.inviteId,
-        participantId: input.participantIds[i],
+        participantId: byPlace ? (byPlace[i] ?? undefined) : input.participantIds[i],
         contactEmail: input.contactEmail,
         requiresInvite,
-        // The invite row belongs to the first player only.
-        isFirstPlayer: i === 0,
+        // The invite row belongs to that one player only.
+        isFirstPlayer: i === invitePlayer,
         priorInviteProof,
       });
-      const result = by ? await deps.settleInvite(by) : null;
+      const result = by ? await deps.settleInvite(by, { playerIndex: i, playerCount }) : null;
       const matched = Boolean(result?.matched);
+      if (matched && result?.inviteId && result.settledByPayment) settledRows.set(i, result.inviteId);
       if (settledByInvite(by, matched)) priorInviteProof = true;
       if (result?.duplicateInviteId && !duplicates.includes(result.duplicateInviteId)) {
         duplicates.push(result.duplicateInviteId);
@@ -338,6 +390,23 @@ export async function settleEnrollmentPayment(
       if (signal.email) unmatched.push({ playerIndex: i + 1, playerCount });
     }
   });
+
+  // Each $20 this payment took off (backlog #122): named on the row the
+  // payment settled for its seat, when there is one, and counted for the
+  // coach among the paid seats it has come off. Live money only, like the
+  // credits themselves. A session from before #122 does not say which seat
+  // took which $20: no row is named then, and the count still runs.
+  const countSeatCredits = deps.countSeatCredits;
+  if (plan.settleInvites && plan.applyCredits && cohortId && countSeatCredits && input.creditBookingIds.length > 0) {
+    await step(() =>
+      countSeatCredits(
+        [...new Set(input.creditBookingIds)].map((bookingId) => {
+          const place = (input.playerCreditBookingIds ?? []).indexOf(bookingId);
+          return { bookingId, inviteId: place >= 0 ? (settledRows.get(place) ?? null) : null };
+        })
+      )
+    );
+  }
 
   // A seat that was already paid before this payment (backlog #108): the
   // coach marked its e-transfer, or another card payment settled it. This
