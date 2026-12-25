@@ -1,10 +1,21 @@
 // What the two pages after a payment say: the enrollment confirmation
 // (/enroll/[cohortId]/confirmed) and the booked assessment
-// (/assessment/booked). Backlog #84, review: a test payment (mock mode, or a
-// Stripe key that is not live; src/lib/payments.ts cardPaymentIsTest) holds
-// no spot, books nothing and sends no email, so its page says exactly that
-// and promises none of what follows a live payment. A live payment's words,
-// and the e-transfer page's, are unchanged.
+// (/assessment/booked). Backlog #84, review: a test page says a payment was a
+// test, that nothing was booked and no email was sent, and promises none of
+// what follows a live payment.
+//
+// Which payment gets the test page differs by page:
+//   the booked assessment   any test payment (mock mode, or a Stripe key
+//                           that is not live; src/lib/payments.ts
+//                           cardPaymentIsTest): it books nothing and sends
+//                           no email.
+//   the enrollment          mock mode only (enrollPaymentPageIsTest; owner
+//                           2026-12-24, backlog #136). On Stripe's test keys
+//                           the page is the live one and the webhook sends
+//                           the account email, so a test card shows the flow
+//                           a family will get. That payment still holds no
+//                           seat: the seat count and the admin say so.
+// A live payment's words, and the e-transfer page's, are unchanged.
 //
 // Pure, so src/scripts/test-paid-only.ts reads every state.
 
@@ -86,12 +97,12 @@ export type EnrollConfirmation = {
   icon: ConfirmationIcon;
   heading: string;
   lead: string;
-  /** "What happens next"; none after a test payment, which leads nowhere. */
+  /** "What happens next"; none on the test page (mock mode), which leads nowhere. */
   nextSteps: string[];
   /**
    * Signed out, the text links under "What happens next". None signed in
-   * (the dashboard button stands) and none after a test payment: nothing was
-   * sent, and a guest has no password to sign in with.
+   * (the dashboard button stands) and none on the test page (mock mode):
+   * nothing was sent, and a guest has no password to sign in with.
    */
   links: readonly ConfirmationLink[];
   /**
@@ -112,8 +123,11 @@ export type EnrollConfirmation = {
 };
 
 /**
- * The enrollment confirmation's words. `testPayment` counts only for a card
- * payment: an e-transfer page is never a test page, since no card was used.
+ * The enrollment confirmation's words. `testPayment` asks for the test page:
+ * the page passes mock mode only (enrollPaymentPageIsTest, backlog #136), so
+ * a card payment on Stripe's test keys reads as a live one. It counts only
+ * for a card payment: an e-transfer page is never a test page, since no card
+ * was used.
  */
 export function enrollConfirmation(input: {
   viaEtransfer: boolean;

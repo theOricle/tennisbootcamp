@@ -18,6 +18,8 @@
 //      then a seat paid twice        recorded once, the coach told once (#108)
 //   4. The enrollment rows (claim)   one guarded statement
 //   5. The one-time emails           only the delivery whose claim moved rows
+//                                    (the account email on a test payment
+//                                    too, backlog #136; never the coach's)
 //      then a cohort that is not open  a draft goes back to open, guarded on
 //                                    draft; the coach is told (#110), once
 //                                    per payment for a cancelled one too
@@ -123,7 +125,11 @@ export type SettlementDeps = {
   moveEnrollments(ids: readonly string[], from: readonly string[], to: string): Promise<string[]>;
   /** Tell the coach one player's payment settled onto no invite. Never throws. */
   emailUnmatched(params: { playerIndex: number; playerCount: number }): Promise<void>;
-  /** The account email (and the row a checkout without Supabase never saved). Never throws. */
+  /**
+   * The account email (and the row a checkout without Supabase never saved).
+   * `notify` is true for a live payment and for a test one (backlog #136),
+   * whose `rowStatus` reads test_paid. Never throws.
+   */
   notifyAccount(params: { rowStatus: string; notify: boolean }): Promise<void>;
   /**
    * A live payment has settled; is its cohort still open? (Backlog #110.)
@@ -182,7 +188,8 @@ export async function settleEnrollmentPayment(
   input: SettlementInput
 ): Promise<SettlementResult> {
   const plan = settlementPlan(input.outcome);
-  // A test payment's rows read test_paid; a live one's read paid.
+  // A test payment's rows read test_paid; a live one's read paid. Both send
+  // the account email from the delivery that claims the rows (backlog #136).
   const to = plan.rowStatus ?? "paid";
   const from = settleFrom(input.outcome);
   const { cohortId, sessionId } = input;

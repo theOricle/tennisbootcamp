@@ -459,7 +459,8 @@ async function main() {
     // A test payment: rows read test_paid, the invite is not touched.
     fixture();
     const test = await deliver(sessionMetadata(), "test");
-    check("a test payment settles as a test: test rows, the invite left as it was, no email", enrollment() === "test_paid" && test.sheet === "test_paid" && invite().status === "invited" && test.said.account === 0, { enrollment: enrollment(), invite: invite().status });
+    // Re-pinned for backlog #136: the account hears once, as after a live payment.
+    check("a test payment settles as a test: test rows, the invite left as it was, the account told once", enrollment() === "test_paid" && test.sheet === "test_paid" && invite().status === "invited" && test.said.account === 1, { enrollment: enrollment(), invite: invite().status });
 
     // The old path: a session that carries only the invite's token.
     fixture();

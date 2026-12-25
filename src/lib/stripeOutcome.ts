@@ -8,7 +8,8 @@
  *   paid    Stripe reports the payment paid, with live keys.
  *   test    Stripe reports it paid, with test keys (livemode false): the
  *           joining path can be tried with a test card while the site runs in
- *           test mode, and nothing it records counts as money.
+ *           test mode, and nothing it records counts as money. The family
+ *           is still shown what a real payment shows (backlog #136).
  *   unpaid  anything else. Checkout is card only, so no payment arrives
  *           after the session completes; a $0 session ("no_payment_required")
  *           is no money either.
@@ -41,16 +42,19 @@ export type SettlementPlan = {
 
 /**
  * A live payment counts as it always has. A test payment records test rows
- * (the seat count only ever counts "paid") and nothing else: no credit spent,
- * no invite paid, so no minimum met and no "confirmed" email, and no account
- * email either (review fix 7). An unpaid session touches nothing.
+ * (the seat count only ever counts "paid"): no credit spent, no invite paid,
+ * so no minimum met and no "confirmed" email. It does send the account email
+ * a live payment sends (owner 2026-12-24, backlog #136; before, it sent
+ * none), so a test card shows the whole flow a family will get: the set-up
+ * email for a new address, "You're enrolled" for an account that exists.
+ * An unpaid session touches nothing.
  */
 export function settlementPlan(outcome: PaymentOutcome): SettlementPlan {
   switch (outcome) {
     case "paid":
       return { rowStatus: "paid", applyCredits: true, settleInvites: true, notifyAccount: true };
     case "test":
-      return { rowStatus: "test_paid", applyCredits: false, settleInvites: false, notifyAccount: false };
+      return { rowStatus: "test_paid", applyCredits: false, settleInvites: false, notifyAccount: true };
     default:
       return { rowStatus: null, applyCredits: false, settleInvites: false, notifyAccount: false };
   }

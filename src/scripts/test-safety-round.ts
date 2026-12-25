@@ -815,7 +815,8 @@ sections.push(async function point3() {
     const test = settleWorld();
     await settleEnrollmentPayment(test.deps(), test.input("test"));
     await settleEnrollmentPayment(test.deps(), test.input("test"));
-    check("a test payment: test rows, and no credit, invite, confirmation or email, however often", [test.state(), test.w.accountEmails], [{ sheet: "test_paid", row: "test_paid", credit: "unused", creditMarks: 0, sheetCredit: null, invite: "invited", inviteFlips: 0, cohort: "inviting", confirmedEmails: 0 }, 0]);
+    // Re-pinned for backlog #136: the account email goes, once, from the claiming delivery.
+    check("a test payment: test rows, no credit, invite or confirmation, and one account email, however often", [test.state(), test.w.accountEmails], [{ sheet: "test_paid", row: "test_paid", credit: "unused", creditMarks: 0, sheetCredit: null, invite: "invited", inviteFlips: 0, cohort: "inviting", confirmedEmails: 0 }, 1]);
     const waiting = settleWorld({ sheet: "pending_etransfer" });
     await settleEnrollmentPayment(waiting.deps(), waiting.input("test"));
     check("a test payment leaves a row that waits on an e-transfer", waiting.w.sheet.get(5), "pending_etransfer");
