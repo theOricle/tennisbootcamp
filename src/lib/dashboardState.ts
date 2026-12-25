@@ -174,7 +174,6 @@ function weeksPhrase(weeks: number): string {
 
 export type EnrollmentState =
   | "enrolled"
-  | "test"
   | "etransfer-pending"
   | "payment-pending"
   | "refunded"
@@ -184,15 +183,18 @@ export type EnrollmentState =
 
 /**
  * What an enrollment row is right now. A cancelled cohort wins over the
- * row's own status (audit M30): the sessions are off whatever was paid.
+ * row's own status (audit M30): the sessions are off whatever was paid. A
+ * test card payment (test_paid) reads enrolled, as a real one will (owner
+ * 2026-12-24, backlog #136): the family's pages show the flow they will get.
+ * It still holds no seat; the coach's admin says "Test payment"
+ * (src/lib/adminLabels.ts).
  */
 export function enrollmentState(
   enrollment: Pick<DashEnrollment, "status">,
   cohort: Pick<Cohort, "dbStatus" | "paymentMode"> | null | undefined
 ): EnrollmentState {
   if (cohort?.dbStatus === "cancelled") return "cancelled";
-  if (enrollment.status === "paid") return "enrolled";
-  if (enrollment.status === "test_paid") return "test";
+  if (enrollment.status === "paid" || enrollment.status === "test_paid") return "enrolled";
   // A card payment that went back (backlog #84): the spot is released.
   if (enrollment.status === "refunded") return "refunded";
   if (enrollment.status === "disputed") return "disputed";
@@ -204,13 +206,12 @@ export function enrollmentState(
 
 /** True when the enrollment's sessions are the player's own (it drives "Next session"). */
 export function enrollmentIsActive(state: EnrollmentState): boolean {
-  return state === "enrolled" || state === "test";
+  return state === "enrolled";
 }
 
 /** The chip on My programs and /profile: sentence case, never a raw status. */
 export const ENROLLMENT_CHIP: Record<EnrollmentState, { label: string; tone: "lime" | "neutral" | "warn" | "muted" }> = {
   enrolled: { label: "Enrolled", tone: "lime" },
-  test: { label: "Test enrollment", tone: "neutral" },
   "etransfer-pending": { label: "E-transfer pending", tone: "warn" },
   "payment-pending": { label: "Payment pending", tone: "warn" },
   refunded: { label: "Refunded", tone: "muted" },
@@ -230,8 +231,6 @@ export function enrollmentNote(state: EnrollmentState): string | null {
       return "The spot is held while our coaches confirm the e-transfer arrived.";
     case "payment-pending":
       return "The card payment didn't complete. Email info@tennisbootcamp.ca if that looks wrong.";
-    case "test":
-      return "A test enrollment: no money was taken.";
     case "refunded":
       return "The payment was refunded, so this spot is no longer held.";
     case "disputed":
@@ -523,7 +522,7 @@ function isWaitingTransfer(invite: DashInvite, cohort: Cohort | undefined, today
   return transferIsWaiting(invite) && cohortIsLive(cohort, today);
 }
 
-/** Step 4's next class: the soonest upcoming session of a paid (or test) enrollment. */
+/** Step 4's next class: the soonest upcoming session of an enrolled row (paid, or a test payment). */
 function nextClass(
   input: NextStepInput,
   cohortById: ReadonlyMap<string, Cohort>

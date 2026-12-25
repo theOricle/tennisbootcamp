@@ -152,12 +152,15 @@ console.log("enrollmentState + chips (audit M25, M30)");
   const etr = cohort({});
   const card = cohort({ paymentMode: "card" });
   check("paid → Enrolled", ENROLLMENT_CHIP[enrollmentState(e("paid"), etr)].label, "Enrolled");
-  check("test_paid → Test enrollment (never 'Test enrolled')", ENROLLMENT_CHIP[enrollmentState(e("test_paid"), etr)].label, "Test enrollment");
+  // Re-pinned for backlog #136: a test card payment reads as a real one will.
+  check("test_paid → Enrolled, as a paid row", ENROLLMENT_CHIP[enrollmentState(e("test_paid"), etr)].label, "Enrolled");
+  check("a cancelled cohort wins over test_paid", enrollmentState(e("test_paid"), cohort({ dbStatus: "cancelled" })), "cancelled");
   check("pending on an e-transfer cohort → E-transfer pending", ENROLLMENT_CHIP[enrollmentState(e("pending"), etr)].label, "E-transfer pending");
   check("pending on a card cohort → Payment pending", ENROLLMENT_CHIP[enrollmentState(e("pending"), card)].label, "Payment pending");
   check("a cancelled cohort wins over paid", enrollmentState(e("paid"), cohort({ dbStatus: "cancelled" })), "cancelled");
   check("cancelled note promises nothing beyond the fact (D22 open)", enrollmentNote("cancelled"), "This cohort was cancelled. Our coaches will contact you directly.");
-  check("only paid and test rows are active", ["enrolled", "test", "etransfer-pending", "payment-pending", "cancelled", "on-file"].map((s) => enrollmentIsActive(s as never)), [true, true, false, false, false, false]);
+  check("only enrolled rows (paid, or a test payment) are active", ["enrolled", "etransfer-pending", "payment-pending", "refunded", "disputed", "cancelled", "on-file"].map((s) => enrollmentIsActive(s as never)), [true, false, false, false, false, false, false]);
+  check("…and a test payment's row is one of them", enrollmentIsActive(enrollmentState(e("test_paid"), etr)), true);
   ok("no chip label is a raw status", Object.values(ENROLLMENT_CHIP).every((c) => /^[A-Z]/.test(c.label) && !c.label.includes("_")));
 }
 

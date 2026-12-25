@@ -7,7 +7,7 @@ import { blockFacts, groupForBlock } from "@/lib/groupBlocks";
 import { isYouthGroup } from "@/lib/enrollPlayers";
 import { UNSET_PLACE_VALUE, placeForCohort } from "@/content/locations";
 import { createClient } from "@/lib/supabase/server";
-import { cardPaymentIsTest } from "@/lib/payments";
+import { enrollPaymentPageIsTest } from "@/lib/payments";
 import { enrollConfirmation, otherPlayerLine } from "@/lib/paymentConfirmation";
 import { EtransferDetailsFromStep, EtransferFirstStep } from "@/components/enroll/EtransferDetails";
 import { buttonClass } from "@/components/ui/Button";
@@ -19,12 +19,13 @@ type PageProps = {
   searchParams: Promise<{ invite?: string | string[]; etransfer?: string | string[]; paid?: string | string[] }>;
 };
 
-// The tab says what the page says: a test payment's reads "Test payment".
+// The tab says what the page says: in mock mode it reads "Test payment"; on
+// Stripe, test keys included, it reads as after a live payment (backlog #136).
 export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
   const sp = await searchParams;
   const meta = enrollConfirmation({
     viaEtransfer: sp.etransfer === "1",
-    testPayment: sp.etransfer !== "1" && cardPaymentIsTest(),
+    testPayment: sp.etransfer !== "1" && enrollPaymentPageIsTest(),
     signedIn: false,
     firstName: null,
     allPaid: sp.paid === "1",
@@ -80,14 +81,16 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
 
   const firstName = participantName?.trim().split(/\s+/)[0] ?? null;
 
-  // The page's words (src/lib/paymentConfirmation.ts). A card payment on a
-  // test rail (backlog #84: mock mode, or a Stripe key that is not live)
-  // holds no spot and sends no email, so its page says it was a test and
-  // promises nothing that follows a live payment. Decided from the same env
-  // the payment itself used.
+  // The page's words (src/lib/paymentConfirmation.ts). Whenever Stripe runs,
+  // test keys included, this is the page a live card payment shows (owner
+  // 2026-12-24, backlog #136): the webhook sends a test payment the account
+  // email these steps promise, so a test card shows the flow a family will
+  // get. Only mock mode (no Stripe key, never in production) keeps the test
+  // page: no webhook runs there, so nothing is sent. Decided from the same
+  // env the payment itself used.
   const copy = enrollConfirmation({
     viaEtransfer,
-    testPayment: !viaEtransfer && cardPaymentIsTest(),
+    testPayment: !viaEtransfer && enrollPaymentPageIsTest(),
     signedIn: Boolean(user),
     youth,
     firstName,
@@ -185,7 +188,7 @@ export default async function EnrollConfirmedPage({ params, searchParams }: Page
             </div>
           </div>
 
-          {/* What happens next: nothing, after a test payment */}
+          {/* What happens next: nothing, on the test page (mock mode) */}
           {copy.nextSteps.length > 0 && (
             <div className="mt-6 rounded-xl border border-[#B4E655]/20 bg-[#B4E655]/5 px-5 py-5">
               <p className="mb-3 text-sm font-semibold text-white">What happens next</p>

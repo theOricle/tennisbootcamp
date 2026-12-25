@@ -16,6 +16,12 @@
 //      a group, and the admin labels it as a test. With live keys a payment
 //      counts as it always has.
 //
+// Backlog #136 (owner 2026-12-24) changed what the family is shown after an
+// enrollment's test payment, and nothing above: the account email goes, and
+// the page after paying is the live one whenever Stripe runs. Its own checks
+// are in test-test-payment-live-flow.ts; the lines here that pinned the old
+// behaviour were re-pinned.
+//
 // Pure: it calls pure functions and reads source files. No network, no
 // database, no env. Exits non-zero on any failure.
 
@@ -97,11 +103,12 @@ console.log("settlementPlan — what each outcome may touch");
     notifyAccount: true,
   });
   // Review fix 7: a test payment sends no account email either.
-  check("test → rows test_paid only: no credit, no invite, no confirmation, no account email", settlementPlan("test"), {
+  // Re-pinned for backlog #136: a test payment sends the account email.
+  check("test → rows test_paid: no credit, no invite, no confirmation; the account email goes", settlementPlan("test"), {
     rowStatus: "test_paid",
     applyCredits: false,
     settleInvites: false,
-    notifyAccount: false,
+    notifyAccount: true,
   });
   check("unpaid → nothing at all", settlementPlan("unpaid"), {
     rowStatus: null,
@@ -363,11 +370,12 @@ console.log("The page after a test payment says so, and promises nothing a live 
   // The pages read their words from these, and decide a test payment from
   // the same env the payment itself used.
   const confirmedPage = read("src/app/enroll/[cohortId]/confirmed/page.tsx");
-  check("enrollment page: a test payment is a card payment on a test rail", confirmedPage.includes("testPayment: !viaEtransfer && cardPaymentIsTest()"));
+  // Re-pinned for backlog #136: only mock mode keeps the enrollment's test page.
+  check("enrollment page: the test page is a card payment in mock mode only", confirmedPage.includes("testPayment: !viaEtransfer && enrollPaymentPageIsTest()") && !confirmedPage.includes("cardPaymentIsTest"));
   check("…its words come from enrollConfirmation", confirmedPage.includes("enrollConfirmation({") && confirmedPage.includes("{copy.badge}") && confirmedPage.includes("{copy.heading}") && confirmedPage.includes("{copy.lead}"));
   check("…'What happens next' only when there is a next step", confirmedPage.includes("{copy.nextSteps.length > 0 && ("));
   check("…and no payment words of its own are left", /Check your email|Payment Received|Enrollment Confirmed|test_paid|isMock/.test(confirmedPage), false);
-  check("…its tab title comes from the same words, test decided the same way", /export async function generateMetadata\(/.test(confirmedPage) && confirmedPage.includes("testPayment: sp.etransfer !== \"1\" && cardPaymentIsTest()") && confirmedPage.includes("title: meta.title") && !/export const metadata/.test(confirmedPage));
+  check("…its tab title comes from the same words, test decided the same way", /export async function generateMetadata\(/.test(confirmedPage) && confirmedPage.includes("testPayment: sp.etransfer !== \"1\" && enrollPaymentPageIsTest()") && confirmedPage.includes("title: meta.title") && !/export const metadata/.test(confirmedPage));
   const bookedPage = read("src/app/assessment/booked/page.tsx");
   check("booking page: a test payment is a paid assessment on a test rail", bookedPage.includes("testPayment: assessmentPriceCents() > 0 && cardPaymentIsTest()"));
   check("…the slot is read only when it is shown", bookedPage.includes("copy.showSlot ? await getBookedSlotSummary(bookingId) : null"));

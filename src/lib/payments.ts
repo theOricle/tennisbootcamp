@@ -28,9 +28,12 @@ export function paymentRail(
  * Whether a card payment taken now is a test payment (backlog #84, review):
  * mock mode, or a Stripe key that is not a live one (sk_test_, rk_test_).
  * Every session a test key makes is livemode false, which the webhook records
- * as a test (src/lib/stripeOutcome.ts): it holds no seat or slot and sends no
- * email, so the page after it says so (src/lib/paymentConfirmation.ts). False
- * when production refuses card payment: then no card payment is taken at all.
+ * as a test (src/lib/stripeOutcome.ts): it holds no seat or slot. An
+ * assessment's test booking sends no email, and the page after it says it was
+ * a test (bookedConfirmation, src/lib/paymentConfirmation.ts). An
+ * enrollment's page no longer reads this (backlog #136): see
+ * enrollPaymentPageIsTest below. False when production refuses card payment:
+ * then no card payment is taken at all.
  */
 export function cardPaymentIsTest(
   env: { stripeKey?: string; vercelEnv?: string } = {
@@ -42,6 +45,24 @@ export function cardPaymentIsTest(
   if (rail === "mock") return true;
   if (rail === "refuse") return false;
   return !/^(sk|rk)_live_/.test((env.stripeKey ?? "").trim());
+}
+
+/**
+ * Whether the page after an enrollment's card payment is the test page
+ * (owner 2026-12-24, backlog #136): only in mock mode, where no Stripe runs,
+ * no webhook follows and so nothing is sent. Whenever Stripe runs, test keys
+ * included, the page is the one a live payment shows, and the webhook sends
+ * the account email it promises: a test card shows the owner the whole flow a
+ * family will get. The seat count and the admin still read a test payment as
+ * a test (test_paid: no seat, no credit, no invite, no confirmation).
+ */
+export function enrollPaymentPageIsTest(
+  env: { stripeKey?: string; vercelEnv?: string } = {
+    stripeKey: process.env.STRIPE_SECRET_KEY,
+    vercelEnv: process.env.VERCEL_ENV,
+  }
+): boolean {
+  return paymentRail(env) === "mock";
 }
 
 /**

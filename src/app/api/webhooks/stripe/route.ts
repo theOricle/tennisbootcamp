@@ -26,7 +26,9 @@ import {
 
 // The Stripe webhook. The endpoint must receive three events (backlog #84):
 //   checkout.session.completed  a payment settles its seats or its booking
-//                               (a test-key payment as a test, below);
+//                               (a test-key payment as a test, below: no
+//                               seat, and for an enrollment the account
+//                               email a live payment sends, backlog #136);
 //   charge.refunded             a full refund releases them (a partial
 //                               refund changes nothing);
 //   charge.dispute.created      a dispute releases them.
@@ -66,6 +68,8 @@ export async function POST(req: NextRequest) {
     // a session whose payment_status is "paid" counts (checkout is card only,
     // so nothing arrives later); with test keys (livemode false) it is a test
     // payment that never counts toward seats, the minimum or confirmation.
+    // An enrollment's test payment still sends the family the account email
+    // (backlog #136); an assessment's test booking sends nothing.
     const outcome = paymentOutcome({ livemode: event.livemode, paymentStatus: session.payment_status });
     if (outcome === "unpaid") {
       console.warn(
@@ -225,8 +229,10 @@ export async function POST(req: NextRequest) {
         },
         // What the account hears once the money is in (audit H5): a new email
         // gets the set-password link, an existing account gets "You're
-        // enrolled". Non-blocking: the payment is already recorded, and a
-        // Resend refusal must not 500 the webhook.
+        // enrolled". A test payment sends the same email (owner 2026-12-24,
+        // backlog #136): `notify` is true for it, and its rows read test_paid.
+        // Non-blocking: the payment is already recorded, and a Resend refusal
+        // must not 500 the webhook.
         notifyAccount: async ({ rowStatus, notify }) => {
           try {
             const cohort = await readCohort();

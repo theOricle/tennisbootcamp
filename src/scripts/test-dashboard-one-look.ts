@@ -537,9 +537,10 @@ console.log("4. The page: one next step, what is coming up, the groups, groups w
 }
 {
   const { html, step, text } = testEnrollment;
-  check("a test enrollment says so on its chip and in one line: no money was taken", () => {
+  // Re-pinned for backlog #136: a test card payment reads as a real one will.
+  check("a test card payment reads Enrolled on its chip, with no line under it and no word of a test", () => {
     const mine = words(part(html, "my-programs"));
-    return mine.endsWith("Sam Patel Test enrollment A test enrollment: no money was taken.") && mine.startsWith("Your group Novice , tier 2 of 5, levels 2.0–2.5 Novice Adult Bootcamp Jan 13 – Feb 17 Wednesdays 7–8pm");
+    return mine.endsWith("Sam Patel Enrolled") && !/test|no money was taken/i.test(mine) && mine.startsWith("Your group Novice , tier 2 of 5, levels 2.0–2.5 Novice Adult Bootcamp Jan 13 – Feb 17 Wednesdays 7–8pm");
   }, () => words(part(html, "my-programs")));
   // Re-pinned for backlog #88: the step named the program and said the dates
   // were coming, above a card that showed them.
